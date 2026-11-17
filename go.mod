@@ -22,6 +22,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/grafana/loki/operator/apis/loki v0.0.0-20241021105923-5e970e50b166
 	github.com/hashicorp/go-version v1.9.0
+	github.com/k8snetworkplumbingwg/dra-driver-sriov v0.0.0-20260910124445-d29168ca7137
 	github.com/k8snetworkplumbingwg/multi-networkpolicy v1.0.1
 	github.com/k8snetworkplumbingwg/network-attachment-definition-client v1.7.7
 	github.com/k8snetworkplumbingwg/ptp-operator v0.0.0-20261105101233-5af7dd4d71de
@@ -259,6 +260,7 @@ require (
 	k8s.io/apiserver v0.37.2 // indirect
 	k8s.io/cli-runtime v0.37.2 // indirect
 	k8s.io/component-base v0.37.2 // indirect
+	k8s.io/dynamic-resource-allocation v0.36.3 // indirect
 	k8s.io/klog v1.0.0 // indirect
 	k8s.io/kube-openapi v0.35.1 // indirect
 	k8s.io/kubectl v0.37.2 // indirect
@@ -292,3 +294,5 @@ replace (
 	// The cluster-node-tuning-operator release-5.0 uses version k8s.io/kube-openapi v0.35.1, which does not exist.
 	k8s.io/kube-openapi => k8s.io/kube-openapi v0.0.0-20260721132016-d427ff9ee9ad
 )
+
+replace github.com/rh-ecosystem-edge/eco-goinfra => github.com/bpickard22/eco-goinfra v0.0.0-20261202190931-837304f8cbe9

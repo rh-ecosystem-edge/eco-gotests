@@ -1,6 +1,7 @@
 package sriov
 
 import (
+	"context"
 	"fmt"
 	"slices"
 
@@ -412,4 +413,20 @@ func (builder *PolicyBuilder) validate() (bool, error) {
 	}
 
 	return true, nil
+}
+
+// Update updates the existing SriovNetworkNodePolicy using the builder definition.
+func (builder *PolicyBuilder) Update(ctx context.Context) (*PolicyBuilder, error) {
+	if valid, err := builder.validate(); !valid {
+		return builder, err
+	}
+
+	klog.V(100).Infof("Updating SriovNetworkNodePolicy %s", builder.Definition.Name)
+
+	err := builder.apiClient.Update(ctx, builder.Definition)
+	if err == nil {
+		builder.Object = builder.Definition
+	}
+
+	return builder, err
 }

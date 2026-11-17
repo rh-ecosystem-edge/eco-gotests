@@ -139,6 +139,35 @@ func Pull(apiClient *clients.Settings, name, nsname string) (*Builder, error) {
 	return builder, nil
 }
 
+// PullWithContext fetches a named DaemonSet using the caller's deadline and cancellation.
+// Unlike Pull, it preserves API errors so callers can distinguish absence from failed reads.
+func PullWithContext(ctx context.Context, apiClient *clients.Settings, name, nsname string) (*Builder, error) {
+	if apiClient == nil {
+		return nil, fmt.Errorf("apiClient cannot be nil")
+	}
+
+	if name == "" {
+		return nil, fmt.Errorf("daemonset name cannot be empty")
+	}
+
+	if nsname == "" {
+		return nil, fmt.Errorf("daemonset namespace cannot be empty")
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	api := apiClient.DaemonSets(nsname)
+
+	object, err := api.Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+
+	return &Builder{apiClient: api, Definition: object.DeepCopy(), Object: object}, nil
+}
+
 // WithNodeSelector applies nodeSelector to the daemonset definition.
 func (builder *Builder) WithNodeSelector(selector map[string]string) *Builder {
 	if valid, _ := builder.validate(); !valid {
