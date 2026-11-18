@@ -13,3 +13,5 @@ ibgu_seed_image: "quay.io/ocp-edge-qe/seed-image"
 ibgu_seed_image_version: "4.17.0"
 ibgu_oadp_cm_name: "oadp-cm"
 ibgu_oadp_cm_namespace: "openshift-adp"
+ibgu_use_backup_content: false
+ibgu_backup_content_names: []
