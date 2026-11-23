@@ -18,13 +18,17 @@ import (
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/events"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/iface"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/metrics"
+	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/processes"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/profiles"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/tsparams"
 	"k8s.io/klog/v2"
 )
 
 var _ = Describe("PTP OC 2-port", Label(tsparams.LabelOC2Port, tsparams.LabelInterfaces), func() {
-	var prometheusAPI prometheusv1.API
+	var (
+		prometheusAPI prometheusv1.API
+		baseline      *processes.Baseline
+	)
 
 	BeforeEach(func() {
 		var err error
@@ -43,6 +47,20 @@ var _ = Describe("PTP OC 2-port", Label(tsparams.LabelOC2Port, tsparams.LabelInt
 		if !inRange {
 			Skip("Test is valid from version 4.18")
 		}
+
+		By("recording the running PTP processes as the healthy baseline")
+
+		baseline, err = processes.RecordBaseline(RANConfig.Spoke1APIClient)
+		Expect(err).ToNot(HaveOccurred(), "Failed to record the baseline PTP processes")
+
+		// Registered from the BeforeEach so it runs after any DeferCleanup an It registers: Ginkgo runs
+		// cleanup nodes after every AfterEach, in reverse registration order.
+		DeferCleanup(func() {
+			By("waiting for the cluster to settle")
+
+			err := profiles.Settle(RANConfig.Spoke1APIClient, prometheusAPI, baseline)
+			Expect(err).ToNot(HaveOccurred(), "Failed to settle the cluster")
+		})
 	})
 
 	// 80963 - Verifies 2-port OC HA failover when active port goes down
