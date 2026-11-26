@@ -1,0 +1,7 @@
+---
+clusters_app_name: clusters
+clusters_app_namespace: openshift-gitops
+managed_clusters: []
+labels_to_add: {}
+labels_to_remove: []
+upgrades: []
