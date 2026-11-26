@@ -1,0 +1,160 @@
+//go:build unit_test
+
+package rdscoreupdateconfig
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestNewConfigLoadsDefaults(t *testing.T) {
+	clearConfigEnvironment(t)
+	configFile := writeConfigFile(t, "{}")
+	t.Setenv(configFileEnv, configFile)
+
+	cfg, err := NewConfig()
+	require.NoError(t, err)
+	require.Equal(t, "clusters", cfg.ClustersAppName)
+	require.Equal(t, "openshift-gitops", cfg.ClustersAppNamespace)
+	require.Empty(t, cfg.ManagedClusters)
+	require.Empty(t, cfg.Upgrades)
+}
+
+func TestNewConfigLoadsWorkflowAndEnvironmentOverrides(t *testing.T) {
+	clearConfigEnvironment(t)
+	configFile := writeConfigFile(t, `
+clusters_app_name: configured-app
+managed_clusters: [cluster-a, cluster-b]
+labels_to_add:
+  upgrade-version-4-20: ""
+labels_to_remove: [old-version]
+upgrades:
+  - name: upgrade-20
+    namespace: default
+    enable: false
+    clusters: [cluster-a]
+    cluster_label_selectors:
+      - match_labels:
+          upgrade-version-4-20: ""
+        match_expressions:
+          - key: site
+            operator: In
+            values: [site-a, site-b]
+    managed_policies: [core-upgrade-prep-20, core-upgrade-ocp-20]
+    max_concurrency: 1
+    timeout_minutes: 480
+    actions:
+      before_enable:
+        add_cluster_labels:
+          started: "true"
+        remove_cluster_labels: [queued]
+      after_completion:
+        remove_cluster_labels: [upgrade-version-4-20]
+        delete_objects: true
+    blocking_crs:
+      - name: upgrade-19
+        namespace: default
+  - name: upgrade-21
+    namespace: default
+`)
+	t.Setenv(configFileEnv, configFile)
+	t.Setenv("ECO_RDSCORE_UPDATE_CLUSTERS_APP_NAME", "environment-app")
+
+	cfg, err := NewConfig()
+	require.NoError(t, err)
+	require.Equal(t, "environment-app", cfg.ClustersAppName)
+	require.Equal(t, "openshift-gitops", cfg.ClustersAppNamespace)
+	require.Equal(t, []string{"cluster-a", "cluster-b"}, cfg.ManagedClusters)
+	require.Equal(t, map[string]string{"upgrade-version-4-20": ""}, cfg.LabelsToAdd)
+	require.Equal(t, []string{"old-version"}, cfg.LabelsToRemove)
+	require.Len(t, cfg.Upgrades, 2)
+	require.Equal(t, "upgrade-21", cfg.Upgrades[1].Name)
+	require.Nil(t, cfg.Upgrades[1].Enable)
+
+	upgrade := cfg.Upgrades[0]
+	require.Equal(t, "upgrade-20", upgrade.Name)
+	require.Equal(t, "default", upgrade.Namespace)
+	require.NotNil(t, upgrade.Enable)
+	require.False(t, *upgrade.Enable)
+	require.Equal(t, []string{"cluster-a"}, upgrade.Clusters)
+	require.Equal(t, []LabelSelector{{
+		MatchLabels:      map[string]string{"upgrade-version-4-20": ""},
+		MatchExpressions: []LabelSelectorRequirement{{Key: "site", Operator: "In", Values: []string{"site-a", "site-b"}}},
+	}}, upgrade.ClusterLabelSelectors)
+	require.Equal(t, []string{"core-upgrade-prep-20", "core-upgrade-ocp-20"}, upgrade.ManagedPolicies)
+	require.Equal(t, 1, upgrade.MaxConcurrency)
+	require.Equal(t, 480, upgrade.TimeoutMinutes)
+	require.Equal(t, &BeforeEnable{
+		AddClusterLabels:    map[string]string{"started": "true"},
+		RemoveClusterLabels: []string{"queued"},
+	}, upgrade.Actions.BeforeEnable)
+	require.NotNil(t, upgrade.Actions.AfterCompletion)
+	require.Equal(t, []string{"upgrade-version-4-20"}, upgrade.Actions.AfterCompletion.RemoveClusterLabels)
+	require.NotNil(t, upgrade.Actions.AfterCompletion.DeleteObjects)
+	require.True(t, *upgrade.Actions.AfterCompletion.DeleteObjects)
+	require.Equal(t, []ResourceRef{{Name: "upgrade-19", Namespace: "default"}}, upgrade.BlockingCRs)
+}
+
+func TestNewConfigLoadsLabelEnvironmentOverrides(t *testing.T) {
+	clearConfigEnvironment(t)
+	t.Setenv(configFileEnv, writeConfigFile(t, "{}"))
+	t.Setenv("ECO_RDSCORE_UPDATE_MANAGED_CLUSTERS", "cluster-a,cluster-b")
+	t.Setenv("ECO_RDSCORE_UPDATE_LABELS_TO_ADD", "upgrade-19:,upgrade-20:ready")
+	t.Setenv("ECO_RDSCORE_UPDATE_LABELS_TO_REMOVE", "old-a,old-b")
+
+	cfg, err := NewConfig()
+	require.NoError(t, err)
+	require.Equal(t, []string{"cluster-a", "cluster-b"}, cfg.ManagedClusters)
+	require.Equal(t, map[string]string{"upgrade-19": "", "upgrade-20": "ready"}, cfg.LabelsToAdd)
+	require.Equal(t, []string{"old-a", "old-b"}, cfg.LabelsToRemove)
+}
+
+func TestNewConfigReportsFileAndEnvironmentErrors(t *testing.T) {
+	clearConfigEnvironment(t)
+	t.Run("missing config file", func(t *testing.T) {
+		t.Setenv(configFileEnv, filepath.Join(t.TempDir(), "missing.yaml"))
+		_, err := NewConfig()
+		require.ErrorContains(t, err, "failed to read RDS Core update config")
+	})
+
+	t.Run("unknown YAML field", func(t *testing.T) {
+		t.Setenv(configFileEnv, writeConfigFile(t, "unknown_field: value"))
+		_, err := NewConfig()
+		require.ErrorContains(t, err, "failed to parse RDS Core update config")
+	})
+
+	t.Run("invalid label map", func(t *testing.T) {
+		t.Setenv(configFileEnv, writeConfigFile(t, "{}"))
+		t.Setenv("ECO_RDSCORE_UPDATE_LABELS_TO_ADD", "invalid")
+		_, err := NewConfig()
+		require.ErrorContains(t, err, "failed to read RDS Core update environment")
+	})
+}
+
+func clearConfigEnvironment(t *testing.T) {
+	t.Helper()
+
+	for _, name := range []string{
+		configFileEnv,
+		"ECO_RDSCORE_UPDATE_CLUSTERS_APP_NAME",
+		"ECO_RDSCORE_UPDATE_CLUSTERS_APP_NAMESPACE",
+		"ECO_RDSCORE_UPDATE_MANAGED_CLUSTERS",
+		"ECO_RDSCORE_UPDATE_LABELS_TO_ADD",
+		"ECO_RDSCORE_UPDATE_LABELS_TO_REMOVE",
+	} {
+		t.Setenv(name, "")
+		require.NoError(t, os.Unsetenv(name))
+	}
+}
+
+func writeConfigFile(t *testing.T, contents string) string {
+	t.Helper()
+
+	filename := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(filename, []byte(contents), 0600))
+
+	return filename
+}
