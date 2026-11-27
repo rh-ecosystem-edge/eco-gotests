@@ -1,0 +1,380 @@
+//go:build unit_test
+
+package rdscoreupdatecommon
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clients"
+	cguv1alpha1 "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/cgu/clustergroupupgrades/v1alpha1"
+	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/ocm/clusterv1"
+	"github.com/rh-ecosystem-edge/eco-gotests/tests/internal/config"
+	"github.com/rh-ecosystem-edge/eco-gotests/tests/internal/inittools"
+	"github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore-update/internal/rdscoreupdateconfig"
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/dynamic"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+const (
+	firstBoot  = "14fc566dfadd4f51aa3ff1111b329897"
+	secondBoot = "824a9c3553ee45a690a4db7b862fb70c"
+	thirdBoot  = "0c23cc1756dd445aab0cb0c620dab0d3"
+)
+
+func TestJournalBootHistoryAndRebootCounts(t *testing.T) {
+	output := "IDX BOOT ID FIRST ENTRY LAST ENTRY\n" +
+		" -2 " + firstBoot + " first last\n" +
+		" -1 " + secondBoot + " first last\n" +
+		" 0 " + thirdBoot + " first last\n"
+
+	boots, err := parseJournalBootIDs(output)
+	require.NoError(t, err)
+	require.Equal(t, []string{firstBoot, secondBoot, thirdBoot}, boots)
+
+	before := nodeBootSnapshot{Node: "node-a", UID: "same-node", BootID: firstBoot}
+	after := nodeBootSnapshot{Node: "node-a", UID: "same-node", BootID: thirdBoot, BootIDs: boots}
+	count, err := countNodeReboots(before, after)
+	require.NoError(t, err)
+	require.Equal(t, 2, count)
+
+	after.BootIDs = boots[1:]
+	_, err = countNodeReboots(before, after)
+	require.ErrorContains(t, err, "baseline boot is missing")
+
+	after.UID = "replacement"
+	_, err = countNodeReboots(before, after)
+	require.ErrorContains(t, err, "was replaced")
+}
+
+func TestJournalRejectsMissingCurrentBootAndDuplicateEntries(t *testing.T) {
+	_, err := parseJournalBootIDs("-1 " + firstBoot + " first last\n")
+	require.ErrorContains(t, err, "current boot")
+
+	_, err = parseJournalBootIDs("-1 " + firstBoot + " first last\n0 " + firstBoot + " first last\n")
+	require.ErrorContains(t, err, "duplicate")
+}
+
+func TestMoreThanOneRebootIsReportedAsWarning(t *testing.T) {
+	monitor := &rebootMonitor{}
+	observation := RebootObservation{Node: "node-a", CGU: "default/upgrade", Policy: "policy-a"}
+	monitor.applySnapshot(&observation,
+		nodeBootSnapshot{Node: "node-a", UID: "same-node", BootID: firstBoot},
+		nodeBootSnapshot{
+			Node: "node-a", UID: "same-node", BootID: thirdBoot, BootIDs: []string{firstBoot, secondBoot, thirdBoot},
+		})
+
+	require.Equal(t, "warning", observation.Status)
+	require.Equal(t, 2, *observation.Count)
+	require.Equal(t, []string{secondBoot, thirdBoot}, observation.BootIDs)
+	require.Empty(t, monitor.notices)
+}
+
+func TestPolicyIndexTracksManagedPoliciesForUpgrade(t *testing.T) {
+	monitor := &rebootMonitor{events: make(chan policyTransition, 4)}
+	tracker := &policyTracker{
+		key: "default/upgrade", cluster: "spoke", uid: "cgu-uid", policies: []string{"policy-a", "policy-b"},
+		reported: make(map[string]bool), monitor: monitor,
+	}
+	index := 0
+	cguObj := &cguv1alpha1.ClusterGroupUpgrade{
+		ObjectMeta: metav1.ObjectMeta{UID: "cgu-uid"},
+		Status: cguv1alpha1.ClusterGroupUpgradeStatus{
+			ManagedPoliciesForUpgrade: []cguv1alpha1.ManagedPolicyForUpgrade{{Name: "policy-a"}, {Name: "policy-b"}},
+			Status: cguv1alpha1.UpgradeStatus{
+				CurrentBatchRemediationProgress: map[string]*cguv1alpha1.ClusterRemediationProgress{
+					"spoke": {State: cguv1alpha1.InProgress, PolicyIndex: &index},
+				},
+			},
+		},
+	}
+
+	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(cguObj)
+	require.NoError(t, err)
+
+	_, done := tracker.observeObject(object)
+	require.False(t, done)
+
+	index = 1
+	object, err = runtime.DefaultUnstructuredConverter.ToUnstructured(cguObj)
+	require.NoError(t, err)
+
+	_, done = tracker.observeObject(object)
+	require.False(t, done)
+	require.Equal(t, "policy-a", (<-monitor.events).Policy)
+
+	cguObj.Status.Status.CurrentBatchRemediationProgress["spoke"].State = cguv1alpha1.Completed
+	cguObj.Status.Status.CompletedAt = metav1.Now()
+	cguObj.Status.Conditions = []metav1.Condition{{Type: "Succeeded", Status: metav1.ConditionTrue, Reason: "Completed"}}
+	object, err = runtime.DefaultUnstructuredConverter.ToUnstructured(cguObj)
+	require.NoError(t, err)
+
+	result, done := tracker.observeObject(object)
+	require.True(t, done)
+	require.Equal(t, "succeeded", result.Status)
+	require.Equal(t, "policy-b", (<-monitor.events).Policy)
+}
+
+func TestCGUWatchWaitsForCompletionAndTracksPolicies(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, cguv1alpha1.AddToScheme(scheme))
+
+	disabled := false
+	initial := &cguv1alpha1.ClusterGroupUpgrade{
+		TypeMeta: metav1.TypeMeta{APIVersion: "ran.openshift.io/v1alpha1", Kind: "ClusterGroupUpgrade"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "upgrade", Namespace: "default", UID: "cgu-uid", ResourceVersion: "1",
+		},
+		Spec: cguv1alpha1.ClusterGroupUpgradeSpec{Enable: &disabled, ManagedPolicies: []string{"policy-a", "policy-b"}},
+	}
+
+	dynamicClient := dynamicfake.NewSimpleDynamicClient(scheme, initial)
+	hub := &clients.Settings{Interface: dynamicClient}
+	monitor := &rebootMonitor{events: make(chan policyTransition, 4)}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	resultChannel := startCGUWatch(ctx, hub, initial, "spoke", monitor)
+	resource := dynamicClient.Resource(cguv1alpha1.SchemeGroupVersion.WithResource("clustergroupupgrades")).
+		Namespace("default")
+
+	index := 0
+	initial.Status.ManagedPoliciesForUpgrade = []cguv1alpha1.ManagedPolicyForUpgrade{
+		{Name: "policy-a"}, {Name: "policy-b"},
+	}
+	initial.Status.Status.CurrentBatchRemediationProgress = map[string]*cguv1alpha1.ClusterRemediationProgress{
+		"spoke": {State: cguv1alpha1.InProgress, PolicyIndex: &index},
+	}
+	updateFakeCGU(t, ctx, resource, initial)
+
+	index = 1
+
+	updateFakeCGU(t, ctx, resource, initial)
+
+	initial.Status.Conditions = []metav1.Condition{{Type: "Succeeded", Status: metav1.ConditionTrue, Reason: "Completed"}}
+	initial.Status.Status.CurrentBatchRemediationProgress["spoke"].State = cguv1alpha1.Completed
+	updateFakeCGU(t, ctx, resource, initial)
+
+	select {
+	case result := <-resultChannel:
+		t.Fatalf("CGU finished before post-completion actions: %+v", result)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	initial.Status.Status.CompletedAt = metav1.Now()
+	updateFakeCGU(t, ctx, resource, initial)
+
+	select {
+	case result := <-resultChannel:
+		require.Equal(t, "succeeded", result.Status)
+	case <-ctx.Done():
+		t.Fatal("CGU watch did not report completion")
+	}
+
+	require.Equal(t, "policy-a", (<-monitor.events).Policy)
+	require.Equal(t, "policy-b", (<-monitor.events).Policy)
+}
+
+func updateFakeCGU(
+	t *testing.T, ctx context.Context, resource dynamic.ResourceInterface, cguObj *cguv1alpha1.ClusterGroupUpgrade) {
+	t.Helper()
+
+	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(cguObj)
+	require.NoError(t, err)
+	_, err = resource.Update(ctx, &unstructured.Unstructured{Object: object}, metav1.UpdateOptions{})
+	require.NoError(t, err)
+}
+
+func TestUpgradeOrderRejectsDependentBeforeBlocker(t *testing.T) {
+	upgrades := []rdscoreupdateconfig.Upgrade{
+		{Name: "second", Namespace: "default", BlockingCRs: []rdscoreupdateconfig.ResourceRef{
+			{Name: "first", Namespace: "default"},
+		}},
+		{Name: "first", Namespace: "default"},
+	}
+
+	require.ErrorContains(t, validateUpgradeOrder(upgrades), "must appear after")
+
+	upgrades[0], upgrades[1] = upgrades[1], upgrades[0]
+	require.NoError(t, validateUpgradeOrder(upgrades))
+}
+
+func TestCGUSelectionIncludesExplicitClustersAndLabelSelectors(t *testing.T) {
+	cguObj := &cguv1alpha1.ClusterGroupUpgrade{Spec: cguv1alpha1.ClusterGroupUpgradeSpec{
+		Clusters: []string{"cluster-a"},
+		ClusterLabelSelectors: []metav1.LabelSelector{{
+			MatchLabels: map[string]string{"group": "core"},
+		}},
+	}}
+	clusters := []clusterv1.ManagedCluster{
+		{ObjectMeta: metav1.ObjectMeta{Name: "cluster-a"}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "cluster-b", Labels: map[string]string{"group": "core"}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "cluster-c", Labels: map[string]string{"group": "other"}}},
+	}
+
+	selected, err := selectedCGUClusters(cguObj, clusters)
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{"cluster-a": true, "cluster-b": true}, selected)
+}
+
+func TestStageCGUDisabledThenEnableWithoutChangingItsConfiguration(t *testing.T) {
+	hub := clients.GetTestClients(clients.TestClientParams{
+		SchemeAttachers: []clients.SchemeAttacher{cguv1alpha1.AddToScheme},
+	})
+	require.NotNil(t, hub)
+
+	enabled := true
+	upgrade := rdscoreupdateconfig.Upgrade{
+		Name: "upgrade", Namespace: "default", Enable: &enabled, Clusters: []string{"spoke"},
+		ManagedPolicies: []string{"policy-a"}, TimeoutMinutes: 10,
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	require.NoError(t, stageCGU(ctx, hub, upgrade))
+
+	key := client.ObjectKey{Namespace: "default", Name: "upgrade"}
+	staged, err := getWorkflowCGU(ctx, hub, key)
+	require.NoError(t, err)
+	require.NotNil(t, staged.Spec.Enable)
+	require.False(t, *staged.Spec.Enable)
+	require.Equal(t, []string{"policy-a"}, staged.Spec.ManagedPolicies)
+
+	enableOnly := rdscoreupdateconfig.Upgrade{Name: "upgrade", Namespace: "default", Enable: &enabled}
+	require.NoError(t, ApplyClusterGroupUpgrade(ctx, hub, enableOnly))
+	updated, err := getWorkflowCGU(ctx, hub, key)
+	require.NoError(t, err)
+	require.True(t, *updated.Spec.Enable)
+	require.Equal(t, staged.Spec.ManagedPolicies, updated.Spec.ManagedPolicies)
+	require.Equal(t, staged.Spec.Clusters, updated.Spec.Clusters)
+	require.Equal(t, 10, updated.Spec.RemediationStrategy.Timeout)
+	require.ErrorContains(t, stageCGU(ctx, hub, upgrade), "enabled or started")
+}
+
+func TestStagedCGUWithTerminalFailureCannotBeReused(t *testing.T) {
+	disabled := false
+	current := &cguv1alpha1.ClusterGroupUpgrade{
+		ObjectMeta: metav1.ObjectMeta{Name: "upgrade", Namespace: "default"},
+		Spec:       cguv1alpha1.ClusterGroupUpgradeSpec{Enable: &disabled},
+		Status: cguv1alpha1.ClusterGroupUpgradeStatus{Conditions: []metav1.Condition{
+			{Type: "Succeeded", Status: metav1.ConditionFalse, Reason: "Failed"},
+		}},
+	}
+
+	require.ErrorContains(t, validateCGUNotStarted(current), "terminal status")
+}
+
+func TestStagedCGUOrderIncludesPreservedBlockers(t *testing.T) {
+	first := &cguv1alpha1.ClusterGroupUpgrade{
+		ObjectMeta: metav1.ObjectMeta{Name: "first", Namespace: "default"},
+		Spec: cguv1alpha1.ClusterGroupUpgradeSpec{BlockingCRs: []cguv1alpha1.BlockingCR{
+			{Name: "second", Namespace: "default"},
+		}},
+	}
+	second := &cguv1alpha1.ClusterGroupUpgrade{ObjectMeta: metav1.ObjectMeta{Name: "second", Namespace: "default"}}
+	hub := clients.GetTestClients(clients.TestClientParams{
+		K8sMockObjects:  []runtime.Object{first, second},
+		SchemeAttachers: []clients.SchemeAttacher{cguv1alpha1.AddToScheme},
+	})
+
+	require.NotNil(t, hub)
+
+	configured := []rdscoreupdateconfig.Upgrade{{Name: "first", Namespace: "default"},
+		{Name: "second", Namespace: "default"}}
+	require.ErrorContains(t, validateStagedCGUOrder(t.Context(), hub, configured), "must appear after")
+}
+
+func TestSpokeRebootBaselineReadOnly(t *testing.T) {
+	if os.Getenv("ECO_RDSCORE_UPDATE_READ_ONLY_CHECKS") != "true" {
+		t.Skip("Set ECO_RDSCORE_UPDATE_READ_ONLY_CHECKS=true to check the spoke")
+	}
+
+	spokePath := os.Getenv("ECO_RDSCORE_UPDATE_KUBECONFIG_SPOKE")
+	require.NotEmpty(t, spokePath)
+	spoke := clients.New(spokePath)
+	require.NotNil(t, spoke)
+
+	previousConfig := inittools.GeneralConfig
+	inittools.GeneralConfig = &config.GeneralConfig{
+		MCONamespace: "openshift-machine-config-operator", MCOConfigDaemonName: "machine-config-daemon",
+	}
+
+	t.Cleanup(func() { inittools.GeneralConfig = previousConfig })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	nodes, err := listSpokeNodes(ctx, spoke)
+	require.NoError(t, err)
+
+	results := captureNodeBoots(ctx, spoke, nodes)
+	require.Len(t, results, len(nodes))
+
+	for _, node := range nodes {
+		require.NoError(t, results[node.Name].err, "node %s", node.Name)
+		require.NotEmpty(t, results[node.Name].snapshot.BootIDs, "node %s", node.Name)
+		t.Logf("node %s: %d retained boot entries", node.Name, len(results[node.Name].snapshot.BootIDs))
+	}
+}
+
+func TestWorkflowPreflightReadOnly(t *testing.T) {
+	if os.Getenv("ECO_RDSCORE_UPDATE_READ_ONLY_CHECKS") != "true" {
+		t.Skip("Set ECO_RDSCORE_UPDATE_READ_ONLY_CHECKS=true to check the hub and spoke")
+	}
+
+	hubPath := os.Getenv("KUBECONFIG")
+	spokePath := os.Getenv("ECO_RDSCORE_UPDATE_KUBECONFIG_SPOKE")
+
+	require.NotEmpty(t, hubPath)
+	require.NotEmpty(t, spokePath)
+
+	hub := clients.New(hubPath)
+	spoke := clients.New(spokePath)
+
+	require.NotNil(t, hub)
+	require.NotNil(t, spoke)
+
+	cfg, err := rdscoreupdateconfig.NewConfig()
+	require.NoError(t, err)
+	require.NotEmpty(t, cfg.Upgrades)
+	clusterName, err := configuredSpokeName(cfg)
+	require.NoError(t, err)
+	require.NoError(t, validateUpgradeOrder(cfg.Upgrades))
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	require.NoError(t, validateSpokeIdentity(ctx, hub, spoke, clusterName))
+	require.NoError(t, validateCGUTargets(ctx, hub, cfg.Upgrades, clusterName))
+	require.NoError(t, validateStagedCGUOrder(ctx, hub, cfg.Upgrades))
+
+	for _, upgrade := range cfg.Upgrades {
+		current, getErr := getWorkflowCGU(ctx, hub, client.ObjectKey{Namespace: upgrade.Namespace, Name: upgrade.Name})
+		require.NoError(t, getErr)
+		require.NotNil(t, current.Spec.Enable)
+		require.False(t, *current.Spec.Enable, "CGU %s/%s must remain disabled", upgrade.Namespace, upgrade.Name)
+		require.True(t, current.Status.Status.StartedAt.IsZero())
+		require.Positive(t, current.Spec.RemediationStrategy.Timeout)
+
+		resource := hub.Interface.Resource(cguv1alpha1.SchemeGroupVersion.WithResource("clustergroupupgrades")).
+			Namespace(upgrade.Namespace)
+		watcher, watchErr := resource.Watch(ctx, metav1.ListOptions{
+			FieldSelector:   fields.OneTermEqualSelector("metadata.name", upgrade.Name).String(),
+			ResourceVersion: current.ResourceVersion,
+		})
+		require.NoError(t, watchErr)
+		watcher.Stop()
+		t.Logf("CGU %s/%s: disabled, timeout %d minutes, watch available",
+			upgrade.Namespace, upgrade.Name, current.Spec.RemediationStrategy.Timeout)
+	}
+}
