@@ -1,0 +1,309 @@
+package rdscoreupdatecommon
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clients"
+	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/pod"
+	"github.com/rh-ecosystem-edge/eco-gotests/tests/internal/inittools"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/tools/remotecommand"
+	"k8s.io/klog/v2"
+)
+
+const (
+	bootCaptureTimeout = 2 * time.Minute
+	bootRequestTimeout = 30 * time.Second
+	bootRetryInterval  = 5 * time.Second
+	bootParallelism    = 4
+)
+
+type nodeBootSnapshot struct {
+	Node       string    `json:"node"`
+	UID        types.UID `json:"node_uid"`
+	BootID     string    `json:"boot_id"`
+	BootIDs    []string  `json:"boot_history"`
+	CapturedAt time.Time `json:"captured_at"`
+}
+
+// RebootObservation describes boots observed between two node snapshots.
+type RebootObservation struct {
+	Cluster        string    `json:"cluster"`
+	CGU            string    `json:"cgu"`
+	Policy         string    `json:"policy"`
+	Node           string    `json:"node"`
+	Count          *int      `json:"observed_reboots,omitempty"`
+	BootIDs        []string  `json:"observed_boot_ids,omitempty"`
+	Status         string    `json:"status"`
+	Confidence     string    `json:"confidence"`
+	From           time.Time `json:"snapshot_from"`
+	PolicyObserved time.Time `json:"policy_transition_observed"`
+	To             time.Time `json:"snapshot_to,omitempty"`
+	Error          string    `json:"error,omitempty"`
+}
+
+type nodeBootResult struct {
+	snapshot nodeBootSnapshot
+	err      error
+}
+
+func listSpokeNodes(ctx context.Context, spoke *clients.Settings) ([]corev1.Node, error) {
+	nodes, err := spoke.K8sClient.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("listing spoke nodes: %w", err)
+	}
+
+	if len(nodes.Items) == 0 {
+		return nil, fmt.Errorf("no spoke nodes were found")
+	}
+
+	return nodes.Items, nil
+}
+
+func captureNodeBoots(ctx context.Context, spoke *clients.Settings, nodes []corev1.Node) map[string]nodeBootResult {
+	results := make(map[string]nodeBootResult, len(nodes))
+
+	var (
+		mutex   sync.Mutex
+		workers sync.WaitGroup
+	)
+
+	semaphore := make(chan struct{}, bootParallelism)
+
+	for _, node := range nodes {
+		workers.Add(1)
+
+		go func(node corev1.Node) {
+			defer workers.Done()
+
+			select {
+			case semaphore <- struct{}{}:
+				defer func() { <-semaphore }()
+			case <-ctx.Done():
+				mutex.Lock()
+				results[node.Name] = nodeBootResult{err: ctx.Err()}
+				mutex.Unlock()
+
+				return
+			}
+
+			snapshot, err := captureNodeBootWithRetry(ctx, spoke, node.Name, node.UID)
+
+			mutex.Lock()
+			results[node.Name] = nodeBootResult{snapshot: snapshot, err: err}
+			mutex.Unlock()
+		}(node)
+	}
+
+	workers.Wait()
+
+	return results
+}
+
+func captureNodeBootWithRetry(
+	ctx context.Context, spoke *clients.Settings, nodeName string, expectedUID types.UID) (nodeBootSnapshot, error) {
+	var (
+		snapshot nodeBootSnapshot
+		lastErr  error
+	)
+
+	attempt := 0
+
+	err := wait.PollUntilContextTimeout(ctx, bootRetryInterval, bootCaptureTimeout, true,
+		func(attemptCtx context.Context) (bool, error) {
+			attempt++
+
+			requestCtx, cancel := context.WithTimeout(attemptCtx, bootRequestTimeout)
+			defer cancel()
+
+			var captureErr error
+
+			snapshot, captureErr = captureNodeBootOnce(requestCtx, spoke, nodeName, expectedUID)
+			if captureErr == nil {
+				klog.Infof("Captured boot history for node %q: boot ID %s, %d retained boots, attempt %d",
+					nodeName, snapshot.BootID, len(snapshot.BootIDs), attempt)
+
+				return true, nil
+			}
+
+			lastErr = captureErr
+			if apierrors.IsForbidden(captureErr) || apierrors.IsUnauthorized(captureErr) {
+				return false, captureErr
+			}
+
+			klog.Warningf("Boot history collection for node %q failed on attempt %d; retrying: %v",
+				nodeName, attempt, captureErr)
+
+			return false, nil
+		})
+	if err != nil {
+		if lastErr != nil {
+			return nodeBootSnapshot{}, fmt.Errorf("capturing node %q boot history: %w; last error: %w", nodeName, err, lastErr)
+		}
+
+		return nodeBootSnapshot{}, fmt.Errorf("capturing node %q boot history: %w", nodeName, err)
+	}
+
+	return snapshot, nil
+}
+
+func captureNodeBootOnce(
+	ctx context.Context, spoke *clients.Settings, nodeName string, expectedUID types.UID) (nodeBootSnapshot, error) {
+	node, err := spoke.K8sClient.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
+	if err != nil {
+		return nodeBootSnapshot{}, err
+	}
+
+	if node.UID != expectedUID {
+		return nodeBootSnapshot{}, fmt.Errorf("node %q was replaced (UID %s, expected %s)", nodeName, node.UID, expectedUID)
+	}
+
+	bootID := normalizeBootID(node.Status.NodeInfo.BootID)
+	if bootID == "" {
+		return nodeBootSnapshot{}, fmt.Errorf("node %q has no boot ID", nodeName)
+	}
+
+	output, err := readNodeBootJournal(ctx, spoke, nodeName)
+	if err != nil {
+		return nodeBootSnapshot{}, err
+	}
+
+	bootIDs, err := parseJournalBootIDs(output)
+	if err != nil {
+		return nodeBootSnapshot{}, fmt.Errorf("parsing boot journal for node %q: %w", nodeName, err)
+	}
+
+	latest, err := spoke.K8sClient.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
+	if err != nil {
+		return nodeBootSnapshot{}, err
+	}
+
+	if latest.UID != node.UID || normalizeBootID(latest.Status.NodeInfo.BootID) != bootID ||
+		bootIDs[len(bootIDs)-1] != bootID {
+		return nodeBootSnapshot{}, fmt.Errorf("node %q boot ID changed or its latest boot is not yet in the journal",
+			nodeName)
+	}
+
+	return nodeBootSnapshot{
+		Node: nodeName, UID: node.UID, BootID: bootID, BootIDs: bootIDs, CapturedAt: time.Now().UTC(),
+	}, nil
+}
+
+func readNodeBootJournal(ctx context.Context, spoke *clients.Settings, nodeName string) (string, error) {
+	if inittools.GeneralConfig == nil || inittools.GeneralConfig.MCONamespace == "" ||
+		inittools.GeneralConfig.MCOConfigDaemonName == "" {
+		return "", fmt.Errorf("machine-config-daemon namespace and label must be configured")
+	}
+
+	options := metav1.ListOptions{
+		FieldSelector: fields.OneTermEqualSelector("spec.nodeName", nodeName).String(),
+		LabelSelector: labels.Set{"k8s-app": inittools.GeneralConfig.MCOConfigDaemonName}.String(),
+	}
+
+	pods, err := spoke.K8sClient.CoreV1().Pods(inittools.GeneralConfig.MCONamespace).List(ctx, options)
+	if err != nil {
+		return "", err
+	}
+
+	for _, daemon := range pods.Items {
+		if daemon.Status.Phase != corev1.PodRunning || daemon.DeletionTimestamp != nil || len(daemon.Spec.Containers) == 0 {
+			continue
+		}
+
+		builder := pod.NewBuilder(spoke, daemon.Name, daemon.Namespace, daemon.Spec.Containers[0].Image)
+		builder.Definition = daemon.DeepCopy()
+
+		var stdout, stderr bytes.Buffer
+
+		options := corev1.PodExecOptions{
+			Container: daemon.Spec.Containers[0].Name,
+			Command:   []string{"nsenter", "--mount=/proc/1/ns/mnt", "--", "journalctl", "--list-boots", "--no-pager"},
+			Stdout:    true,
+			Stderr:    true,
+		}
+
+		err = builder.ExecCommandWithContext(ctx, options, remotecommand.StreamOptions{Stdout: &stdout, Stderr: &stderr})
+		if err != nil {
+			return "", fmt.Errorf("reading node %q journal through pod %s/%s: %w (stderr: %s)",
+				nodeName, daemon.Namespace, daemon.Name, err, stderr.String())
+		}
+
+		return stdout.String(), nil
+	}
+
+	return "", fmt.Errorf("no running machine-config-daemon pod found on node %q", nodeName)
+}
+
+func normalizeBootID(bootID string) string {
+	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(bootID), "-", ""))
+}
+
+func parseJournalBootIDs(output string) ([]string, error) {
+	var bootIDs []string
+
+	seen := make(map[string]bool)
+	lastIndex := 0
+
+	for _, line := range strings.Split(output, "\n") {
+		parts := strings.Fields(line)
+		if len(parts) == 0 || parts[0] == "IDX" {
+			continue
+		}
+
+		if len(parts) < 2 {
+			return nil, fmt.Errorf("unexpected journal boot entry %q", line)
+		}
+
+		index, err := strconv.Atoi(parts[0])
+		if err != nil {
+			return nil, fmt.Errorf("invalid journal boot index %q: %w", parts[0], err)
+		}
+
+		bootID := normalizeBootID(parts[1])
+		if len(bootID) != 32 || strings.Trim(bootID, "0123456789abcdef") != "" || seen[bootID] {
+			return nil, fmt.Errorf("invalid or duplicate journal boot ID %q", parts[1])
+		}
+
+		if len(bootIDs) > 0 && index <= lastIndex {
+			return nil, fmt.Errorf("journal boot entries are not in order")
+		}
+
+		seen[bootID] = true
+		lastIndex = index
+
+		bootIDs = append(bootIDs, bootID)
+	}
+
+	if len(bootIDs) == 0 || lastIndex != 0 {
+		return nil, fmt.Errorf("journal does not include the current boot")
+	}
+
+	return bootIDs, nil
+}
+
+func countNodeReboots(before, after nodeBootSnapshot) (int, error) {
+	if before.UID != after.UID {
+		return 0, fmt.Errorf("node %q was replaced", before.Node)
+	}
+
+	for index, bootID := range after.BootIDs {
+		if bootID == before.BootID {
+			return len(after.BootIDs) - index - 1, nil
+		}
+	}
+
+	return 0, errors.New("the baseline boot is missing from retained journal history")
+}

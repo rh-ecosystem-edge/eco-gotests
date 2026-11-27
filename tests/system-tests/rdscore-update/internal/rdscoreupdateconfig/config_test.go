@@ -19,6 +19,7 @@ func TestNewConfigLoadsDefaults(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "clusters", cfg.ClustersAppName)
 	require.Equal(t, "openshift-gitops", cfg.ClustersAppNamespace)
+	require.Equal(t, []bool{false, true}, cfg.ClustersAppAutoSyncStates)
 	require.Empty(t, cfg.ManagedClusters)
 	require.Empty(t, cfg.Upgrades)
 }
@@ -26,12 +27,14 @@ func TestNewConfigLoadsDefaults(t *testing.T) {
 func TestNewConfigLoadsWorkflowAndEnvironmentOverrides(t *testing.T) {
 	clearConfigEnvironment(t)
 	configFile := writeConfigFile(t, `
-clusters_app_name: configured-app
-managed_clusters: [cluster-a, cluster-b]
-labels_to_add:
+rdscoreupdate_clusters_app_name: configured-app
+rdscoreupdate_clusters_app_namespace: configured-gitops
+rdscoreupdate_clusters_app_auto_sync_states: [false, false, true]
+rdscoreupdate_managed_clusters: [cluster-a, cluster-b]
+rdscoreupdate_labels_to_add:
   upgrade-version-4-20: ""
-labels_to_remove: [old-version]
-upgrades:
+rdscoreupdate_labels_to_remove: [old-version]
+rdscoreupdate_upgrades:
   - name: upgrade-20
     namespace: default
     enable: false
@@ -66,7 +69,8 @@ upgrades:
 	cfg, err := NewConfig()
 	require.NoError(t, err)
 	require.Equal(t, "environment-app", cfg.ClustersAppName)
-	require.Equal(t, "openshift-gitops", cfg.ClustersAppNamespace)
+	require.Equal(t, "configured-gitops", cfg.ClustersAppNamespace)
+	require.Equal(t, []bool{false, false, true}, cfg.ClustersAppAutoSyncStates)
 	require.Equal(t, []string{"cluster-a", "cluster-b"}, cfg.ManagedClusters)
 	require.Equal(t, map[string]string{"upgrade-version-4-20": ""}, cfg.LabelsToAdd)
 	require.Equal(t, []string{"old-version"}, cfg.LabelsToRemove)
@@ -112,16 +116,51 @@ func TestNewConfigLoadsLabelEnvironmentOverrides(t *testing.T) {
 	require.Equal(t, []string{"old-a", "old-b"}, cfg.LabelsToRemove)
 }
 
+func TestNewConfigLoadsUpgradeTimeoutAlias(t *testing.T) {
+	clearConfigEnvironment(t)
+	t.Setenv(configFileEnv, writeConfigFile(t, `
+rdscoreupdate_upgrades:
+  - name: upgrade-4.18-to-4.19
+    namespace: ztp-core-policies
+    timeout: 180
+`))
+
+	cfg, err := NewConfig()
+	require.NoError(t, err)
+	require.Len(t, cfg.Upgrades, 1)
+	timeout, err := cfg.Upgrades[0].ResolvedTimeoutMinutes()
+	require.NoError(t, err)
+	require.Equal(t, 180, timeout)
+}
+
+func TestUpgradeTimeoutResolution(t *testing.T) {
+	zero := 0
+	upgrade := Upgrade{TimeoutMinutes: 180, Timeout: &zero}
+
+	timeout, err := upgrade.ResolvedTimeoutMinutes()
+	require.NoError(t, err)
+	require.Equal(t, 180, timeout)
+}
+
 func TestNewConfigReportsFileAndEnvironmentErrors(t *testing.T) {
 	clearConfigEnvironment(t)
 	t.Run("missing config file", func(t *testing.T) {
 		t.Setenv(configFileEnv, filepath.Join(t.TempDir(), "missing.yaml"))
+
 		_, err := NewConfig()
 		require.ErrorContains(t, err, "failed to read RDS Core update config")
 	})
 
 	t.Run("unknown YAML field", func(t *testing.T) {
 		t.Setenv(configFileEnv, writeConfigFile(t, "unknown_field: value"))
+
+		_, err := NewConfig()
+		require.ErrorContains(t, err, "failed to parse RDS Core update config")
+	})
+
+	t.Run("unprefixed YAML field", func(t *testing.T) {
+		t.Setenv(configFileEnv, writeConfigFile(t, "managed_clusters: [cluster-a]"))
+
 		_, err := NewConfig()
 		require.ErrorContains(t, err, "failed to parse RDS Core update config")
 	})
@@ -129,8 +168,50 @@ func TestNewConfigReportsFileAndEnvironmentErrors(t *testing.T) {
 	t.Run("invalid label map", func(t *testing.T) {
 		t.Setenv(configFileEnv, writeConfigFile(t, "{}"))
 		t.Setenv("ECO_RDSCORE_UPDATE_LABELS_TO_ADD", "invalid")
+
 		_, err := NewConfig()
 		require.ErrorContains(t, err, "failed to read RDS Core update environment")
+	})
+
+	t.Run("conflicting upgrade timeouts", func(t *testing.T) {
+		t.Setenv(configFileEnv, writeConfigFile(t, `
+rdscoreupdate_upgrades:
+  - name: upgrade
+    namespace: default
+    timeout: 180
+    timeout_minutes: 240
+`))
+
+		_, err := NewConfig()
+		require.ErrorContains(t, err, "timeout and timeout_minutes must match")
+	})
+
+	t.Run("duplicate upgrade names", func(t *testing.T) {
+		t.Setenv(configFileEnv, writeConfigFile(t, `
+rdscoreupdate_upgrades:
+  - name: upgrade
+    namespace: default
+  - name: upgrade
+    namespace: default
+`))
+
+		_, err := NewConfig()
+		require.ErrorContains(t, err, "duplicate ClusterGroupUpgrade")
+	})
+
+	t.Run("invalid upgrade selector", func(t *testing.T) {
+		t.Setenv(configFileEnv, writeConfigFile(t, `
+rdscoreupdate_upgrades:
+  - name: upgrade
+    namespace: default
+    cluster_label_selectors:
+      - match_expressions:
+          - key: site
+            operator: invalid
+`))
+
+		_, err := NewConfig()
+		require.ErrorContains(t, err, "invalid cluster selector")
 	})
 }
 

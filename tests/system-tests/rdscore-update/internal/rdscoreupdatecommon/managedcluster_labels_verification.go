@@ -1,0 +1,47 @@
+package rdscoreupdatecommon
+
+import (
+	"context"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/ocm"
+	. "github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore-update/internal/rdscoreupdateinittools"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// VerifyManagedClusterLabels applies and verifies the configured ManagedCluster labels.
+func VerifyManagedClusterLabels(ctx SpecContext) {
+	Expect(RDSCoreUpdateConfig).NotTo(BeNil())
+	Expect(RDSCoreUpdateConfig.ManagedClusters).NotTo(BeEmpty(), "Configure at least one ManagedCluster")
+	Expect(len(RDSCoreUpdateConfig.LabelsToAdd)+len(RDSCoreUpdateConfig.LabelsToRemove)).To(BeNumerically(">", 0),
+		"Configure at least one label to add or remove")
+
+	changes := LabelChanges{Set: RDSCoreUpdateConfig.LabelsToAdd, Remove: RDSCoreUpdateConfig.LabelsToRemove}
+	for _, clusterName := range RDSCoreUpdateConfig.ManagedClusters {
+		By("Applying configured labels to ManagedCluster " + clusterName)
+		Expect(UpdateManagedClusterLabels(ctx, HubAPIClient, clusterName, changes)).To(Succeed(),
+			"Failed to update labels on ManagedCluster %s", clusterName)
+
+		builder := ocm.NewManagedClusterBuilder(HubAPIClient, clusterName)
+		Expect(builder.GetError()).NotTo(HaveOccurred(), "Failed to initialize ManagedCluster %s", clusterName)
+
+		Eventually(func(gomega Gomega) {
+			requestCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+
+			cluster := builder.GetDefinition().DeepCopy()
+			gomega.Expect(builder.GetClient().Get(requestCtx, client.ObjectKey{Name: clusterName}, cluster)).To(Succeed())
+
+			for key, value := range RDSCoreUpdateConfig.LabelsToAdd {
+				gomega.Expect(cluster.GetLabels()).To(HaveKeyWithValue(key, value))
+			}
+
+			for _, key := range RDSCoreUpdateConfig.LabelsToRemove {
+				gomega.Expect(cluster.GetLabels()).NotTo(HaveKey(key))
+			}
+		}).WithContext(ctx).WithTimeout(30*time.Second).WithPolling(5*time.Second).
+			Should(Succeed(), "Failed to verify labels on ManagedCluster %s", clusterName)
+	}
+}

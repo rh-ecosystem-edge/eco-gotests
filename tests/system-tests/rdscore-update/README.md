@@ -1,17 +1,25 @@
 # RDS Core Update System Tests
 
-This is the scaffold for a ZTP-based RDS Core update suite. It currently registers no test specifications and does not
-modify a cluster. A successful run with zero specifications does not validate an upgrade.
+This suite runs a ZTP-based RDS Core update on one managed spoke cluster. Its ordered workflow disables auto-sync on the
+configured clusters application, applies ManagedCluster label changes, stages the configured ClusterGroupUpgrades with
+`enable: false`, then enables and waits for them one at a time in the order given. Label and CGU changes remain on the
+cluster after the test.
+The workflow stops on failure. Its auto-sync restore step and cleanup are currently commented out in the top-level suite,
+so a run can leave auto-sync disabled.
 
-`KUBECONFIG` must point to the hub when the workflow is implemented and run. Suite initialization uses the shared
-`inittools.APIClient`; no separate spoke client is configured yet.
+`KUBECONFIG` must point to the hub. `ECO_RDSCORE_UPDATE_KUBECONFIG_SPOKE` must point to the spoke. The suite compares
+the spoke's cluster ID with the hub ManagedCluster claim and monitors the boot history of all nodes on that spoke.
 
 ## Configuration
 
 The suite loads its embedded `internal/rdscoreupdateconfig/default.yaml`, overlays the YAML file named by
 `ECO_RDSCORE_UPDATE_CONFIG_FILE_PATH` if set, and then applies environment variables. Unknown YAML fields are rejected.
+Top-level YAML keys use the `rdscoreupdate_` prefix; nested upgrade fields do not.
 The default configuration targets the `clusters` application in `openshift-gitops` and contains no cluster or upgrade
-targets.
+targets. `rdscoreupdate_clusters_app_auto_sync_states` defaults to `[false, true]`. All states before the last must be
+`false`, and the last must be `true`. The auto-sync helper retains the existing settings for the restore step.
+For applications managed by an ApplicationSet, direct auto-sync changes can be overwritten by the ApplicationSet
+controller; see the [Argo CD documentation](https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/).
 
 | Environment variable | Purpose |
 | --- | --- |
@@ -19,18 +27,35 @@ targets.
 | `ECO_RDSCORE_UPDATE_CLUSTERS_APP_NAME` | Argo CD clusters application name. |
 | `ECO_RDSCORE_UPDATE_CLUSTERS_APP_NAMESPACE` | Namespace of the clusters application on the hub. |
 | `ECO_RDSCORE_UPDATE_MANAGED_CLUSTERS` | Comma-separated managed cluster names to relabel. |
+| `ECO_RDSCORE_UPDATE_KUBECONFIG_SPOKE` | Path to the kubeconfig for the spoke being upgraded. |
+| `ECO_RDSCORE_UPDATE_SPOKE_MANAGED_CLUSTER` | ManagedCluster name for the spoke; optional if exactly one managed cluster is configured. |
 | `ECO_RDSCORE_UPDATE_LABELS_TO_ADD` | Comma-separated `key:value` labels to add or update. |
 | `ECO_RDSCORE_UPDATE_LABELS_TO_REMOVE` | Comma-separated label keys to remove. |
 
 Configure upgrades in YAML. Each entry can use explicit `clusters`, `cluster_label_selectors`, or both. `enable` and
-`delete_objects` are optional booleans; `timeout_minutes` is expressed in minutes. For example:
+`delete_objects` are optional booleans; `timeout` and `timeout_minutes` both specify minutes and nonzero values must
+agree if both are provided. A zero or omitted timeout leaves the existing value unchanged, or uses the API default on
+creation. A new CGU requires at least one cluster or selector and one managed policy. Its `max_concurrency` defaults to
+1 when omitted or zero. This workflow stages every CGU as disabled regardless of the configured `enable` value, then
+enables it after the previous CGU finishes. A CGU already enabled or previously started cannot be reused.
+
+Configured CGUs must be in execution order: a CGU listed as a blocker must appear earlier in the list. All staged CGUs
+must select only the configured spoke. Each CGU has its own remediation timeout plus a three-minute observation grace
+period; the grace period does not change TALM's timeout.
+
+The suite preserves fields omitted from an existing CGU. When either target selection field is supplied, it replaces
+the entire cluster selection, including any legacy `clusterSelector`, with the configured clusters and selectors.
+It does not change the spec of an enabled CGU; use a disabled CGU for changes. Duplicate names in the same namespace
+are rejected. For example:
 
 ```yaml
-managed_clusters: [test-cluster]
-labels_to_add:
+rdscoreupdate_clusters_app_auto_sync_states: [false, true]
+rdscoreupdate_spoke_managed_cluster: test-cluster
+rdscoreupdate_managed_clusters: [test-cluster]
+rdscoreupdate_labels_to_add:
   upgrade-version-4-20: ""
-labels_to_remove: [old-upgrade-label]
-upgrades:
+rdscoreupdate_labels_to_remove: [old-upgrade-label]
+rdscoreupdate_upgrades:
   - name: upgrade-20
     namespace: default
     enable: false
@@ -68,13 +93,35 @@ The selector matches clusters with `upgrade-version-4-20: ""` and a `site` label
 
 ## Running
 
-Use the normal test runner after workflow specifications have been added:
+Configure at least one managed cluster and one label to add or remove, then run the workflow:
 
 ```bash
 export KUBECONFIG=/path/to/hub-kubeconfig
+export ECO_RDSCORE_UPDATE_KUBECONFIG_SPOKE=/path/to/spoke-kubeconfig
+export ECO_RDSCORE_UPDATE_CONFIG_FILE_PATH=/path/to/update-config.yaml
 export ECO_TEST_FEATURES=rdscore-update
 make run-tests
 ```
 
+To run only the currently enabled Argo CD step, set `ECO_TEST_LABELS=argocd-auto-sync` before running the test runner.
+Selecting only `managed-cluster-labels` skips both Argo CD steps, so the suite does not disable auto-sync for that run.
+Selecting only `cluster-group-upgrade` stages **and runs** the configured CGUs without running the Argo CD or label steps.
+
+Before enabling the first CGU, the suite captures each node's retained journal boot IDs through the existing
+machine-config-daemon pod. It watches CGU policy progress on the hub and collects node boot histories after observed
+policy transitions. The spoke credentials need node and machine-config-daemon pod read access and `pods/exec` access.
+The suite records a warning when more than one reboot is observed for a node around a policy; that warning does not
+stop the upgrade. A policy can advance before collection finishes, so per-policy attribution is approximate. Missing
+or rotated boot history, replaced nodes, and unobserved policy transitions are reported as unknown rather than zero.
+
+The results are logged, attached to the Ginkgo JUnit report, and saved in a unique
+`rdscore-update-reboots-*.json` file under `ECO_REPORTS_DUMP_DIR`. The suite reports incomplete observations after the
+configured CGUs finish. The custom reportxml output does not include the structured reboot observations.
+
 The suite uses separate JUnit, reportxml and failure-dump names so its reports do not collide with the existing RDS Core
 suite. The scaffold can be checked without a cluster using `ECO_DRY_RUN=true` and the runner's `--dry-run` flag.
+
+On test failure, the suite dumps hub CGUs and policies separately for each of `ztp-common`, `ztp-core-policies`,
+`ztp-install`, `ztp-site`, `ztp-group`, and `ztp-update`. The failure report also includes cluster-wide resources when
+the hub credentials permit listing them. Files are saved under `ECO_REPORTS_DUMP_DIR/failed_rdscore-update_suite_test`
+(`/tmp/reports` by default). Set `ECO_DUMP_FAILED_TESTS=false` to disable failure dumps.

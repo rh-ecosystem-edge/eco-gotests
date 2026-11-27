@@ -1,0 +1,69 @@
+package rdscoreupdatecommon
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/cgu"
+	cguv1alpha1 "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/cgu/clustergroupupgrades/v1alpha1"
+	"github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore-update/internal/rdscoreupdateconfig"
+	. "github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore-update/internal/rdscoreupdateinittools"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// VerifyConfiguredClusterGroupUpgrades creates or updates and verifies the configured CGUs.
+func VerifyConfiguredClusterGroupUpgrades(ctx SpecContext) {
+	Expect(RDSCoreUpdateConfig).NotTo(BeNil())
+
+	if len(RDSCoreUpdateConfig.Upgrades) == 0 {
+		Skip("No ClusterGroupUpgrades configured")
+	}
+
+	Expect(rdscoreupdateconfig.ValidateUpgrades(RDSCoreUpdateConfig.Upgrades)).To(Succeed())
+
+	for _, upgrade := range RDSCoreUpdateConfig.Upgrades {
+		By(fmt.Sprintf("Applying ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name))
+		Expect(ApplyClusterGroupUpgrade(ctx, HubAPIClient, upgrade)).To(Succeed(),
+			"Failed to apply ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name)
+
+		builder, err := newConfiguredCGUBuilder(HubAPIClient, upgrade)
+		Expect(err).NotTo(HaveOccurred())
+
+		Eventually(func() error {
+			requestCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+
+			return verifyCGUFields(requestCtx, builder, upgrade)
+		}).WithContext(ctx).WithTimeout(30*time.Second).WithPolling(5*time.Second).
+			Should(Succeed(), "Failed to verify ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name)
+	}
+}
+
+func verifyCGUFields(ctx context.Context, builder *cgu.CguBuilder, upgrade rdscoreupdateconfig.Upgrade) error {
+	current := &cguv1alpha1.ClusterGroupUpgrade{}
+	key := client.ObjectKey{Name: upgrade.Name, Namespace: upgrade.Namespace}
+
+	if err := builder.GetClient().Get(ctx, key, current); err != nil {
+		return fmt.Errorf("failed to read CGU: %w", err)
+	}
+
+	expected := current.DeepCopy()
+	if err := applyCGUFields(expected, upgrade); err != nil {
+		return fmt.Errorf("failed to configure expected CGU: %w", err)
+	}
+
+	changed, err := cguSpecChanged(current, expected)
+	if err != nil || !changed {
+		return err
+	}
+
+	diff, err := client.MergeFrom(current).Data(expected)
+	if err != nil {
+		return fmt.Errorf("failed to compare CGU fields: %w", err)
+	}
+
+	return fmt.Errorf("CGU differs from the configured fields: %s", diff)
+}

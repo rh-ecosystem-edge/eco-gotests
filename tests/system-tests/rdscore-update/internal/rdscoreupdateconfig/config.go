@@ -16,13 +16,24 @@ var defaultConfig []byte
 
 // Config contains settings for the RDS Core update suite.
 type Config struct {
-	ClustersAppName string `yaml:"clusters_app_name" envconfig:"ECO_RDSCORE_UPDATE_CLUSTERS_APP_NAME"`
+	// SpokeKubeconfig selects the spoke client and is supplied through the environment.
+	SpokeKubeconfig string `yaml:"-" envconfig:"ECO_RDSCORE_UPDATE_KUBECONFIG_SPOKE"`
+	// SpokeManagedCluster identifies the spoke on the hub when it cannot be inferred.
 	//nolint:lll // Keep the environment variable name consistent with the suite prefix.
-	ClustersAppNamespace string            `yaml:"clusters_app_namespace" envconfig:"ECO_RDSCORE_UPDATE_CLUSTERS_APP_NAMESPACE"`
-	ManagedClusters      []string          `yaml:"managed_clusters" envconfig:"ECO_RDSCORE_UPDATE_MANAGED_CLUSTERS"`
-	LabelsToAdd          map[string]string `yaml:"labels_to_add" envconfig:"ECO_RDSCORE_UPDATE_LABELS_TO_ADD"`
-	LabelsToRemove       []string          `yaml:"labels_to_remove" envconfig:"ECO_RDSCORE_UPDATE_LABELS_TO_REMOVE"`
-	Upgrades             []Upgrade         `yaml:"upgrades" ignored:"true"`
+	SpokeManagedCluster string `yaml:"rdscoreupdate_spoke_managed_cluster" envconfig:"ECO_RDSCORE_UPDATE_SPOKE_MANAGED_CLUSTER"`
+	ClustersAppName     string `yaml:"rdscoreupdate_clusters_app_name" envconfig:"ECO_RDSCORE_UPDATE_CLUSTERS_APP_NAME"`
+	//nolint:lll // Keep the environment variable name consistent with the suite prefix.
+	ClustersAppNamespace string `yaml:"rdscoreupdate_clusters_app_namespace" envconfig:"ECO_RDSCORE_UPDATE_CLUSTERS_APP_NAMESPACE"`
+	// ClustersAppAutoSyncStates contains the auto-sync states to apply in order.
+	ClustersAppAutoSyncStates []bool `yaml:"rdscoreupdate_clusters_app_auto_sync_states" ignored:"true"`
+	// ManagedClusters lists the clusters to relabel.
+	ManagedClusters []string `yaml:"rdscoreupdate_managed_clusters" envconfig:"ECO_RDSCORE_UPDATE_MANAGED_CLUSTERS"`
+	// LabelsToAdd contains labels to add or update.
+	LabelsToAdd map[string]string `yaml:"rdscoreupdate_labels_to_add" envconfig:"ECO_RDSCORE_UPDATE_LABELS_TO_ADD"`
+	// LabelsToRemove contains label keys to remove.
+	LabelsToRemove []string `yaml:"rdscoreupdate_labels_to_remove" envconfig:"ECO_RDSCORE_UPDATE_LABELS_TO_REMOVE"`
+	// Upgrades describes the ClusterGroupUpgrades for the workflow.
+	Upgrades []Upgrade `yaml:"rdscoreupdate_upgrades" ignored:"true"`
 }
 
 // Upgrade describes one ClusterGroupUpgrade in the update workflow.
@@ -35,6 +46,7 @@ type Upgrade struct {
 	ManagedPolicies       []string        `yaml:"managed_policies"`
 	MaxConcurrency        int             `yaml:"max_concurrency"`
 	TimeoutMinutes        int             `yaml:"timeout_minutes"`
+	Timeout               *int            `yaml:"timeout"`
 	Actions               Actions         `yaml:"actions"`
 	BlockingCRs           []ResourceRef   `yaml:"blocking_crs"`
 }
@@ -98,6 +110,10 @@ func NewConfig() (*Config, error) {
 
 	if err := envconfig.Process("", &cfg); err != nil {
 		return nil, fmt.Errorf("failed to read RDS Core update environment: %w", err)
+	}
+
+	if err := validateConfig(&cfg); err != nil {
+		return nil, fmt.Errorf("invalid RDS Core update config: %w", err)
 	}
 
 	return &cfg, nil
