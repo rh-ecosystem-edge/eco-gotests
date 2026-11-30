@@ -37,6 +37,8 @@ func ApplyClusterGroupUpgrade(
 func applyClusterGroupUpgrade(
 	ctx context.Context, hubClient *clients.Settings, upgrade rdscoreupdateconfig.Upgrade,
 	interval, timeout time.Duration) error {
+	klog.V(90).Infof("Validating inputs for ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name)
+
 	if ctx == nil {
 		return fmt.Errorf("cannot apply ClusterGroupUpgrade: context is nil")
 	}
@@ -73,6 +75,9 @@ func applyClusterGroupUpgrade(
 		}
 
 		attempts++
+
+		klog.V(90).Infof("Starting apply attempt %d for ClusterGroupUpgrade %s/%s",
+			attempts, upgrade.Namespace, upgrade.Name)
 
 		operation, err := applyCGUOnce(attemptCtx, builder, upgrade)
 		if err == nil {
@@ -119,6 +124,9 @@ func newConfiguredCGUBuilder(
 		maxConcurrency = 1
 	}
 
+	klog.V(90).Infof("Preparing CGU builder for %s/%s with max concurrency %d",
+		upgrade.Namespace, upgrade.Name, maxConcurrency)
+
 	builder := cgu.NewCguBuilder(hubClient, upgrade.Name, upgrade.Namespace, maxConcurrency)
 	for _, cluster := range upgrade.Clusters {
 		builder.WithCluster(cluster)
@@ -150,6 +158,8 @@ func applyCGUOnce(
 
 	err := builder.GetClient().Get(ctx, key, current)
 	if apierrors.IsNotFound(err) {
+		klog.Infof("ClusterGroupUpgrade %s does not exist; preparing to create it", key)
+
 		if len(upgrade.Clusters) == 0 && len(upgrade.ClusterLabelSelectors) == 0 {
 			return "", fmt.Errorf("a new CGU requires at least one cluster or cluster label selector")
 		}
@@ -180,6 +190,8 @@ func applyCGUOnce(
 	}
 
 	if !changed {
+		klog.V(90).Infof("ClusterGroupUpgrade %s already matches the configured fields", key)
+
 		return "already matches the requested fields", nil
 	}
 
@@ -200,6 +212,8 @@ func applyCGUOnce(
 
 // cguSpecChanged compares the serialized specs of two CGUs and returns whether they differ or a serialization error.
 func cguSpecChanged(current, updated *cguv1alpha1.ClusterGroupUpgrade) (bool, error) {
+	klog.V(90).Infof("Comparing configured fields for CGU %s/%s", current.Namespace, current.Name)
+
 	currentSpec, err := json.Marshal(current.Spec)
 	if err != nil {
 		return false, fmt.Errorf("failed to encode current CGU spec: %w", err)

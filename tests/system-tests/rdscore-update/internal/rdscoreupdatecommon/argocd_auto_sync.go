@@ -26,23 +26,32 @@ type ArgoCDAutoSyncState struct {
 // DisableArgoCDAutoSync disables auto-sync for the configured application and records its original state.
 // It requires a Ginkgo context and non-nil state, and fails the spec if the application cannot be updated.
 func DisableArgoCDAutoSync(ctx SpecContext, syncState *ArgoCDAutoSyncState) {
+	By("Checking that the Argo CD auto-sync state and update configuration are available")
 	Expect(syncState).NotTo(BeNil(), "Auto-sync state must be provided")
-	Expect(RDSCoreUpdateConfig).NotTo(BeNil())
+	Expect(RDSCoreUpdateConfig).NotTo(BeNil(), "RDS Core update configuration must be available")
 	Expect(RDSCoreUpdateConfig.ClustersAppName).NotTo(BeEmpty(), "Configure the clusters application name")
 	Expect(RDSCoreUpdateConfig.ClustersAppNamespace).NotTo(BeEmpty(), "Configure the clusters application namespace")
+
+	By("Checking the configured Argo CD auto-sync states")
 
 	states := RDSCoreUpdateConfig.ClustersAppAutoSyncStates
 	Expect(len(states)).To(BeNumerically(">=", 2), "Configure disable and enable states")
 	Expect(states[len(states)-1]).To(BeTrue(), "The final state must enable auto-sync")
 
-	for _, enabled := range states[:len(states)-1] {
-		Expect(enabled).To(BeFalse(), "Auto-sync must stay disabled until the final workflow step")
+	for index, enabled := range states[:len(states)-1] {
+		Expect(enabled).To(BeFalse(), "Auto-sync state at index %d must be disabled before the final step", index)
 	}
+
+	klog.Infof("Preparing to disable auto-sync for Argo CD Application %s/%s",
+		RDSCoreUpdateConfig.ClustersAppNamespace, RDSCoreUpdateConfig.ClustersAppName)
 
 	builder := argocd.NewApplicationBuilder(HubAPIClient,
 		RDSCoreUpdateConfig.ClustersAppName, RDSCoreUpdateConfig.ClustersAppNamespace)
-	Expect(builder.GetError()).NotTo(HaveOccurred(), "Failed to initialize the clusters application")
+	Expect(builder.GetError()).NotTo(HaveOccurred(), "Failed to initialize Argo CD Application %s/%s",
+		RDSCoreUpdateConfig.ClustersAppNamespace, RDSCoreUpdateConfig.ClustersAppName)
 
+	By(fmt.Sprintf("Reading the current auto-sync state of Argo CD Application %s/%s",
+		RDSCoreUpdateConfig.ClustersAppNamespace, RDSCoreUpdateConfig.ClustersAppName))
 	Eventually(func() error {
 		requestCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
@@ -56,16 +65,22 @@ func DisableArgoCDAutoSync(ctx SpecContext, syncState *ArgoCDAutoSyncState) {
 
 		return err
 	}).WithContext(ctx).WithTimeout(time.Minute).WithPolling(5*time.Second).
-		Should(Succeed(), "Failed to read the clusters application")
+		Should(Succeed(), "Failed to read the auto-sync state of Argo CD Application %s/%s",
+			RDSCoreUpdateConfig.ClustersAppNamespace, RDSCoreUpdateConfig.ClustersAppName)
 
 	syncState.builder = builder
 	syncState.initialized = true
+
+	klog.Infof("Argo CD Application %s/%s auto-sync initially enabled: %t",
+		RDSCoreUpdateConfig.ClustersAppNamespace, RDSCoreUpdateConfig.ClustersAppName, syncState.restoreRequired)
+
 	ensureApplicationAutoSync(ctx, syncState, false)
 }
 
 // EnableArgoCDAutoSync restores auto-sync when the disable step changed it.
 // It requires the state initialized by DisableArgoCDAutoSync and fails the spec on an update error.
 func EnableArgoCDAutoSync(ctx SpecContext, syncState *ArgoCDAutoSyncState) {
+	By("Checking that the Argo CD auto-sync state was saved by the disable step")
 	Expect(syncState).NotTo(BeNil(), "Auto-sync state must be provided")
 	Expect(syncState.initialized).To(BeTrue(), "Run the auto-sync disable step first")
 
@@ -81,11 +96,13 @@ func EnableArgoCDAutoSync(ctx SpecContext, syncState *ArgoCDAutoSyncState) {
 // RestoreArgoCDAutoSync restores auto-sync using the saved state, if the workflow disabled it.
 // It accepts nil or uninitialized state as a no-op and fails the spec if restoration fails.
 func RestoreArgoCDAutoSync(ctx SpecContext, syncState *ArgoCDAutoSyncState) {
-	klog.Infof("Restoring auto-sync for the clusters application")
-
 	if syncState == nil || !syncState.initialized || !syncState.restoreRequired {
+		klog.Infof("No saved Argo CD auto-sync state requires restoration")
+
 		return
 	}
+
+	klog.Infof("Restoring auto-sync for the clusters application")
 
 	ensureApplicationAutoSync(ctx, syncState, true)
 	syncState.restoreRequired = false
@@ -121,9 +138,19 @@ func updateApplicationAutoSync(ctx context.Context, syncState *ArgoCDAutoSyncSta
 	}
 
 	automated, current, err := applicationAutoSync(application)
-	if err != nil || current == enabled {
+	if err != nil {
 		return err
 	}
+
+	if current == enabled {
+		klog.Infof("Argo CD Application %s/%s already has auto-sync set to %t",
+			application.GetNamespace(), application.GetName(), enabled)
+
+		return nil
+	}
+
+	klog.Infof("Changing Argo CD Application %s/%s auto-sync from %t to %t",
+		application.GetNamespace(), application.GetName(), current, enabled)
 
 	original := application.DeepCopy()
 
@@ -180,6 +207,9 @@ func updateApplicationAutoSync(ctx context.Context, syncState *ArgoCDAutoSyncSta
 	if current != enabled {
 		return fmt.Errorf("application auto-sync is %t, expected %t", current, enabled)
 	}
+
+	klog.Infof("Verified Argo CD Application %s/%s auto-sync is %t",
+		application.GetNamespace(), application.GetName(), enabled)
 
 	return nil
 }

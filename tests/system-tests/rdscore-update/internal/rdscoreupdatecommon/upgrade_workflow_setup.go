@@ -27,31 +27,51 @@ import (
 // VerifyUpgradePrerequisites checks CGU order and verifies the configured hub and spoke identities.
 // It skips an empty upgrade list and fails the current Ginkgo spec if a prerequisite is not met.
 func VerifyUpgradePrerequisites(ctx SpecContext) {
-	Expect(RDSCoreUpdateConfig).NotTo(BeNil())
+	By("Checking that the RDS Core update configuration is available")
+	Expect(RDSCoreUpdateConfig).NotTo(BeNil(), "RDS Core update configuration must be available")
 
 	if len(RDSCoreUpdateConfig.Upgrades) == 0 {
 		Skip("No ClusterGroupUpgrades configured")
 	}
 
+	By("Checking that the hub and spoke clients are available")
 	Expect(HubAPIClient).NotTo(BeNil(), "KUBECONFIG must provide access to the hub")
 	Expect(SpokeAPIClient).NotTo(BeNil(), "ECO_RDSCORE_UPDATE_KUBECONFIG_SPOKE must provide access to the spoke")
-	Expect(validateUpgradeOrder(RDSCoreUpdateConfig.Upgrades)).To(Succeed())
+
+	By("Checking the configured CGU order and blocking references")
+	Expect(validateUpgradeOrder(RDSCoreUpdateConfig.Upgrades)).To(Succeed(),
+		"Configured CGU order, policies, or blocking references are invalid")
+
+	By("Resolving the configured spoke ManagedCluster name")
 
 	clusterName, err := configuredSpokeName(RDSCoreUpdateConfig)
-	Expect(err).NotTo(HaveOccurred())
-	Expect(validateSpokeIdentity(ctx, HubAPIClient, SpokeAPIClient, clusterName)).To(Succeed())
+	Expect(err).NotTo(HaveOccurred(), "Failed to determine the configured spoke ManagedCluster name")
+
+	By(fmt.Sprintf("Verifying the identity of spoke ManagedCluster %q", clusterName))
+	Expect(validateSpokeIdentity(ctx, HubAPIClient, SpokeAPIClient, clusterName)).To(Succeed(),
+		"Failed to verify the hub and spoke identity for ManagedCluster %q", clusterName)
+
+	klog.Infof("Upgrade prerequisites verified for spoke %q and %d configured CGUs",
+		clusterName, len(RDSCoreUpdateConfig.Upgrades))
 }
 
 // configuredSpokeName returns the explicit spoke name or the sole configured managed cluster name.
 // It requires a non-nil config and returns an error when neither choice identifies one spoke.
 func configuredSpokeName(cfg *rdscoreupdateconfig.Config) (string, error) {
 	if cfg.SpokeManagedCluster != "" {
+		klog.Infof("Using explicitly configured spoke ManagedCluster %q", cfg.SpokeManagedCluster)
+
 		return cfg.SpokeManagedCluster, nil
 	}
 
 	if len(cfg.ManagedClusters) == 1 && cfg.ManagedClusters[0] != "" {
+		klog.Infof("Using the sole configured ManagedCluster %q as the spoke", cfg.ManagedClusters[0])
+
 		return cfg.ManagedClusters[0], nil
 	}
+
+	klog.Warningf("Cannot determine the spoke: no explicit spoke and %d configured ManagedClusters",
+		len(cfg.ManagedClusters))
 
 	return "", fmt.Errorf("set rdscoreupdate_spoke_managed_cluster when exactly one managed cluster is not configured")
 }
@@ -59,6 +79,8 @@ func configuredSpokeName(cfg *rdscoreupdateconfig.Config) (string, error) {
 // validateSpokeIdentity compares the hub ManagedCluster's ID claim with the spoke ClusterVersion ID.
 // It requires clients for both clusters and returns an error for a mismatch, missing nodes, or failed API read.
 func validateSpokeIdentity(ctx context.Context, hub, spoke *clients.Settings, clusterName string) error {
+	klog.Infof("Checking hub and spoke identity for ManagedCluster %q", clusterName)
+
 	requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
@@ -85,6 +107,8 @@ func validateSpokeIdentity(ctx context.Context, hub, spoke *clients.Settings, cl
 	if clusterID == "" {
 		return fmt.Errorf("ManagedCluster %q has no id.openshift.io claim", clusterName)
 	}
+
+	klog.V(90).Infof("Read hub cluster ID claim for ManagedCluster %q; checking spoke ClusterVersion", clusterName)
 
 	version, err := spoke.ConfigV1Interface.ClusterVersions().Get(requestCtx, "version", metav1.GetOptions{})
 	if err != nil {
@@ -113,8 +137,13 @@ func validateSpokeIdentity(ctx context.Context, hub, spoke *clients.Settings, cl
 // validateUpgradeOrder checks managed policies and the ordering of blockers within the supplied CGU list.
 // It returns an error for duplicate policies, missing blocker namespaces, or blockers listed too late.
 func validateUpgradeOrder(upgrades []rdscoreupdateconfig.Upgrade) error {
+	klog.V(90).Infof("Checking policy uniqueness and blocker order for %d CGUs", len(upgrades))
+
 	positions := make(map[client.ObjectKey]int, len(upgrades))
 	for index, upgrade := range upgrades {
+		klog.V(90).Infof("Checking CGU %s/%s at position %d: %d policies, %d blockers",
+			upgrade.Namespace, upgrade.Name, index+1, len(upgrade.ManagedPolicies), len(upgrade.BlockingCRs))
+
 		positions[client.ObjectKey{Namespace: upgrade.Namespace, Name: upgrade.Name}] = index
 	}
 
@@ -143,31 +172,54 @@ func validateUpgradeOrder(upgrades []rdscoreupdateconfig.Upgrade) error {
 		}
 	}
 
+	klog.V(90).Infof("Validated policy and blocker order for %d CGUs", len(upgrades))
+
 	return nil
 }
 
 // StageConfiguredClusterGroupUpgrades creates or updates configured CGUs with enable set to false.
 // It skips an empty upgrade list and fails the Ginkgo spec if staging, target selection, or ordering fails.
 func StageConfiguredClusterGroupUpgrades(ctx SpecContext) {
+	By("Checking that the RDS Core update configuration is available")
+	Expect(RDSCoreUpdateConfig).NotTo(BeNil(), "RDS Core update configuration must be available")
+
 	if len(RDSCoreUpdateConfig.Upgrades) == 0 {
 		Skip("No ClusterGroupUpgrades configured")
 	}
 
+	By("Checking that the hub client is available")
+	Expect(HubAPIClient).NotTo(BeNil(), "KUBECONFIG must provide access to the hub")
+
+	klog.Infof("Staging %d configured ClusterGroupUpgrades in disabled state", len(RDSCoreUpdateConfig.Upgrades))
+
 	for _, upgrade := range RDSCoreUpdateConfig.Upgrades {
 		By(fmt.Sprintf("Staging disabled ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name))
-		Expect(stageCGU(ctx, HubAPIClient, upgrade)).To(Succeed())
+		Expect(stageCGU(ctx, HubAPIClient, upgrade)).To(Succeed(),
+			"Failed to stage disabled ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name)
 	}
 
+	By("Resolving the configured spoke ManagedCluster name")
+
 	clusterName, err := configuredSpokeName(RDSCoreUpdateConfig)
-	Expect(err).NotTo(HaveOccurred())
-	Expect(validateCGUTargets(ctx, HubAPIClient, RDSCoreUpdateConfig.Upgrades, clusterName)).To(Succeed())
-	Expect(validateStagedCGUOrder(ctx, HubAPIClient, RDSCoreUpdateConfig.Upgrades)).To(Succeed())
+	Expect(err).NotTo(HaveOccurred(), "Failed to determine the configured spoke ManagedCluster name")
+
+	By(fmt.Sprintf("Checking that staged CGUs target only spoke %q", clusterName))
+	Expect(validateCGUTargets(ctx, HubAPIClient, RDSCoreUpdateConfig.Upgrades, clusterName)).To(Succeed(),
+		"Failed to validate staged CGU targets for spoke %q", clusterName)
+
+	By("Checking the order and blockers of the staged CGUs")
+	Expect(validateStagedCGUOrder(ctx, HubAPIClient, RDSCoreUpdateConfig.Upgrades)).To(Succeed(),
+		"Staged CGU order, policies, or blocking references are invalid")
+
+	klog.Infof("Staged and validated %d CGUs for spoke %q", len(RDSCoreUpdateConfig.Upgrades), clusterName)
 }
 
 // validateStagedCGUOrder reads the supplied CGUs from the hub and checks their actual policies and blocker order.
 // It returns an error if a CGU cannot be read or its order is invalid.
 func validateStagedCGUOrder(
 	ctx context.Context, hub *clients.Settings, upgrades []rdscoreupdateconfig.Upgrade) error {
+	klog.V(90).Infof("Reading blocker and policy order from %d staged CGUs", len(upgrades))
+
 	actual := make([]rdscoreupdateconfig.Upgrade, 0, len(upgrades))
 	for _, upgrade := range upgrades {
 		key := client.ObjectKey{Namespace: upgrade.Namespace, Name: upgrade.Name}
@@ -195,6 +247,8 @@ func validateStagedCGUOrder(
 // stageCGU creates or updates an unstarted CGU as disabled, then waits for its fields to match upgrade.
 // It returns an error if the existing CGU cannot be reused or staging or verification fails.
 func stageCGU(ctx context.Context, hub *clients.Settings, upgrade rdscoreupdateconfig.Upgrade) error {
+	klog.Infof("Preparing disabled ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name)
+
 	builder, err := newConfiguredCGUBuilder(hub, upgrade)
 	if err != nil {
 		return err
@@ -209,6 +263,8 @@ func stageCGU(ctx context.Context, hub *clients.Settings, upgrade rdscoreupdatec
 	}
 
 	if err == nil {
+		klog.V(90).Infof("Checking whether existing CGU %s can be reused", key)
+
 		if err := validateCGUNotStarted(current); err != nil {
 			return err
 		}
@@ -221,7 +277,7 @@ func stageCGU(ctx context.Context, hub *clients.Settings, upgrade rdscoreupdatec
 		return err
 	}
 
-	return wait.PollUntilContextTimeout(ctx, 5*time.Second, 30*time.Second, true,
+	err = wait.PollUntilContextTimeout(ctx, 5*time.Second, 30*time.Second, true,
 		func(requestCtx context.Context) (bool, error) {
 			if err := verifyCGUFields(requestCtx, builder, upgrade); err != nil {
 				klog.V(90).Infof("Waiting for CGU %s to match its staged configuration: %v", key, err)
@@ -231,11 +287,20 @@ func stageCGU(ctx context.Context, hub *clients.Settings, upgrade rdscoreupdatec
 
 			return true, nil
 		})
+	if err != nil {
+		return fmt.Errorf("verifying staged CGU %s: %w", key, err)
+	}
+
+	klog.Infof("Verified disabled ClusterGroupUpgrade %s matches the staged configuration", key)
+
+	return nil
 }
 
 // validateCGUNotStarted returns an error if current is enabled, has started or completed, or has terminal status.
 // It requires a non-nil CGU and permits only disabled CGUs that have not started.
 func validateCGUNotStarted(current *cguv1alpha1.ClusterGroupUpgrade) error {
+	klog.V(90).Infof("Checking whether CGU %s/%s is disabled and has not started", current.Namespace, current.Name)
+
 	condition := meta.FindStatusCondition(current.Status.Conditions, "Succeeded")
 	if current.Spec.Enable == nil || *current.Spec.Enable || !current.Status.Status.StartedAt.IsZero() ||
 		!current.Status.Status.CompletedAt.IsZero() || (condition != nil && condition.Status != metav1.ConditionUnknown) {
@@ -250,6 +315,8 @@ func validateCGUNotStarted(current *cguv1alpha1.ClusterGroupUpgrade) error {
 // It returns an error on an API failure, invalid selector, or unexpected target selection.
 func validateCGUTargets(
 	ctx context.Context, hub *clients.Settings, upgrades []rdscoreupdateconfig.Upgrade, clusterName string) error {
+	klog.Infof("Checking targets of %d CGUs against spoke %q", len(upgrades), clusterName)
+
 	managedBuilder := ocm.NewManagedClusterBuilder(hub, clusterName)
 	if err := managedBuilder.GetError(); err != nil {
 		return err
@@ -259,6 +326,8 @@ func validateCGUTargets(
 	if err := managedBuilder.GetClient().List(ctx, managed); err != nil {
 		return fmt.Errorf("listing managed clusters for CGU target validation: %w", err)
 	}
+
+	klog.V(90).Infof("Read %d ManagedClusters for CGU target selection", len(managed.Items))
 
 	for _, upgrade := range upgrades {
 		builder := cgu.NewCguBuilder(hub, upgrade.Name, upgrade.Namespace, 1)
@@ -292,6 +361,9 @@ func validateCGUTargets(
 // It returns a set of selected names or an error for an invalid selector.
 func selectedCGUClusters(
 	cguObj *cguv1alpha1.ClusterGroupUpgrade, clusters []clusterv1.ManagedCluster) (map[string]bool, error) {
+	klog.V(90).Infof("Resolving targets for CGU %s/%s among %d ManagedClusters",
+		cguObj.Namespace, cguObj.Name, len(clusters))
+
 	targets := make(map[string]bool)
 	for _, name := range cguObj.Spec.Clusters {
 		targets[name] = true
@@ -328,6 +400,8 @@ func selectedCGUClusters(
 			}
 		}
 	}
+
+	klog.V(90).Infof("CGU %s/%s selected %d clusters", cguObj.Namespace, cguObj.Name, len(targets))
 
 	return targets, nil
 }

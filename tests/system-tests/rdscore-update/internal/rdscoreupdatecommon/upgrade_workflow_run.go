@@ -36,17 +36,32 @@ type upgradeWorkflowReport struct {
 // RunConfiguredClusterGroupUpgrades monitors spoke reboots and enables the configured CGUs in order.
 // It writes a report and fails the current Ginkgo spec on workflow errors or unknown reboot observations.
 func RunConfiguredClusterGroupUpgrades(ctx SpecContext) {
+	By("Checking that the RDS Core update configuration is available")
+	Expect(RDSCoreUpdateConfig).NotTo(BeNil(), "RDS Core update configuration must be available")
+
 	if len(RDSCoreUpdateConfig.Upgrades) == 0 {
 		Skip("No ClusterGroupUpgrades configured")
 	}
 
+	By("Checking that the hub and spoke clients are available")
+	Expect(HubAPIClient).NotTo(BeNil(), "KUBECONFIG must provide access to the hub")
+	Expect(SpokeAPIClient).NotTo(BeNil(), "ECO_RDSCORE_UPDATE_KUBECONFIG_SPOKE must provide access to the spoke")
+
+	By("Resolving the configured spoke ManagedCluster name")
+
 	clusterName, err := configuredSpokeName(RDSCoreUpdateConfig)
-	Expect(err).NotTo(HaveOccurred())
-	Expect(validateSpokeIdentity(ctx, HubAPIClient, SpokeAPIClient, clusterName)).To(Succeed())
+	Expect(err).NotTo(HaveOccurred(), "Failed to determine the configured spoke ManagedCluster name")
+
+	By(fmt.Sprintf("Verifying the identity of spoke ManagedCluster %q", clusterName))
+	Expect(validateSpokeIdentity(ctx, HubAPIClient, SpokeAPIClient, clusterName)).To(Succeed(),
+		"Failed to verify the hub and spoke identity for ManagedCluster %q", clusterName)
 
 	report := upgradeWorkflowReport{Cluster: clusterName, StartedAt: time.Now().UTC()}
+	By(fmt.Sprintf("Capturing the node reboot baseline for spoke %q", clusterName))
 	monitor, err := startRebootMonitor(ctx, SpokeAPIClient, clusterName)
-	Expect(err).NotTo(HaveOccurred(), "Failed to establish the node reboot baseline")
+	Expect(err).NotTo(HaveOccurred(), "Failed to establish the node reboot baseline for spoke %q", clusterName)
+
+	klog.Infof("Running %d configured CGUs for spoke %q", len(RDSCoreUpdateConfig.Upgrades), clusterName)
 
 	var runErr error
 
@@ -60,6 +75,8 @@ func RunConfiguredClusterGroupUpgrades(ctx SpecContext) {
 		report.CGUs = append(report.CGUs, result)
 
 		if runErr != nil {
+			klog.Errorf("CGU %s/%s failed; remaining CGUs will not start: %v", upgrade.Namespace, upgrade.Name, runErr)
+
 			for _, remaining := range RDSCoreUpdateConfig.Upgrades[index+1:] {
 				report.CGUs = append(report.CGUs, cguWatchResult{
 					CGU: remaining.Namespace + "/" + remaining.Name, Status: "not_started",
@@ -71,6 +88,7 @@ func RunConfiguredClusterGroupUpgrades(ctx SpecContext) {
 		}
 	}
 
+	By("Collecting final node reboot observations")
 	monitor.enqueue(policyTransition{
 		CGU: "workflow", Policy: "post-upgrade", ObservedAt: time.Now().UTC(), Status: "observed",
 	})
@@ -82,15 +100,28 @@ func RunConfiguredClusterGroupUpgrades(ctx SpecContext) {
 
 	report.FinishedAt = time.Now().UTC()
 
+	klog.Infof("Collected %d reboot observations and %d notices for spoke %q",
+		len(report.Observations), len(report.Notices), clusterName)
+
+	reportAndVerifyUpgradeWorkflow(report, runErr)
+}
+
+// reportAndVerifyUpgradeWorkflow saves the workflow results and checks for upgrade or observation failures.
+func reportAndVerifyUpgradeWorkflow(report upgradeWorkflowReport, runErr error) {
+	GinkgoHelper()
 	AddReportEntry("RDS Core update reboot observations", report)
+
+	By("Saving the CGU and node reboot report")
 
 	path, reportErr := writeUpgradeReport(report)
 	if reportErr == nil {
 		klog.Infof("Wrote CGU and reboot report to %s", path)
 	}
 
-	Expect(reportErr).NotTo(HaveOccurred(), "Failed to write the CGU and reboot report")
-	Expect(runErr).NotTo(HaveOccurred(), "ClusterGroupUpgrade workflow failed")
+	Expect(reportErr).NotTo(HaveOccurred(), "Failed to write the CGU and reboot report for spoke %q", report.Cluster)
+	Expect(runErr).NotTo(HaveOccurred(), "ClusterGroupUpgrade workflow failed for spoke %q", report.Cluster)
+
+	By("Checking that all required reboot observations are complete")
 
 	for _, observation := range report.Observations {
 		Expect(observation.Status).NotTo(Equal("unknown"),
@@ -106,6 +137,8 @@ func runOneConfiguredCGU(
 	clusterName string, monitor *rebootMonitor) (cguWatchResult, error) {
 	key := client.ObjectKey{Namespace: upgrade.Namespace, Name: upgrade.Name}
 	result := cguWatchResult{CGU: key.String(), Status: "failed"}
+
+	klog.Infof("Checking CGU %s and its target spoke %q before enabling", key, clusterName)
 
 	if err := validateCGUTargets(ctx, hub, []rdscoreupdateconfig.Upgrade{upgrade}, clusterName); err != nil {
 		result.Error = err.Error()
@@ -134,6 +167,9 @@ func runOneConfiguredCGU(
 	}
 
 	timeout := time.Duration(current.Spec.RemediationStrategy.Timeout)*time.Minute + cguTimeoutGrace
+	klog.Infof("CGU %s has %d blocking references and a %s observation timeout",
+		key, len(current.Spec.BlockingCRs), timeout)
+
 	if err := waitForCGUBlockers(ctx, hub, current, timeout); err != nil {
 		result.Error = err.Error()
 
@@ -165,6 +201,8 @@ func runOneConfiguredCGU(
 		return result, fmt.Errorf("CGU %s did not succeed: %s (%s): %s", key, result.Error, result.Reason, result.Message)
 	}
 
+	klog.Infof("CGU %s completed successfully for spoke %q", key, clusterName)
+
 	return result, nil
 }
 
@@ -172,6 +210,8 @@ func runOneConfiguredCGU(
 // It returns the CGU or an error if the builder cannot be initialized or the resource cannot be read.
 func getWorkflowCGU(
 	ctx context.Context, hub *clients.Settings, key client.ObjectKey) (*cguv1alpha1.ClusterGroupUpgrade, error) {
+	klog.V(90).Infof("Reading workflow CGU %s from the hub", key)
+
 	builder := cgu.NewCguBuilder(hub, key.Name, key.Namespace, 1)
 	if err := builder.GetError(); err != nil {
 		return nil, err
@@ -181,6 +221,8 @@ func getWorkflowCGU(
 	if err := builder.GetClient().Get(ctx, key, current); err != nil {
 		return nil, fmt.Errorf("reading CGU %s: %w", key, err)
 	}
+
+	klog.V(90).Infof("Read workflow CGU %s at resource version %q", key, current.ResourceVersion)
 
 	return current, nil
 }
@@ -220,6 +262,8 @@ func waitForCGUBlockers(
 		if err != nil {
 			return fmt.Errorf("waiting for blocking CGU %s: %w", key, err)
 		}
+
+		klog.Infof("Blocking CGU %s completed successfully for %s/%s", key, current.Namespace, current.Name)
 	}
 
 	return nil
@@ -231,6 +275,9 @@ func writeUpgradeReport(report upgradeWorkflowReport) (string, error) {
 	if inittools.GeneralConfig == nil || inittools.GeneralConfig.ReportsDirAbsPath == "" {
 		return "", fmt.Errorf("report directory is not configured")
 	}
+
+	klog.V(90).Infof("Writing CGU and reboot report for spoke %q to directory %q",
+		report.Cluster, inittools.GeneralConfig.ReportsDirAbsPath)
 
 	file, err := os.CreateTemp(inittools.GeneralConfig.ReportsDirAbsPath, "rdscore-update-reboots-*.json")
 	if err != nil {

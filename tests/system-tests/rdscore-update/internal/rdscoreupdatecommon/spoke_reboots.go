@@ -62,6 +62,8 @@ type nodeBootResult struct {
 
 // listSpokeNodes returns all nodes from the spoke client or an error if the list fails or contains no nodes.
 func listSpokeNodes(ctx context.Context, spoke *clients.Settings) ([]corev1.Node, error) {
+	klog.V(90).Infof("Listing nodes on the spoke cluster")
+
 	nodes, err := spoke.K8sClient.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("listing spoke nodes: %w", err)
@@ -71,12 +73,16 @@ func listSpokeNodes(ctx context.Context, spoke *clients.Settings) ([]corev1.Node
 		return nil, fmt.Errorf("no spoke nodes were found")
 	}
 
+	klog.Infof("Found %d nodes on the spoke cluster", len(nodes.Items))
+
 	return nodes.Items, nil
 }
 
 // captureNodeBoots captures boot histories for nodes concurrently using the spoke client.
 // It returns a result keyed by node name, including per-node capture or context errors.
 func captureNodeBoots(ctx context.Context, spoke *clients.Settings, nodes []corev1.Node) map[string]nodeBootResult {
+	klog.V(90).Infof("Capturing boot histories for %d spoke nodes with parallelism %d", len(nodes), bootParallelism)
+
 	results := make(map[string]nodeBootResult, len(nodes))
 
 	var (
@@ -113,6 +119,8 @@ func captureNodeBoots(ctx context.Context, spoke *clients.Settings, nodes []core
 
 	workers.Wait()
 
+	klog.V(90).Infof("Finished boot history collection for %d spoke nodes", len(results))
+
 	return results
 }
 
@@ -120,6 +128,8 @@ func captureNodeBoots(ctx context.Context, spoke *clients.Settings, nodes []core
 // It returns a snapshot or an error after authorization failure, context cancellation, or retry timeout.
 func captureNodeBootWithRetry(
 	ctx context.Context, spoke *clients.Settings, nodeName string, expectedUID types.UID) (nodeBootSnapshot, error) {
+	klog.V(90).Infof("Capturing boot history for node %q with retry timeout %s", nodeName, bootCaptureTimeout)
+
 	var (
 		snapshot nodeBootSnapshot
 		lastErr  error
@@ -169,6 +179,8 @@ func captureNodeBootWithRetry(
 // It returns a boot snapshot or an error if collection fails or the node changes during the read.
 func captureNodeBootOnce(
 	ctx context.Context, spoke *clients.Settings, nodeName string, expectedUID types.UID) (nodeBootSnapshot, error) {
+	klog.V(90).Infof("Reading node %q and its boot journal", nodeName)
+
 	node, err := spoke.K8sClient.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
 	if err != nil {
 		return nodeBootSnapshot{}, err
@@ -231,6 +243,9 @@ func readNodeBootJournal(ctx context.Context, spoke *clients.Settings, nodeName 
 		if daemon.Status.Phase != corev1.PodRunning || daemon.DeletionTimestamp != nil || len(daemon.Spec.Containers) == 0 {
 			continue
 		}
+
+		klog.V(90).Infof("Reading boot journal for node %q through machine-config-daemon pod %s/%s",
+			nodeName, daemon.Namespace, daemon.Name)
 
 		builder := pod.NewBuilder(spoke, daemon.Name, daemon.Namespace, daemon.Spec.Containers[0].Image)
 		builder.Definition = daemon.DeepCopy()
@@ -302,6 +317,8 @@ func parseJournalBootIDs(output string) ([]string, error) {
 	if len(bootIDs) == 0 || lastIndex != 0 {
 		return nil, fmt.Errorf("journal does not include the current boot")
 	}
+
+	klog.V(90).Infof("Parsed %d retained boot IDs from the node journal", len(bootIDs))
 
 	return bootIDs, nil
 }

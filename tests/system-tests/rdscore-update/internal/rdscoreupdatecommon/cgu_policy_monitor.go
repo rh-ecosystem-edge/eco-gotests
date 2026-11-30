@@ -61,9 +61,14 @@ func startCGUWatch(
 		ResourceVersion: initial.ResourceVersion,
 	}
 
+	klog.Infof("Starting CGU watch for %s at resource version %q for spoke %q",
+		tracker.key, options.ResourceVersion, clusterName)
+
 	watcher, err := resource.Watch(ctx, options)
 	if err != nil {
 		monitor.notice(fmt.Sprintf("Could not watch CGU %s; polling instead: %v", tracker.key, err))
+	} else {
+		klog.V(90).Infof("Started watch for CGU %s", tracker.key)
 	}
 
 	go func() {
@@ -116,6 +121,8 @@ func followCGU(
 			}
 
 			if event.Type == watch.Deleted {
+				klog.Warningf("CGU %s was deleted during monitoring", tracker.key)
+
 				return tracker.fail(fmt.Errorf("CGU was deleted while being monitored"))
 			}
 
@@ -140,6 +147,8 @@ func followCGU(
 func resumeCGUWatch(
 	ctx context.Context, resource dynamic.ResourceInterface, name string, options *metav1.ListOptions,
 	tracker *policyTracker) (watch.Interface, cguWatchResult, bool) {
+	klog.V(90).Infof("Reading CGU %s before resuming its watch", tracker.key)
+
 	current, err := resource.Get(ctx, name, metav1.GetOptions{})
 	switch {
 	case err == nil:
@@ -160,6 +169,8 @@ func resumeCGUWatch(
 	watcher, err := resource.Watch(ctx, *options)
 	if err != nil {
 		klog.Warningf("Cannot resume watch for CGU %s: %v", tracker.key, err)
+	} else {
+		klog.Infof("Resumed watch for CGU %s at resource version %q", tracker.key, options.ResourceVersion)
 	}
 
 	return watcher, cguWatchResult{}, false
@@ -274,10 +285,14 @@ func (tracker *policyTracker) observePolicy(current *cguv1alpha1.ClusterGroupUpg
 // reportPolicy queues one reboot observation for policy unless it was already reported.
 func (tracker *policyTracker) reportPolicy(policy string) {
 	if tracker.reported[policy] {
+		klog.V(90).Infof("Policy %q for CGU %s was already reported", policy, tracker.key)
+
 		return
 	}
 
 	tracker.reported[policy] = true
+	klog.Infof("Observed policy transition for CGU %s policy %q on spoke %q", tracker.key, policy, tracker.cluster)
+
 	tracker.monitor.enqueue(policyTransition{
 		CGU: tracker.key, Policy: policy, ObservedAt: time.Now().UTC(), Status: "observed",
 	})
@@ -285,6 +300,8 @@ func (tracker *policyTracker) reportPolicy(policy string) {
 
 // finishPolicies records the active policy and marks unobserved policies as skipped or unknown using current's status.
 func (tracker *policyTracker) finishPolicies(current *cguv1alpha1.ClusterGroupUpgrade) {
+	klog.V(90).Infof("Finalizing policy observations for CGU %s", tracker.key)
+
 	if tracker.active != "" {
 		tracker.reportPolicy(tracker.active)
 	}
@@ -304,6 +321,8 @@ func (tracker *policyTracker) finishPolicies(current *cguv1alpha1.ClusterGroupUp
 			status, reason = "skipped", "policy was already compliant before the upgrade"
 		}
 
+		klog.Infof("CGU %s policy %q observation is %s: %s", tracker.key, name, status, reason)
+
 		tracker.monitor.enqueue(policyTransition{
 			CGU: tracker.key, Policy: name, ObservedAt: time.Now().UTC(), Status: status, Reason: reason,
 		})
@@ -313,6 +332,8 @@ func (tracker *policyTracker) finishPolicies(current *cguv1alpha1.ClusterGroupUp
 
 // fail records remaining policies as unknown after a monitoring error and returns a failed CGU result for err.
 func (tracker *policyTracker) fail(err error) cguWatchResult {
+	klog.Warningf("Stopping CGU %s monitoring after an error: %v", tracker.key, err)
+
 	if tracker.active != "" {
 		tracker.reportPolicy(tracker.active)
 	}

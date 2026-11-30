@@ -35,6 +35,8 @@ type rebootMonitor struct {
 // startRebootMonitor captures boot baselines for all spoke nodes and starts a background observation worker.
 // It returns the monitor or an error if nodes cannot be listed or any baseline cannot be captured.
 func startRebootMonitor(ctx context.Context, spoke *clients.Settings, cluster string) (*rebootMonitor, error) {
+	klog.Infof("Listing nodes on spoke %q before capturing reboot baselines", cluster)
+
 	requestCtx, cancel := context.WithTimeout(ctx, bootRequestTimeout)
 	nodes, err := listSpokeNodes(requestCtx, spoke)
 
@@ -53,6 +55,8 @@ func startRebootMonitor(ctx context.Context, spoke *clients.Settings, cluster st
 		if result.err != nil {
 			return nil, fmt.Errorf("reboot baseline for node %q: %w", node.Name, result.err)
 		}
+
+		klog.V(90).Infof("Recorded reboot baseline for node %q on spoke %q", node.Name, cluster)
 
 		baselines[node.Name] = result.snapshot
 	}
@@ -95,6 +99,8 @@ func (monitor *rebootMonitor) collect(ctx context.Context) {
 	defer close(monitor.done)
 
 	for event := range monitor.events {
+		klog.Infof("Collecting reboot observation for CGU %q policy %q (%s)", event.CGU, event.Policy, event.Status)
+
 		if event.Status == "skipped" || event.Status == "unknown" {
 			monitor.recordUnobserved(event)
 
@@ -107,6 +113,9 @@ func (monitor *rebootMonitor) collect(ctx context.Context) {
 
 // recordUnobserved records a skipped or unknown policy transition for every monitored node.
 func (monitor *rebootMonitor) recordUnobserved(event policyTransition) {
+	klog.Infof("Recording %s reboot observations for %d nodes for CGU %q policy %q: %s",
+		event.Status, len(monitor.nodes), event.CGU, event.Policy, event.Reason)
+
 	for _, node := range monitor.nodes {
 		monitor.results = append(monitor.results, RebootObservation{
 			Cluster: monitor.cluster, CGU: event.CGU, Policy: event.Policy, Node: node.Name,
@@ -122,6 +131,9 @@ func (monitor *rebootMonitor) recordUnobserved(event policyTransition) {
 // recordSnapshots compares per-node snapshots with monitor baselines for event and records the observations.
 // It updates baselines for successful captures and marks failed captures as unknown.
 func (monitor *rebootMonitor) recordSnapshots(event policyTransition, snapshots map[string]nodeBootResult) {
+	klog.V(90).Infof("Comparing %d node snapshots for CGU %q policy %q",
+		len(snapshots), event.CGU, event.Policy)
+
 	for _, node := range monitor.nodes {
 		before := monitor.baselines[node.Name]
 		result := snapshots[node.Name]
@@ -182,6 +194,8 @@ func (monitor *rebootMonitor) applySnapshot(
 // finish closes the observation queue after its producers stop and waits for the worker, bounded by ctx.
 // It returns the collected observations and notices, including a notice if the wait times out.
 func (monitor *rebootMonitor) finish(ctx context.Context) ([]RebootObservation, []string) {
+	klog.Infof("Finishing reboot monitoring for spoke %q", monitor.cluster)
+
 	close(monitor.events)
 	defer monitor.cancel()
 
@@ -195,6 +209,9 @@ func (monitor *rebootMonitor) finish(ctx context.Context) ([]RebootObservation, 
 
 	monitor.mutex.Lock()
 	defer monitor.mutex.Unlock()
+
+	klog.Infof("Finished reboot monitoring for spoke %q: %d observations, %d notices",
+		monitor.cluster, len(monitor.results), len(monitor.notices))
 
 	return monitor.results, append([]string(nil), monitor.notices...)
 }

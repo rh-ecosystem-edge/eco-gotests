@@ -11,19 +11,25 @@ import (
 	cguv1alpha1 "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/cgu/clustergroupupgrades/v1alpha1"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore-update/internal/rdscoreupdateconfig"
 	. "github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore-update/internal/rdscoreupdateinittools"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // VerifyConfiguredClusterGroupUpgrades creates or updates and verifies the configured CGUs using the hub client.
 // It skips an empty configuration and fails the current Ginkgo spec on an apply or verification error.
 func VerifyConfiguredClusterGroupUpgrades(ctx SpecContext) {
-	Expect(RDSCoreUpdateConfig).NotTo(BeNil())
+	By("Checking that the RDS Core update configuration is available")
+	Expect(RDSCoreUpdateConfig).NotTo(BeNil(), "RDS Core update configuration must be available")
 
 	if len(RDSCoreUpdateConfig.Upgrades) == 0 {
 		Skip("No ClusterGroupUpgrades configured")
 	}
 
-	Expect(rdscoreupdateconfig.ValidateUpgrades(RDSCoreUpdateConfig.Upgrades)).To(Succeed())
+	By("Checking the configured ClusterGroupUpgrades")
+	Expect(rdscoreupdateconfig.ValidateUpgrades(RDSCoreUpdateConfig.Upgrades)).To(Succeed(),
+		"Configured ClusterGroupUpgrades are invalid")
+
+	klog.Infof("Applying and verifying %d configured ClusterGroupUpgrades", len(RDSCoreUpdateConfig.Upgrades))
 
 	for _, upgrade := range RDSCoreUpdateConfig.Upgrades {
 		By(fmt.Sprintf("Applying ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name))
@@ -31,8 +37,10 @@ func VerifyConfiguredClusterGroupUpgrades(ctx SpecContext) {
 			"Failed to apply ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name)
 
 		builder, err := newConfiguredCGUBuilder(HubAPIClient, upgrade)
-		Expect(err).NotTo(HaveOccurred())
+		Expect(err).NotTo(HaveOccurred(), "Failed to initialize ClusterGroupUpgrade %s/%s for verification",
+			upgrade.Namespace, upgrade.Name)
 
+		By(fmt.Sprintf("Verifying ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name))
 		Eventually(func() error {
 			requestCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
@@ -40,6 +48,8 @@ func VerifyConfiguredClusterGroupUpgrades(ctx SpecContext) {
 			return verifyCGUFields(requestCtx, builder, upgrade)
 		}).WithContext(ctx).WithTimeout(30*time.Second).WithPolling(5*time.Second).
 			Should(Succeed(), "Failed to verify ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name)
+
+		klog.Infof("Verified configured fields of ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name)
 	}
 }
 
@@ -48,6 +58,8 @@ func VerifyConfiguredClusterGroupUpgrades(ctx SpecContext) {
 func verifyCGUFields(ctx context.Context, builder *cgu.CguBuilder, upgrade rdscoreupdateconfig.Upgrade) error {
 	current := &cguv1alpha1.ClusterGroupUpgrade{}
 	key := client.ObjectKey{Name: upgrade.Name, Namespace: upgrade.Namespace}
+
+	klog.V(90).Infof("Reading CGU %s to verify configured fields", key)
 
 	if err := builder.GetClient().Get(ctx, key, current); err != nil {
 		return fmt.Errorf("failed to read CGU: %w", err)
