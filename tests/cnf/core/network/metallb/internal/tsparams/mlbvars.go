@@ -5,6 +5,7 @@ import (
 
 	nadv1 "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/apis/k8s.cni.cncf.io/v1"
 	"github.com/openshift-kni/k8sreporter"
+	mcfgv1 "github.com/openshift/api/machineconfiguration/v1"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/metallb"
 	. "github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/network/internal/netinittools"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/network/internal/netparam"
@@ -19,10 +20,14 @@ var (
 
 	// ReporterNamespacesToDump tells to the reporter from where to collect logs.
 	ReporterNamespacesToDump = map[string]string{
-		"openshift-performance-addon-operator": "performance",
-		NetConfig.MlbOperatorNamespace:         "metallb-system",
-		TestNamespaceName:                      "other",
-		"openshift-nmstate":                    "nmstate operator",
+		"openshift-performance-addon-operator":   "performance",
+		"openshift-cluster-node-tuning-operator": "node-tuning",
+		NetConfig.MlbOperatorNamespace:           "metallb-system",
+		NetConfig.Frrk8sNamespace:                "frr-k8s",
+		NetConfig.MCONamespace:                   "machine-config",
+		"openshift-ovn-kubernetes":               "ovn-kubernetes",
+		TestNamespaceName:                        "other",
+		"openshift-nmstate":                      "nmstate operator",
 	}
 
 	// ReporterCRDsToDump tells to the reporter what CRs to dump.
@@ -34,7 +39,9 @@ var (
 		{Cr: setUnstructured(metallb.BGPPeerListKind)},
 		{Cr: setUnstructured(metallb.MetalLBList)},
 		{Cr: setUnstructured("FRRConfigurationList")},
+		{Cr: &mcfgv1.MachineConfigPoolList{}},
 		{Cr: &appsv1.DaemonSetList{}, Namespace: &NetConfig.MlbOperatorNamespace},
+		{Cr: &appsv1.DaemonSetList{}, Namespace: &NetConfig.Frrk8sNamespace},
 		{Cr: &appsv1.DeploymentList{}, Namespace: &NetConfig.Frrk8sNamespace},
 		{Cr: &nadv1.NetworkAttachmentDefinitionList{}, Namespace: &TestNamespaceName},
 		{Cr: &corev1.ConfigMapList{}, Namespace: &TestNamespaceName},

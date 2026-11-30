@@ -7,6 +7,7 @@ import (
 	"github.com/openshift-kni/k8sreporter"
 	mcfgv1 "github.com/openshift/api/machineconfiguration/v1"
 	performanceprofileV2 "github.com/openshift/cluster-node-tuning-operator/pkg/apis/performanceprofile/v2"
+	. "github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/network/internal/netinittools"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/network/internal/netparam"
 )
 
@@ -31,7 +32,11 @@ var (
 
 	// ReporterNamespacesToDump tells to the reporter from where to collect logs.
 	ReporterNamespacesToDump = map[string]string{
-		"openshift-performance-addon-operator": "performance",
-		TestNamespaceName:                      "other",
+		"openshift-performance-addon-operator":   "performance",
+		"openshift-cluster-node-tuning-operator": "node-tuning",
+		NetConfig.SriovOperatorNamespace:         "sriov",
+		NetConfig.MultusNamesapce:                "multus",
+		NetConfig.MCONamespace:                   "machine-config",
+		TestNamespaceName:                        "other",
 	}
 )

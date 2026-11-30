@@ -20,9 +20,12 @@ var (
 	DefaultTimeout = 300 * time.Second
 	// ReporterNamespacesToDump tells to the reporter from where to collect logs.
 	ReporterNamespacesToDump = map[string]string{
-		NetConfig.SriovOperatorNamespace: NetConfig.SriovOperatorNamespace,
-		NetConfig.MultusNamesapce:        NetConfig.MultusNamesapce,
+		NetConfig.SriovOperatorNamespace: "sriov",
+		NetConfig.MultusNamesapce:        "multus",
+		NetConfig.MCONamespace:           "machine-config",
 		TestNamespaceName:                "other",
+		MultiNetPolNs1:                   "policy-ns1",
+		MultiNetPolNs2:                   "policy-ns2",
 	}
 	// ReporterCRDsToDump tells to the reporter what CRs to dump.
 	ReporterCRDsToDump = []k8sreporter.CRData{
