@@ -14,7 +14,6 @@ import (
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/ocm/clusterv1"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore-update/internal/rdscoreupdateconfig"
 	. "github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore-update/internal/rdscoreupdateinittools"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -203,18 +202,18 @@ func StageConfiguredClusterGroupUpgrades(ctx SpecContext) {
 	By("Checking that the hub client is available")
 	Expect(HubAPIClient).NotTo(BeNil(), "KUBECONFIG must provide access to the hub")
 
-	klog.Infof("Staging %d configured ClusterGroupUpgrades in disabled state", len(RDSCoreUpdateConfig.Upgrades))
-
-	for _, upgrade := range RDSCoreUpdateConfig.Upgrades {
-		By(fmt.Sprintf("Staging disabled ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name))
-		Expect(stageCGU(ctx, HubAPIClient, upgrade)).To(Succeed(),
-			"Failed to stage disabled ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name)
-	}
-
 	By("Resolving the configured spoke ManagedCluster name")
 
 	clusterName, err := configuredSpokeName(RDSCoreUpdateConfig)
 	Expect(err).NotTo(HaveOccurred(), "Failed to determine the configured spoke ManagedCluster name")
+
+	klog.Infof("Staging %d configured ClusterGroupUpgrades in disabled state", len(RDSCoreUpdateConfig.Upgrades))
+
+	for _, upgrade := range RDSCoreUpdateConfig.Upgrades {
+		By(fmt.Sprintf("Staging disabled ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name))
+		Expect(stageCGU(ctx, HubAPIClient, upgrade, clusterName)).To(Succeed(),
+			"Failed to stage disabled ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name)
+	}
 
 	By(fmt.Sprintf("Checking that staged CGUs target only spoke %q", clusterName))
 	Expect(validateCGUTargets(ctx, HubAPIClient, RDSCoreUpdateConfig.Upgrades, clusterName)).To(Succeed(),
@@ -259,7 +258,8 @@ func validateStagedCGUOrder(
 
 // stageCGU creates or updates an unstarted CGU as disabled, then waits for its fields to match upgrade.
 // It returns an error if the existing CGU cannot be reused or staging or verification fails.
-func stageCGU(ctx context.Context, hub *clients.Settings, upgrade rdscoreupdateconfig.Upgrade) error {
+func stageCGU(
+	ctx context.Context, hub *clients.Settings, upgrade rdscoreupdateconfig.Upgrade, clusterName string) error {
 	klog.Infof("Preparing disabled ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name)
 
 	builder, err := newConfiguredCGUBuilder(hub, upgrade)
@@ -269,27 +269,15 @@ func stageCGU(ctx context.Context, hub *clients.Settings, upgrade rdscoreupdatec
 
 	key := client.ObjectKey{Namespace: upgrade.Namespace, Name: upgrade.Name}
 
-	current, err := getWorkflowCGU(ctx, hub, key)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("reading existing CGU %s: %w", key, err)
-	}
-
-	if err == nil {
-		klog.V(90).Infof("Checking whether existing CGU %s can be reused", key)
-
-		if err := validatePolicyBasedCGU(current); err != nil {
-			return err
-		}
-
-		if err := validateCGUNotStarted(current); err != nil {
-			return err
-		}
-	}
-
 	disabled := false
 
 	upgrade.Enable = &disabled
-	if err := ApplyClusterGroupUpgrade(ctx, hub, upgrade); err != nil {
+	validate := func(ctx context.Context, current, proposed *cguv1alpha1.ClusterGroupUpgrade) error {
+		return validateStagedCGUCandidate(ctx, hub, current, proposed, clusterName)
+	}
+
+	err = applyClusterGroupUpgradeValidated(ctx, hub, upgrade, cguRetryInterval, cguRetryTimeout, validate)
+	if err != nil {
 		return err
 	}
 
@@ -308,6 +296,34 @@ func stageCGU(ctx context.Context, hub *clients.Settings, upgrade rdscoreupdatec
 	}
 
 	klog.Infof("Verified disabled ClusterGroupUpgrade %s matches the staged configuration", key)
+
+	return nil
+}
+
+// validateStagedCGUCandidate rejects pre-caching and checks the exact proposed targets before every staging write.
+// Existing CGUs must also be disabled and unstarted; target selection is resolved from a fresh hub read.
+func validateStagedCGUCandidate(
+	ctx context.Context, hub *clients.Settings, current, proposed *cguv1alpha1.ClusterGroupUpgrade,
+	clusterName string) error {
+	if err := validateNoCGUPreCaching(proposed); err != nil {
+		return err
+	}
+
+	if current != nil {
+		if err := validateCGUNotStarted(current); err != nil {
+			return err
+		}
+	}
+
+	return validateCGUTargetsOnHub(ctx, hub, proposed, clusterName)
+}
+
+// validateNoCGUPreCaching rejects CGUs that can start pre-caching before policy enablement.
+func validateNoCGUPreCaching(current *cguv1alpha1.ClusterGroupUpgrade) error {
+	if current.Spec.PreCaching {
+		return fmt.Errorf("CGU %s/%s has preCaching enabled; pre-caching CGUs are not supported by this workflow",
+			current.Namespace, current.Name)
+	}
 
 	return nil
 }
@@ -343,11 +359,6 @@ func validateCGUTargets(
 	ctx context.Context, hub *clients.Settings, upgrades []rdscoreupdateconfig.Upgrade, clusterName string) error {
 	klog.Infof("Checking targets of %d CGUs against spoke %q", len(upgrades), clusterName)
 
-	managed, err := listManagedClustersForCGU(ctx, hub, clusterName)
-	if err != nil {
-		return err
-	}
-
 	for _, upgrade := range upgrades {
 		key := client.ObjectKey{Namespace: upgrade.Namespace, Name: upgrade.Name}
 
@@ -356,12 +367,24 @@ func validateCGUTargets(
 			return fmt.Errorf("reading staged CGU %s: %w", key, err)
 		}
 
-		if err := validateCGUSelectedTargets(current, managed.Items, clusterName); err != nil {
+		if err := validateCGUTargetsOnHub(ctx, hub, current, clusterName); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// validateCGUTargetsOnHub resolves the supplied CGU against freshly read ManagedClusters.
+// It returns an error if the CGU does not select exactly clusterName or the hub read fails.
+func validateCGUTargetsOnHub(
+	ctx context.Context, hub *clients.Settings, current *cguv1alpha1.ClusterGroupUpgrade, clusterName string) error {
+	managed, err := listManagedClustersForCGU(ctx, hub, clusterName)
+	if err != nil {
+		return err
+	}
+
+	return validateCGUSelectedTargets(current, managed.Items, clusterName)
 }
 
 // listManagedClustersForCGU returns the managed clusters used to resolve a CGU's target selectors.

@@ -20,19 +20,20 @@ type policyTransition struct {
 }
 
 type rebootMonitor struct {
-	cluster   string
-	spoke     *clients.Settings
-	nodes     []corev1.Node
-	baselines map[string]nodeBootSnapshot
-	gaps      map[string]bool
-	events    chan policyTransition
-	done      chan struct{}
-	cancel    context.CancelFunc
-	results   []RebootObservation
-	mutex     sync.Mutex
-	notices   []string
-	watchGaps []time.Time
-	dropped   []policyTransition
+	cluster     string
+	spoke       *clients.Settings
+	nodes       []corev1.Node
+	baselines   map[string]nodeBootSnapshot
+	gaps        map[string]bool
+	events      chan policyTransition
+	done        chan struct{}
+	cancel      context.CancelFunc
+	results     []RebootObservation
+	mutex       sync.Mutex
+	notices     []string
+	watchGaps   []time.Time
+	transitions []policyTransition
+	dropped     []policyTransition
 }
 
 // startRebootMonitor captures boot baselines for all spoke nodes and starts a background observation worker.
@@ -76,6 +77,10 @@ func startRebootMonitor(ctx context.Context, spoke *clients.Settings, cluster st
 // enqueue submits a policy transition and preserves dropped events as unknown if the queue is full.
 func (monitor *rebootMonitor) enqueue(event policyTransition) {
 	monitor.mutex.Lock()
+	if event.Status != "skipped" {
+		monitor.transitions = append(monitor.transitions, event)
+	}
+
 	if event.Status == "gap" {
 		monitor.watchGaps = append(monitor.watchGaps, event.ObservedAt)
 	}
@@ -135,10 +140,6 @@ func (monitor *rebootMonitor) recordUnobserved(event policyTransition) {
 		event.Status = "unknown"
 	}
 
-	if event.Status == "unknown" && monitor.gaps == nil {
-		monitor.gaps = make(map[string]bool)
-	}
-
 	klog.Infof("Recording %s reboot observations for %d nodes for CGU %q policy %q: %s",
 		event.Status, len(monitor.nodes), event.CGU, event.Policy, event.Reason)
 
@@ -149,7 +150,7 @@ func (monitor *rebootMonitor) recordUnobserved(event policyTransition) {
 		})
 
 		if event.Status == "unknown" {
-			monitor.gaps[node.Name] = true
+			monitor.markGap(node.Name)
 		}
 	}
 
@@ -166,7 +167,12 @@ func (monitor *rebootMonitor) recordSnapshots(event policyTransition, snapshots 
 
 	for _, node := range monitor.nodes {
 		before := monitor.baselines[node.Name]
-		result := snapshots[node.Name]
+
+		result, found := snapshots[node.Name]
+		if !found {
+			result.err = fmt.Errorf("no reboot capture result for node %q", node.Name)
+		}
+
 		observation := RebootObservation{
 			Cluster: monitor.cluster, CGU: event.CGU, Policy: event.Policy, Node: node.Name,
 			Status: "ok", Confidence: "approximate", From: before.CapturedAt, PolicyObserved: event.ObservedAt,
@@ -179,13 +185,13 @@ func (monitor *rebootMonitor) recordSnapshots(event policyTransition, snapshots 
 			observation.Error = result.err.Error()
 			monitor.notice(fmt.Sprintf("Reboot count for node %s, CGU %s, policy %s is unknown: %v",
 				node.Name, event.CGU, event.Policy, result.err))
+			monitor.markGap(node.Name)
+		case monitor.crossesTransition(event, result.snapshot.CapturedAt):
+			monitor.markIncompleteSnapshot(&observation, result.snapshot, "capture overlaps a later policy transition")
+			monitor.baselines[node.Name] = result.snapshot
+			monitor.markGap(node.Name)
 		case monitor.gaps[node.Name] || monitor.crossesWatchGap(before.CapturedAt, result.snapshot.CapturedAt):
-			observation.To = result.snapshot.CapturedAt
-			observation.Status = "unknown"
-			observation.Confidence = "unknown"
-			observation.Error = "a policy transition may have been missed between reboot snapshots"
-			monitor.notice(fmt.Sprintf("Reboot observation for node %s, CGU %s, policy %s is unknown: %s",
-				node.Name, event.CGU, event.Policy, observation.Error))
+			monitor.markIncompleteSnapshot(&observation, result.snapshot, "comparison spans a missed or overlapping observation")
 			monitor.baselines[node.Name] = result.snapshot
 			delete(monitor.gaps, node.Name)
 		default:
@@ -195,6 +201,40 @@ func (monitor *rebootMonitor) recordSnapshots(event policyTransition, snapshots 
 
 		monitor.results = append(monitor.results, observation)
 	}
+}
+
+// markGap records that nodeName needs a new baseline before policy-specific counts can resume.
+func (monitor *rebootMonitor) markGap(nodeName string) {
+	if monitor.gaps == nil {
+		monitor.gaps = make(map[string]bool)
+	}
+
+	monitor.gaps[nodeName] = true
+}
+
+// markIncompleteSnapshot records why observation cannot be attributed to one policy.
+func (monitor *rebootMonitor) markIncompleteSnapshot(
+	observation *RebootObservation, snapshot nodeBootSnapshot, reason string) {
+	observation.To = snapshot.CapturedAt
+	observation.Status = "unknown"
+	observation.Confidence = "unknown"
+	observation.Error = reason
+	monitor.notice(fmt.Sprintf("Reboot observation for node %s, CGU %s, policy %s is unknown: %s",
+		observation.Node, observation.CGU, observation.Policy, reason))
+}
+
+// crossesTransition reports whether a later observed boundary preceded the completion of this node snapshot.
+func (monitor *rebootMonitor) crossesTransition(event policyTransition, capturedAt time.Time) bool {
+	monitor.mutex.Lock()
+	defer monitor.mutex.Unlock()
+
+	for _, next := range monitor.transitions {
+		if next.ObservedAt.After(event.ObservedAt) && !next.ObservedAt.After(capturedAt) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // crossesWatchGap reports whether a watch or queue gap occurred between two node snapshots.

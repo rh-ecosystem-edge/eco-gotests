@@ -25,6 +25,9 @@ const (
 
 var errCGURequiresRevalidation = errors.New("CGU identity or spec changed after validation")
 
+type cguCandidateValidator func(
+	context.Context, *cguv1alpha1.ClusterGroupUpgrade, *cguv1alpha1.ClusterGroupUpgrade) error
+
 // ApplyClusterGroupUpgrade creates a CGU or updates configured fields on an existing disabled CGU.
 // Unspecified fields are preserved, except that configured cluster targeting replaces all existing selectors.
 // It requires a context, hub client, and valid upgrade configuration; it retries transient errors and returns
@@ -39,6 +42,14 @@ func ApplyClusterGroupUpgrade(
 func applyClusterGroupUpgrade(
 	ctx context.Context, hubClient *clients.Settings, upgrade rdscoreupdateconfig.Upgrade,
 	interval, timeout time.Duration) error {
+	return applyClusterGroupUpgradeValidated(ctx, hubClient, upgrade, interval, timeout, nil)
+}
+
+// applyClusterGroupUpgradeValidated applies upgrade and validates each proposed object immediately before writing it.
+// A nil validator preserves the general apply behavior; API conflicts and transient errors are retried.
+func applyClusterGroupUpgradeValidated(
+	ctx context.Context, hubClient *clients.Settings, upgrade rdscoreupdateconfig.Upgrade,
+	interval, timeout time.Duration, validate cguCandidateValidator) error {
 	klog.V(90).Infof("Validating inputs for ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name)
 
 	if ctx == nil {
@@ -81,7 +92,7 @@ func applyClusterGroupUpgrade(
 		klog.V(90).Infof("Starting apply attempt %d for ClusterGroupUpgrade %s/%s",
 			attempts, upgrade.Namespace, upgrade.Name)
 
-		operation, err := applyCGUOnce(attemptCtx, builder, upgrade)
+		operation, err := applyCGUOnce(attemptCtx, builder, upgrade, validate)
 		if err == nil {
 			klog.Infof("ClusterGroupUpgrade %q/%q %s after %d attempt(s) in %s",
 				upgrade.Namespace, upgrade.Name, operation, attempts, time.Since(started))
@@ -152,7 +163,8 @@ func newConfiguredCGUBuilder(
 // applyCGUOnce creates the configured CGU or patches its disabled existing definition through builder.
 // It returns a description of the operation or an error; a new CGU requires targets and managed policies.
 func applyCGUOnce(
-	ctx context.Context, builder *cgu.CguBuilder, upgrade rdscoreupdateconfig.Upgrade) (string, error) {
+	ctx context.Context, builder *cgu.CguBuilder, upgrade rdscoreupdateconfig.Upgrade,
+	validate cguCandidateValidator) (string, error) {
 	key := client.ObjectKey{Name: upgrade.Name, Namespace: upgrade.Namespace}
 	current := &cguv1alpha1.ClusterGroupUpgrade{}
 
@@ -170,7 +182,14 @@ func applyCGUOnce(
 			return "", fmt.Errorf("a new CGU requires at least one managed policy")
 		}
 
-		if err := builder.GetClient().Create(ctx, builder.GetDefinition().DeepCopy()); err != nil {
+		proposed := builder.GetDefinition().DeepCopy()
+		if validate != nil {
+			if err := validate(ctx, nil, proposed); err != nil {
+				return "", fmt.Errorf("invalid proposed CGU: %w", err)
+			}
+		}
+
+		if err := builder.GetClient().Create(ctx, proposed); err != nil {
 			return "", fmt.Errorf("failed to create CGU: %w", err)
 		}
 
@@ -184,6 +203,12 @@ func applyCGUOnce(
 	updated := current.DeepCopy()
 	if err := applyCGUFields(updated, upgrade); err != nil {
 		return "", fmt.Errorf("failed to configure CGU: %w", err)
+	}
+
+	if validate != nil {
+		if err := validate(ctx, current, updated); err != nil {
+			return "", fmt.Errorf("invalid proposed CGU: %w", err)
+		}
 	}
 
 	changed, err := cguSpecChanged(current, updated)
@@ -231,21 +256,23 @@ func cguSpecChanged(current, updated *cguv1alpha1.ClusterGroupUpgrade) (bool, er
 
 // enableValidatedCGU enables only the CGU whose identity and spec were validated by the workflow.
 // It retries transient failures and accepts an already enabled matching CGU after an uncertain patch result.
-func enableValidatedCGU(ctx context.Context, hub *clients.Settings, validated *cguv1alpha1.ClusterGroupUpgrade) error {
+func enableValidatedCGU(
+	ctx context.Context, hub *clients.Settings, validated *cguv1alpha1.ClusterGroupUpgrade, clusterName string) error {
 	key := client.ObjectKeyFromObject(validated)
 
 	var uncertainAttempt bool
 
 	return retryAPIReadWithTiming(ctx, fmt.Sprintf("enabling validated CGU %s", key),
 		cguRetryInterval, cguRetryTimeout, apiReadRequestTimeout, func(requestCtx context.Context) error {
-			return enableValidatedCGUOnce(requestCtx, hub, validated, &uncertainAttempt)
+			return enableValidatedCGUOnce(requestCtx, hub, validated, &uncertainAttempt, clusterName)
 		})
 }
 
 // enableValidatedCGUOnce checks the validated snapshot before an optimistic enable patch.
 // It returns a revalidation error for a changed snapshot or an error if an uncertain patch cannot be reconciled.
 func enableValidatedCGUOnce(
-	ctx context.Context, hub *clients.Settings, validated *cguv1alpha1.ClusterGroupUpgrade, uncertainAttempt *bool) error {
+	ctx context.Context, hub *clients.Settings, validated *cguv1alpha1.ClusterGroupUpgrade,
+	uncertainAttempt *bool, clusterName string) error {
 	key := client.ObjectKeyFromObject(validated)
 
 	current, err := getWorkflowCGUOnce(ctx, hub, key)
@@ -271,6 +298,14 @@ func enableValidatedCGUOnce(
 
 	if current.UID != validated.UID || changed || (enabled && !*uncertainAttempt) {
 		return changedValidatedCGU(key, *uncertainAttempt)
+	}
+
+	if err := validateCGUTargetsOnHub(ctx, hub, current, clusterName); err != nil {
+		if *uncertainAttempt {
+			return fmt.Errorf("target validation failed after an enable request with an uncertain outcome: %w", err)
+		}
+
+		return fmt.Errorf("checking CGU targets immediately before or after enablement: %w", err)
 	}
 
 	if enabled {

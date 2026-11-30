@@ -248,7 +248,7 @@ func runConfiguredCGUAttempt(
 
 	klog.Infof("Enabling CGU %s; waiting up to %s (including %s grace)", key, timeout, cguTimeoutGrace)
 
-	if err := enableValidatedCGU(watchCtx, hub, current); err != nil {
+	if err := enableValidatedCGU(watchCtx, hub, current, clusterName); err != nil {
 		if errors.Is(err, errCGURequiresRevalidation) {
 			pending.discard()
 		} else {
@@ -259,6 +259,18 @@ func runConfiguredCGUAttempt(
 		<-resultChannel
 
 		result.Error = err.Error()
+
+		return result, err
+	}
+
+	if err := validateEnabledCGU(watchCtx, hub, current, clusterName); err != nil {
+		pending.commit()
+		cancel()
+		<-resultChannel
+
+		err = fmt.Errorf("CGU %s was enabled, but post-enable validation failed; remediation may have started: %w", key, err)
+		result.Error = err.Error()
+		klog.Error(err)
 
 		return result, err
 	}
@@ -289,21 +301,16 @@ func prepareConfiguredCGU(
 		return nil, 0, err
 	}
 
+	if err := validateNoCGUPreCaching(current); err != nil {
+		return nil, 0, err
+	}
+
 	if err := validateCGUNotStarted(current); err != nil {
 		return nil, 0, err
 	}
 
 	if len(current.Spec.ManagedPolicies) == 0 {
 		return nil, 0, fmt.Errorf("CGU %s has no managed policies to monitor", key)
-	}
-
-	managed, err := listManagedClustersForCGU(ctx, hub, clusterName)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	if err := validateCGUSelectedTargets(current, managed.Items, clusterName); err != nil {
-		return nil, 0, err
 	}
 
 	if current.Spec.RemediationStrategy == nil || current.Spec.RemediationStrategy.Timeout <= 0 {
@@ -318,7 +325,42 @@ func prepareConfiguredCGU(
 		return nil, 0, err
 	}
 
+	if err := validateCGUTargetsOnHub(ctx, hub, current, clusterName); err != nil {
+		return nil, 0, err
+	}
+
 	return current, timeout, nil
+}
+
+// validateEnabledCGU checks the enabled object's identity, spec, and freshly resolved targets after the enable write.
+// It reports an error when the object or targets changed; the check cannot prevent remediation already started.
+func validateEnabledCGU(
+	ctx context.Context, hub *clients.Settings, validated *cguv1alpha1.ClusterGroupUpgrade, clusterName string) error {
+	key := client.ObjectKeyFromObject(validated)
+
+	current, err := getWorkflowCGU(ctx, hub, key)
+	if err != nil {
+		return err
+	}
+
+	if err := validateCGUTargetsOnHub(ctx, hub, current, clusterName); err != nil {
+		return err
+	}
+
+	enabled := true
+	expected := validated.DeepCopy()
+	expected.Spec.Enable = &enabled
+
+	changed, err := cguSpecChanged(current, expected)
+	if err != nil {
+		return err
+	}
+
+	if current.UID != validated.UID || changed {
+		return fmt.Errorf("enabled CGU %s no longer matches its validated identity or spec", key)
+	}
+
+	return nil
 }
 
 // getWorkflowCGU reads the CGU identified by key from the hub, retrying transient errors.
