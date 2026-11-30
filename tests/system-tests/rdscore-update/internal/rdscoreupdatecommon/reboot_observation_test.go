@@ -4,6 +4,7 @@ package rdscoreupdatecommon
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/internal/inittools"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore-update/internal/rdscoreupdateconfig"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -27,6 +29,186 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
+
+// TestImageInventoryComparison checks image IDs, digest differences, and pin changes with equal pinned counts.
+func TestImageInventoryComparison(t *testing.T) {
+	before, err := parseCachedImages(`{"images":[
+		{"id":"image-a","repoDigests":["mirror-a/repo@sha256:a"],"pinned":true},
+		{"id":"image-b","repoDigests":["mirror-a/repo@sha256:b"],"pinned":false},
+		{"id":"image-c","repoTags":["local:test"],"pinned":false}]}`)
+	require.NoError(t, err)
+
+	after, err := parseCachedImages(`{"images":[
+		{"id":"image-a","repoDigests":["mirror-b/repo@sha256:a"],"pinned":false},
+		{"id":"image-d","repoDigests":["mirror-a/repo@sha256:d"],"pinned":true},
+		{"id":"image-c","repoTags":["local:test"],"pinned":false}]}`)
+	require.NoError(t, err)
+
+	observation := ImageCacheObservation{}
+	err = compareImageSnapshots(&observation,
+		nodeImageSnapshot{Node: "node-a", UID: "same-node", Images: before},
+		nodeImageSnapshot{Node: "node-a", UID: "same-node", Images: after})
+	require.NoError(t, err)
+	require.Equal(t, 3, *observation.TotalBefore)
+	require.Equal(t, 3, *observation.TotalAfter)
+	require.Equal(t, 1, *observation.PinnedBefore)
+	require.Equal(t, 1, *observation.PinnedAfter)
+	require.Equal(t, "image-d", observation.Added[0].ID)
+	require.Equal(t, "image-b", observation.Removed[0].ID)
+	require.Equal(t, []string{"sha256:d"}, observation.AddedDigests)
+	require.Equal(t, []string{"sha256:b"}, observation.RemovedDigests)
+	require.Equal(t, []imagePinChange{{ID: "image-a", Before: true, After: false}}, observation.PinChanges)
+	require.True(t, hasPinnedImageChanges(observation))
+}
+
+// TestPinnedDigestReplacement checks a changed pinned digest even when the image ID and pin count stay the same.
+func TestPinnedDigestReplacement(t *testing.T) {
+	pinned := true
+	before := nodeImageSnapshot{Node: "node-a", UID: "same-node", Images: []cachedImage{
+		{ID: "image-a", RepoDigests: []string{"registry/repo@sha256:old"}, Pinned: &pinned},
+	}}
+	after := nodeImageSnapshot{Node: "node-a", UID: "same-node", Images: []cachedImage{
+		{ID: "image-a", RepoDigests: []string{"registry/repo@sha256:new"}, Pinned: &pinned},
+	}}
+
+	observation := ImageCacheObservation{}
+	require.NoError(t, compareImageSnapshots(&observation, before, after))
+	require.Empty(t, observation.Added)
+	require.Empty(t, observation.Removed)
+	require.Equal(t, []string{"sha256:new"}, observation.PinnedAddedDigests)
+	require.Equal(t, []string{"sha256:old"}, observation.PinnedRemovedDigests)
+	require.True(t, hasPinnedImageChanges(observation))
+}
+
+// TestImageInventoryValidation checks malformed, duplicate, and missing pin-state handling.
+func TestImageInventoryValidation(t *testing.T) {
+	_, err := parseCachedImages(`{"images":[{"id":"same"},{"id":"same"}]}`)
+	require.ErrorContains(t, err, "duplicate image ID")
+
+	_, err = parseCachedImages(`{"unexpected":[]}`)
+	require.ErrorContains(t, err, "no images field")
+
+	images, err := parseCachedImages(`{"images":[{"id":"unknown-pin"}]}`)
+	require.NoError(t, err)
+
+	_, known := countPinnedImages(images)
+	require.False(t, known)
+
+	observation := ImageCacheObservation{}
+	err = compareImageSnapshots(&observation,
+		nodeImageSnapshot{Node: "node-a", UID: "same-node", Images: images},
+		nodeImageSnapshot{Node: "node-a", UID: "same-node", Images: images})
+	require.ErrorContains(t, err, "pin state")
+	require.Nil(t, observation.PinnedBefore)
+}
+
+// TestImageCaptureRetryClassification checks temporary failures and permanent command errors.
+func TestImageCaptureRetryClassification(t *testing.T) {
+	require.True(t, isRetryableImageCaptureError(apierrors.NewServiceUnavailable("temporarily unavailable")))
+	require.True(t, isRetryableImageCaptureError(errNodeDaemonUnavailable))
+	require.True(t, isRetryableImageCaptureError(errors.New("rpc error: code = Unavailable desc = CRI is restarting")))
+	require.False(t, isRetryableImageCaptureError(apierrors.NewForbidden(
+		schema.GroupResource{Resource: "pods"}, "daemon", errors.New("access denied"))))
+	require.False(t, isRetryableImageCaptureError(errors.New("crictl: command not found")))
+}
+
+// TestPolicyMonitorFanout checks that both monitors receive transitions and image monitoring tracks watch gaps.
+func TestPolicyMonitorFanout(t *testing.T) {
+	reboots := &rebootMonitor{events: make(chan policyTransition, 1)}
+	images := &imageCacheMonitor{events: make(chan imageCacheEvent, 2)}
+	monitors := &policyObservationMonitors{reboots: reboots, images: images}
+	event := policyTransition{CGU: "default/upgrade", Policy: "policy-a", Status: "observed"}
+
+	monitors.enqueue(event)
+	require.Equal(t, event, <-reboots.events)
+	require.Equal(t, event, (<-images.events).transition)
+
+	markPolicyObservationGap(monitors, event.CGU, "watch interrupted")
+
+	gap := (<-images.events).transition
+	require.Equal(t, "gap", gap.Status)
+	require.Equal(t, event.CGU, gap.CGU)
+}
+
+// TestImageMonitorReestablishesBaselines checks that failed and missed observations do not become zero changes.
+func TestImageMonitorReestablishesBaselines(t *testing.T) {
+	monitor := &imageCacheMonitor{
+		cluster: "spoke", nodes: []corev1.Node{{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}}},
+		baselines: make(map[string]nodeImageSnapshot), gaps: make(map[string]bool),
+	}
+	baselineEvent := policyTransition{CGU: "workflow", Policy: "baseline", ObservedAt: time.Now(), Status: "baseline"}
+	monitor.recordBaselines(baselineEvent, map[string]nodeImageResult{"node-a": {err: errors.New("unavailable")}})
+	require.Equal(t, "unknown", monitor.results[0].Status)
+
+	pinned := false
+	snapshot := nodeImageSnapshot{Node: "node-a", UID: "node-uid", CapturedAt: time.Now(),
+		Images: []cachedImage{{ID: "image-a", Pinned: &pinned}}}
+	policy := policyTransition{CGU: "default/upgrade", Policy: "policy-a", ObservedAt: time.Now(), Status: "observed"}
+	monitor.recordSnapshots(policy, map[string]nodeImageResult{"node-a": {snapshot: snapshot}})
+	require.Equal(t, "unknown", monitor.results[1].Status)
+	require.Contains(t, monitor.results[1].Error, "baseline was unavailable")
+
+	policy.Policy = "policy-b"
+	monitor.recordSnapshots(policy, map[string]nodeImageResult{"node-a": {snapshot: snapshot}})
+	require.Equal(t, "ok", monitor.results[2].Status)
+
+	monitor.recordUnobserved(policyTransition{CGU: policy.CGU, Policy: "missed", Status: "unknown", Reason: "watch gap"})
+	policy.Policy = "policy-c"
+
+	snapshot.Images = append(snapshot.Images, cachedImage{ID: "image-b", Pinned: &pinned})
+	monitor.recordSnapshots(policy, map[string]nodeImageResult{"node-a": {snapshot: snapshot}})
+	require.Equal(t, "unknown", monitor.results[4].Status)
+	require.Len(t, monitor.results[4].Added, 1)
+
+	policy.Policy = "policy-d"
+	monitor.recordSnapshots(policy, map[string]nodeImageResult{"node-a": {snapshot: snapshot}})
+	require.Equal(t, "ok", monitor.results[5].Status)
+}
+
+// TestImageMonitorTransitionOverlap checks that delayed snapshots do not claim policy-specific results.
+func TestImageMonitorTransitionOverlap(t *testing.T) {
+	first := time.Now().UTC()
+	second := first.Add(time.Second)
+	pinned := false
+	monitor := &imageCacheMonitor{
+		cluster: "spoke", nodes: []corev1.Node{{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}}},
+		baselines: map[string]nodeImageSnapshot{"node-a": {Node: "node-a", UID: "node-uid", CapturedAt: first,
+			Images: []cachedImage{{ID: "image-a", Pinned: &pinned}}}}, gaps: make(map[string]bool),
+		transitions: []policyTransition{{Policy: "policy-a", Status: "observed", ObservedAt: first},
+			{Policy: "policy-b", Status: "observed", ObservedAt: second}},
+	}
+	snapshot := monitor.baselines["node-a"]
+	snapshot.CapturedAt = second.Add(time.Second)
+
+	monitor.recordSnapshots(monitor.transitions[0], map[string]nodeImageResult{"node-a": {snapshot: snapshot}})
+	require.Equal(t, "unknown", monitor.results[0].Status)
+	require.Contains(t, monitor.results[0].Error, "overlaps")
+
+	monitor.recordSnapshots(monitor.transitions[1], map[string]nodeImageResult{"node-a": {snapshot: snapshot}})
+	require.Equal(t, "unknown", monitor.results[1].Status)
+	require.Contains(t, monitor.results[1].Error, "missed")
+}
+
+// TestImageMonitorQueueOverflow checks that overflowed and queued policies are recorded as unknown.
+func TestImageMonitorQueueOverflow(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	monitor := &imageCacheMonitor{
+		cluster: "spoke", nodes: []corev1.Node{{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}}},
+		baselines: make(map[string]nodeImageSnapshot), gaps: make(map[string]bool),
+		events: make(chan imageCacheEvent, 1), done: make(chan struct{}), cancel: cancel,
+	}
+	monitor.enqueue(policyTransition{CGU: "default/upgrade", Policy: "one", Status: "observed"})
+	monitor.enqueue(policyTransition{CGU: "default/upgrade", Policy: "two", Status: "observed"})
+	require.True(t, monitor.isAbandoned())
+
+	go monitor.collect(ctx)
+
+	results, _, incomplete := monitor.finish(t.Context())
+	require.True(t, incomplete)
+	require.Len(t, results, 2)
+	require.Equal(t, "unknown", results[0].Status)
+	require.Equal(t, "unknown", results[1].Status)
+}
 
 const (
 	firstBoot  = "14fc566dfadd4f51aa3ff1111b329897"
@@ -409,6 +591,57 @@ func TestSpokeRebootBaselineReadOnly(t *testing.T) {
 		require.NoError(t, results[node.Name].err, "node %s", node.Name)
 		require.NotEmpty(t, results[node.Name].snapshot.BootIDs, "node %s", node.Name)
 		t.Logf("node %s: %d retained boot entries", node.Name, len(results[node.Name].snapshot.BootIDs))
+	}
+}
+
+// TestSpokeImageInventoryReadOnly captures and compares node image inventories when read-only checks are enabled.
+// It requires ECO_RDSCORE_UPDATE_KUBECONFIG_SPOKE and does not change the spoke or its images.
+func TestSpokeImageInventoryReadOnly(t *testing.T) {
+	if os.Getenv("ECO_RDSCORE_UPDATE_READ_ONLY_CHECKS") != "true" {
+		t.Skip("Set ECO_RDSCORE_UPDATE_READ_ONLY_CHECKS=true to check the spoke")
+	}
+
+	spokePath := os.Getenv("ECO_RDSCORE_UPDATE_KUBECONFIG_SPOKE")
+	require.NotEmpty(t, spokePath)
+	spoke := clients.New(spokePath)
+	require.NotNil(t, spoke)
+
+	previousConfig := inittools.GeneralConfig
+	inittools.GeneralConfig = &config.GeneralConfig{
+		MCONamespace: "openshift-machine-config-operator", MCOConfigDaemonName: "machine-config-daemon",
+		ReportsDirAbsPath: t.TempDir(),
+	}
+
+	t.Cleanup(func() { inittools.GeneralConfig = previousConfig })
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+
+	nodes, err := listSpokeNodes(ctx, spoke)
+	require.NoError(t, err)
+
+	monitor := startImageCacheMonitor(ctx, spoke, "spoke", nodes, true)
+	require.False(t, monitor.isIncomplete(), "image baselines must be complete")
+
+	monitor.enqueue(policyTransition{
+		CGU: "read-only", Policy: "inventory-check", ObservedAt: time.Now().UTC(), Status: "observed",
+	})
+	require.NoError(t, monitor.flush(ctx))
+	observations, notices, incomplete := monitor.finish(ctx)
+	require.False(t, incomplete, "incomplete image observations: %v", notices)
+	require.Len(t, observations, 2*len(nodes))
+
+	for _, observation := range observations {
+		require.Contains(t, []string{"baseline", "ok", "warning"}, observation.Status)
+		require.NotEmpty(t, observation.SnapshotFile)
+		_, err := os.Stat(observation.SnapshotFile)
+		require.NoError(t, err)
+
+		if observation.Status != "baseline" {
+			t.Logf("node %s: %d images, %d pinned; %d added and %d removed",
+				observation.Node, *observation.TotalAfter, *observation.PinnedAfter,
+				len(observation.Added), len(observation.Removed))
+		}
 	}
 }
 
