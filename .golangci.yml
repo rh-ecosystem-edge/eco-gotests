@@ -153,6 +153,7 @@ linters:
         - github.com/rh-ecosystem-edge/eco-gotests/tests/hw-accel/kmm/internal/kmminittools
         - github.com/rh-ecosystem-edge/eco-gotests/tests/rhwa/internal/rhwainittools
         - github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore/internal/rdscoreinittools
+        - github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore-hub/internal/rdscorehubinittools
         - github.com/rh-ecosystem-edge/eco-gotests/tests/lca/imagebasedupgrade/mgmt/internal/mgmtinittools
         - github.com/rh-ecosystem-edge/eco-gotests/tests/accel/internal/accelinittools
         - github.com/rh-ecosystem-edge/eco-gotests/tests/lca/imagebasedinstall/mgmt/internal/mgmtinittools
@@ -201,6 +202,9 @@ linters:
       - linters:
           - gochecknoinits
         path: tests/system-tests/rdscore/internal/rdscoreinittools
+      - linters:
+          - gochecknoinits
+        path: tests/system-tests/rdscore-hub/internal/rdscorehubinittools
       - linters:
           - gochecknoinits
         path: tests/system-tests/internal/systemtestsinittools
@@ -258,6 +262,9 @@ linters:
       - linters:
           - depguard
         path: tests/system-tests/rdscore/internal/.*
+      - linters:
+          - depguard
+        path: tests/system-tests/rdscore-hub/internal/.*
       - linters:
           - depguard
         path: tests/system-tests/spk/internal/.*
