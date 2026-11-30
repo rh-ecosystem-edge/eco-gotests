@@ -36,7 +36,7 @@ type policyTracker struct {
 	policies        []string
 	active          string
 	reported        map[string]bool
-	monitor         *rebootMonitor
+	monitor         policyTransitionMonitor
 	lastMessage     string
 	onPolicyStarted func(string)
 }
@@ -45,7 +45,7 @@ type policyTracker struct {
 // It invokes onPolicyStarted for observed active policies when non-nil and returns a channel with the final result.
 func startCGUWatch(
 	ctx context.Context, hub *clients.Settings, initial *cguv1alpha1.ClusterGroupUpgrade,
-	clusterName string, monitor *rebootMonitor, onPolicyStarted func(string)) <-chan cguWatchResult {
+	clusterName string, monitor policyTransitionMonitor, onPolicyStarted func(string)) <-chan cguWatchResult {
 	result := make(chan cguWatchResult, 1)
 	resource := hub.Interface.Resource(cguv1alpha1.SchemeGroupVersion.WithResource("clustergroupupgrades")).
 		Namespace(initial.Namespace)
@@ -67,6 +67,7 @@ func startCGUWatch(
 	watcher, err := resource.Watch(ctx, options)
 	if err != nil {
 		monitor.notice(fmt.Sprintf("Could not watch CGU %s; polling instead: %v", tracker.key, err))
+		markPolicyObservationGap(monitor, tracker.key, "CGU watch could not be started")
 	} else {
 		klog.V(90).Infof("Started watch for CGU %s", tracker.key)
 	}
@@ -116,6 +117,7 @@ func followCGU(
 
 				tracker.monitor.notice(fmt.Sprintf(
 					"CGU %s watch was interrupted; policy transitions may have been missed", tracker.key))
+				markPolicyObservationGap(tracker.monitor, tracker.key, "CGU watch was interrupted")
 
 				continue
 			}
@@ -264,6 +266,7 @@ func (tracker *policyTracker) observePolicy(current *cguv1alpha1.ClusterGroupUpg
 		} else {
 			tracker.monitor.notice(fmt.Sprintf("CGU %s has an invalid policy index %d for cluster %s",
 				tracker.key, index, tracker.cluster))
+			markPolicyObservationGap(tracker.monitor, tracker.key, fmt.Sprintf("invalid policy index %d", index))
 		}
 	}
 

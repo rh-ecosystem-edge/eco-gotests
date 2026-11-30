@@ -34,6 +34,16 @@ type Config struct {
 	LabelsToRemove []string `yaml:"rdscoreupdate_labels_to_remove" envconfig:"ECO_RDSCORE_UPDATE_LABELS_TO_REMOVE"`
 	// Upgrades describes the ClusterGroupUpgrades for the workflow.
 	Upgrades []Upgrade `yaml:"rdscoreupdate_upgrades" ignored:"true"`
+	// ImageCacheMonitoring controls optional spoke-node image observations.
+	//nolint:lll // Keep the environment variable name consistent with the suite prefix.
+	ImageCacheMonitoring ImageCacheMonitoring `yaml:"rdscoreupdate_image_cache_monitoring" envconfig:"ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING"`
+}
+
+// ImageCacheMonitoring configures image inventory collection during the update.
+type ImageCacheMonitoring struct {
+	Enabled          bool `yaml:"enabled" envconfig:"ENABLED"`
+	FailOnIncomplete bool `yaml:"fail_on_incomplete" envconfig:"FAIL_ON_INCOMPLETE"`
+	SaveSnapshots    bool `yaml:"save_snapshots" envconfig:"SAVE_SNAPSHOTS"`
 }
 
 // Upgrade describes one ClusterGroupUpgrade in the update workflow.

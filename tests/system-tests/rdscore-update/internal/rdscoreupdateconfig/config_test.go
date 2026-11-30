@@ -22,6 +22,34 @@ func TestNewConfigLoadsDefaults(t *testing.T) {
 	require.Equal(t, []bool{false, true}, cfg.ClustersAppAutoSyncStates)
 	require.Empty(t, cfg.ManagedClusters)
 	require.Empty(t, cfg.Upgrades)
+	require.False(t, cfg.ImageCacheMonitoring.Enabled)
+	require.False(t, cfg.ImageCacheMonitoring.FailOnIncomplete)
+	require.True(t, cfg.ImageCacheMonitoring.SaveSnapshots)
+}
+
+func TestImageCacheMonitoringConfiguration(t *testing.T) {
+	clearConfigEnvironment(t)
+	t.Setenv(configFileEnv, writeConfigFile(t, `
+rdscoreupdate_image_cache_monitoring:
+  enabled: true
+  fail_on_incomplete: true
+  save_snapshots: false
+`))
+	t.Setenv("ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_FAIL_ON_INCOMPLETE", "false")
+
+	cfg, err := NewConfig()
+	require.NoError(t, err)
+	require.True(t, cfg.ImageCacheMonitoring.Enabled)
+	require.False(t, cfg.ImageCacheMonitoring.FailOnIncomplete)
+	require.False(t, cfg.ImageCacheMonitoring.SaveSnapshots)
+
+	t.Setenv("ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_ENABLED", "false")
+	t.Setenv("ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_SAVE_SNAPSHOTS", "true")
+
+	cfg, err = NewConfig()
+	require.NoError(t, err)
+	require.False(t, cfg.ImageCacheMonitoring.Enabled)
+	require.True(t, cfg.ImageCacheMonitoring.SaveSnapshots)
 }
 
 func TestNewConfigLoadsWorkflowAndEnvironmentOverrides(t *testing.T) {
@@ -225,6 +253,9 @@ func clearConfigEnvironment(t *testing.T) {
 		"ECO_RDSCORE_UPDATE_MANAGED_CLUSTERS",
 		"ECO_RDSCORE_UPDATE_LABELS_TO_ADD",
 		"ECO_RDSCORE_UPDATE_LABELS_TO_REMOVE",
+		"ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_ENABLED",
+		"ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_FAIL_ON_INCOMPLETE",
+		"ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_SAVE_SNAPSHOTS",
 	} {
 		t.Setenv(name, "")
 		require.NoError(t, os.Unsetenv(name))

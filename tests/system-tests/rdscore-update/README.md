@@ -31,6 +31,9 @@ controller; see the [Argo CD documentation](https://argo-cd.readthedocs.io/en/st
 | `ECO_RDSCORE_UPDATE_SPOKE_MANAGED_CLUSTER` | ManagedCluster name for the spoke; optional if exactly one managed cluster is configured. |
 | `ECO_RDSCORE_UPDATE_LABELS_TO_ADD` | Comma-separated `key:value` labels to add or update. |
 | `ECO_RDSCORE_UPDATE_LABELS_TO_REMOVE` | Comma-separated label keys to remove. |
+| `ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_ENABLED` | Enable optional spoke-node image inventory monitoring. |
+| `ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_FAIL_ON_INCOMPLETE` | Fail when image observations are incomplete; defaults to `false`. |
+| `ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_SAVE_SNAPSHOTS` | Save full image inventories; defaults to `true` when monitoring is enabled. |
 
 Configure upgrades in YAML. Each entry can use explicit `clusters`, `cluster_label_selectors`, or both. `enable` and
 `delete_objects` are optional booleans; `timeout` and `timeout_minutes` both specify minutes and nonzero values must
@@ -55,6 +58,10 @@ rdscoreupdate_managed_clusters: [test-cluster]
 rdscoreupdate_labels_to_add:
   upgrade-version-4-20: ""
 rdscoreupdate_labels_to_remove: [old-upgrade-label]
+rdscoreupdate_image_cache_monitoring:
+  enabled: true
+  fail_on_incomplete: false
+  save_snapshots: true
 rdscoreupdate_upgrades:
   - name: upgrade-20
     namespace: default
@@ -122,6 +129,24 @@ or rotated boot history, replaced nodes, and unobserved policy transitions are r
 The results are logged, attached to the Ginkgo JUnit report, and saved in a unique
 `rdscore-update-reboots-*.json` file under `ECO_REPORTS_DUMP_DIR`. The suite reports incomplete observations after the
 configured CGUs finish. The custom reportxml output does not include the structured reboot observations.
+
+Image cache monitoring is disabled by default. When enabled, the suite collects `crictl images -o json` from each spoke
+node before the first CGU, after observed policy transitions, and at the end of the workflow. It compares image IDs,
+repository digests and pin states, logs changes, and warns about changes to pinned images. The image inventory includes
+all images known to CRI; it does not establish which images were pre-cached or why they changed.
+
+Image observations use the same spoke credentials and machine-config-daemon access as reboot observations. The suite
+retries transient collection failures and waits up to three minutes for pending image observations between CGUs. A
+policy can advance before collection finishes, so attribution remains approximate. If a transition is missed or a
+snapshot overlaps a later transition, affected observations are marked unknown rather than reporting zero changes.
+An unavailable baseline, missing pin information, collection failure, or snapshot-write failure is also unknown. By
+default these conditions produce warnings and the upgrade continues. Set `fail_on_incomplete: true` to stop before
+enabling CGUs when the baseline is incomplete, or fail the test after the workflow for later incomplete observations.
+Pinned-image changes themselves do not fail the test.
+
+Image results are included in the workflow JSON and a separate Ginkgo report entry. When `save_snapshots` is true,
+full inventories are saved in a unique `rdscore-update-images-*` directory under `ECO_REPORTS_DUMP_DIR`; each
+observation includes its snapshot path. Set it to `false` to keep only the comparison results.
 
 The suite uses separate JUnit, reportxml and failure-dump names so its reports do not collide with the existing RDS Core
 suite. The scaffold can be checked without a cluster using `ECO_DRY_RUN=true` and the runner's `--dry-run` flag.

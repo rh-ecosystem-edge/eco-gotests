@@ -31,6 +31,8 @@ const (
 	bootParallelism    = 4
 )
 
+var errNodeDaemonUnavailable = errors.New("no running machine-config-daemon pod")
+
 type nodeBootSnapshot struct {
 	Node       string    `json:"node"`
 	UID        types.UID `json:"node_uid"`
@@ -233,6 +235,12 @@ func captureNodeBootOnce(
 // readNodeBootJournal runs journalctl through the node's machine-config-daemon pod using the spoke client.
 // It returns the journal output or an error if configuration, pod lookup, or command execution fails.
 func readNodeBootJournal(ctx context.Context, spoke *clients.Settings, nodeName string) (string, error) {
+	return execNodeCommand(ctx, spoke, nodeName, []string{"journalctl", "--list-boots", "--no-pager"})
+}
+
+// execNodeCommand runs command in the host mount namespace through the node's machine-config-daemon pod.
+// It returns stdout or an error when the pod cannot be found or the command fails.
+func execNodeCommand(ctx context.Context, spoke *clients.Settings, nodeName string, command []string) (string, error) {
 	if inittools.GeneralConfig == nil || inittools.GeneralConfig.MCONamespace == "" ||
 		inittools.GeneralConfig.MCOConfigDaemonName == "" {
 		return "", fmt.Errorf("machine-config-daemon namespace and label must be configured")
@@ -253,8 +261,8 @@ func readNodeBootJournal(ctx context.Context, spoke *clients.Settings, nodeName 
 			continue
 		}
 
-		klog.V(90).Infof("Reading boot journal for node %q through machine-config-daemon pod %s/%s",
-			nodeName, daemon.Namespace, daemon.Name)
+		klog.V(90).Infof("Running node command %v on %q through machine-config-daemon pod %s/%s",
+			command, nodeName, daemon.Namespace, daemon.Name)
 
 		builder := pod.NewBuilder(spoke, daemon.Name, daemon.Namespace, daemon.Spec.Containers[0].Image)
 		builder.Definition = daemon.DeepCopy()
@@ -263,21 +271,21 @@ func readNodeBootJournal(ctx context.Context, spoke *clients.Settings, nodeName 
 
 		options := corev1.PodExecOptions{
 			Container: daemon.Spec.Containers[0].Name,
-			Command:   []string{"nsenter", "--mount=/proc/1/ns/mnt", "--", "journalctl", "--list-boots", "--no-pager"},
+			Command:   append([]string{"nsenter", "--mount=/proc/1/ns/mnt", "--"}, command...),
 			Stdout:    true,
 			Stderr:    true,
 		}
 
 		err = builder.ExecCommandWithContext(ctx, options, remotecommand.StreamOptions{Stdout: &stdout, Stderr: &stderr})
 		if err != nil {
-			return "", fmt.Errorf("reading node %q journal through pod %s/%s: %w (stderr: %s)",
+			return "", fmt.Errorf("running node %q command through pod %s/%s: %w (stderr: %s)",
 				nodeName, daemon.Namespace, daemon.Name, err, stderr.String())
 		}
 
 		return stdout.String(), nil
 	}
 
-	return "", fmt.Errorf("no running machine-config-daemon pod found on node %q", nodeName)
+	return "", fmt.Errorf("%w found on node %q", errNodeDaemonUnavailable, nodeName)
 }
 
 // normalizeBootID returns bootID trimmed, lowercased, and without hyphens.
