@@ -32,6 +32,8 @@ type NetworkConfig struct {
 	MultusNamesapce                string `yaml:"multus_namespace" envconfig:"ECO_CNF_CORE_NET_MULTUS_NAMESPACE"`
 	SwitchUser                     string `envconfig:"ECO_CNF_CORE_NET_SWITCH_USER"`
 	SwitchPass                     string `envconfig:"ECO_CNF_CORE_NET_SWITCH_PASS"`
+	SwitchKnownHosts               string `envconfig:"ECO_CNF_CORE_NET_SWITCH_KNOWN_HOSTS"`
+	SwitchSSHHostKey               string `envconfig:"ECO_CNF_CORE_NET_SWITCH_SSH_HOST_KEY"`
 	SwitchIP                       string `envconfig:"ECO_CNF_CORE_NET_SWITCH_IP"`
 	SwitchInterfaces               string `envconfig:"ECO_CNF_CORE_NET_SWITCH_INTERFACES"`
 	PrimarySwitchInterfaces        string `envconfig:"ECO_CNF_CORE_NET_PRIMARY_SWITCH_INTERFACES"`
@@ -45,10 +47,12 @@ type NetworkConfig struct {
 	VLAN                        string `envconfig:"ECO_CNF_CORE_NET_VLAN"`
 	// NativeVLAN is the physical switch native (untagged) VLAN ID for lab uplinks toward workers
 	// (e.g. 802.1Q native-vlan-id on a trunk).
-	NativeVLAN   string `envconfig:"ECO_CNF_CORE_NET_NATIVE_VLAN"`
-	BMCHostNames string `envconfig:"ECO_CNF_CORE_NET_BMC_HOST_NAMES"`
-	BMCHostUser  string `envconfig:"ECO_CNF_CORE_NET_BMC_HOST_USER"`
-	BMCHostPass  string `envconfig:"ECO_CNF_CORE_NET_BMC_HOST_PASS"`
+	NativeVLAN            string `envconfig:"ECO_CNF_CORE_NET_NATIVE_VLAN"`
+	BMCHostNames          string `envconfig:"ECO_CNF_CORE_NET_BMC_HOST_NAMES"`
+	BMCHostUser           string `envconfig:"ECO_CNF_CORE_NET_BMC_HOST_USER"`
+	BMCHostPass           string `envconfig:"ECO_CNF_CORE_NET_BMC_HOST_PASS"`
+	MustGatherImage       string `envconfig:"ECO_CNF_CORE_NET_MUST_GATHER_IMAGE"`
+	MustGatherMaxPerSuite int    `yaml:"must_gather_max_per_suite"`
 }
 
 // NewNetConfig returns instance of NetworkConfig config type.
@@ -294,5 +298,26 @@ func readEnv(netConfig *NetworkConfig) error {
 		return err
 	}
 
+	readMustGatherMaxPerSuiteEnv(netConfig)
+
 	return nil
+}
+
+// readMustGatherMaxPerSuiteEnv applies ECO_CNF_CORE_NET_MUST_GATHER_MAX_PER_SUITE when it is a valid integer.
+// Invalid values are ignored so the yaml/default from readFile remains.
+func readMustGatherMaxPerSuiteEnv(netConfig *NetworkConfig) {
+	value := os.Getenv("ECO_CNF_CORE_NET_MUST_GATHER_MAX_PER_SUITE")
+	if value == "" {
+		return
+	}
+
+	limit, err := strconv.Atoi(value)
+	if err != nil || limit < 0 {
+		log.Printf("Ignoring invalid %s=%q, using configured default %d",
+			"ECO_CNF_CORE_NET_MUST_GATHER_MAX_PER_SUITE", value, netConfig.MustGatherMaxPerSuite)
+
+		return
+	}
+
+	netConfig.MustGatherMaxPerSuite = limit
 }
