@@ -285,7 +285,7 @@ var _ = Describe(
 		})
 
 		Context("Mode: active-active", func() {
-			// cnf-gotests TestActiveActiveBondScenario: switch LAG + DiffNodeDiffPF only (PF1+PF2 slaves).
+			// Switch LAG with one slave on each PF.
 			BeforeEach(func() {
 				By("Configure static LAGs on lab switch for active-active bond tests")
 
@@ -294,7 +294,9 @@ var _ = Describe(
 			})
 
 			AfterEach(func() {
-				restoreBondSwitchLAGAfterActiveActiveTest()
+				err = restoreBondSwitchLAGAfterActiveActiveTest()
+				Expect(err).ToNot(HaveOccurred(),
+					"Failed to restore lab switch configuration after active-active bond test")
 			})
 
 			It("balance-rr DiffNodeDiffPF IPv4", reportxml.ID("89052"), func() {
@@ -871,6 +873,8 @@ var bondSriovPolicyNames = []string{
 	"bond-policy-pf1-mtu9000",
 	"bond-policy-pf2-mtu1280",
 	"bond-policy-pf2-mtu9000",
+	"bond-policy-pf1-mtu1500",
+	"bond-policy-pf2-mtu1500",
 	"bond-scale-policy-pf1",
 	"bond-scale-policy-pf2",
 	"bond-scale-policy-pf1-ipv6",
@@ -1126,8 +1130,8 @@ func waitForSwitchInterfaceUp(jnpr *sriovocpenv.Junos, switchInterface string, t
 	}
 }
 
-// toggleSwitchPortsAndVerifyTraffic mirrors cnf-gotests TestActiveActiveBondScenario switch failover:
-// disable first LAG member, verify traffic, re-enable it, disable second member, wait for ae up, verify again.
+// toggleSwitchPortsAndVerifyTraffic disables the first LAG member and verifies traffic, re-enables it,
+// then disables the second member and verifies traffic again.
 func toggleSwitchPortsAndVerifyTraffic(clientPod *pod.Builder, serverIP string, mtu int, bondMode string) error {
 	if bondSwitchCredentials == nil || len(bondSwitchInterfaces) < 2 || len(bondSwitchLagNames) < 1 {
 		return fmt.Errorf("switch LAG not configured (need credentials, 2+ interfaces, LAG name)")
@@ -1238,7 +1242,14 @@ func bondNADNamesForCleanup() []string {
 	return names
 }
 
-func setupBondSwitchLAGForActiveActiveTests() error {
+// setupBondSwitchLAG configures numLags static switch LAGs (2 ports each).
+func setupBondSwitchLAG(numLags int) error {
+	if numLags < 1 {
+		return fmt.Errorf("numLags must be >= 1, got %d", numLags)
+	}
+
+	needPorts := 2 * numLags
+
 	var err error
 
 	if bondSwitchCredentials == nil {
@@ -1263,12 +1274,20 @@ func setupBondSwitchLAGForActiveActiveTests() error {
 		return fmt.Errorf("switch LAG names: %w", err)
 	}
 
+	if len(bondSwitchLagNames) < numLags {
+		return fmt.Errorf("need at least %d switch LAG name(s), got %d", numLags, len(bondSwitchLagNames))
+	}
+
+	bondSwitchInterfaces = bondSwitchInterfaces[:needPorts]
+	bondSwitchLagNames = bondSwitchLagNames[:numLags]
+
 	nativeVLAN, err := SriovOcpConfig.GetNativeVLANID()
 	if err != nil {
 		return fmt.Errorf("native VLAN: %w", err)
 	}
 
-	klog.Infof("Bond switch LAG native VLAN %d", nativeVLAN)
+	klog.Infof("Bond switch LAG native VLAN %d (lags=%v ports=%v)",
+		nativeVLAN, bondSwitchLagNames, bondSwitchInterfaces)
 
 	bondSwitchSavedConfigs, err = configureStaticLAGsOnSwitch(
 		bondSwitchCredentials, bondSwitchInterfaces, bondSwitchLagNames)
@@ -1291,18 +1310,26 @@ func setupBondSwitchLAGForActiveActiveTests() error {
 	return nil
 }
 
-func restoreBondSwitchLAGAfterActiveActiveTest() {
+func setupBondSwitchLAGForActiveActiveTests() error {
+	return setupBondSwitchLAG(2)
+}
+
+func restoreBondSwitchLAGAfterActiveActiveTest() error {
 	if len(bondSwitchSavedConfigs) == 0 || bondSwitchCredentials == nil {
-		return
+		return nil
 	}
 
 	By("Restoring lab switch configuration after active-active bond test")
 
 	err := restoreBondSwitchLAG(
 		bondSwitchCredentials, bondSwitchInterfaces, bondSwitchLagNames, bondSwitchSavedConfigs)
-	Expect(err).ToNot(HaveOccurred(), "Failed to restore lab switch configuration after active-active bond test")
+	if err != nil {
+		return err
+	}
 
 	bondSwitchSavedConfigs = nil
+
+	return nil
 }
 
 func bondStaticLAGCleanupCommands(physicalInterfaces, lagInterfaces []string) []string {
@@ -1324,18 +1351,19 @@ func bondStaticLAGCleanupCommands(physicalInterfaces, lagInterfaces []string) []
 	return cleanupCommands
 }
 
-// configureStaticLAGsOnSwitch mirrors cnf-gotests configureLAGsOnSwitch: wipe the four physical
-// ports, create two static (non-LACP) 802.3ad LAGs, and trunk lab VLANs on each ae.
+// configureStaticLAGsOnSwitch removes the current configuration from the physical ports,
+// creates static (non-LACP) 802.3ad LAGs, and trunks the test VLAN on each aggregate.
 func configureStaticLAGsOnSwitch(
 	credentials *sriovocpenv.SwitchCredentials,
 	physicalInterfaces, lagInterfaces []string,
 ) ([]string, error) {
-	if len(physicalInterfaces) != bondMinSwitchInterfaces {
-		return nil, fmt.Errorf("need %d switch interfaces, got %d", bondMinSwitchInterfaces, len(physicalInterfaces))
+	if len(lagInterfaces) < 1 {
+		return nil, fmt.Errorf("need at least 1 switch LAG name, got %d", len(lagInterfaces))
 	}
 
-	if len(lagInterfaces) != 2 {
-		return nil, fmt.Errorf("need 2 switch LAG names, got %d", len(lagInterfaces))
+	if len(physicalInterfaces) != 2*len(lagInterfaces) {
+		return nil, fmt.Errorf("need %d switch interfaces for %d LAG(s), got %d",
+			2*len(lagInterfaces), len(lagInterfaces), len(physicalInterfaces))
 	}
 
 	jnpr, err := sriovocpenv.NewJunosSession(credentials.SwitchIP, credentials.User, credentials.Password)
@@ -1364,15 +1392,13 @@ func configureStaticLAGsOnSwitch(
 			fmt.Errorf("native VLAN: %w", err))
 	}
 
-	lagMembers := [][2]string{
-		{physicalInterfaces[0], physicalInterfaces[1]},
-		{physicalInterfaces[2], physicalInterfaces[3]},
-	}
-
 	var configureCommands []string
 
 	for idx, lagInterface := range lagInterfaces {
-		for _, physicalInterface := range lagMembers[idx] {
+		memberA := physicalInterfaces[idx*2]
+		memberB := physicalInterfaces[idx*2+1]
+
+		for _, physicalInterface := range []string{memberA, memberB} {
 			configureCommands = append(configureCommands,
 				fmt.Sprintf("set interfaces %s ether-options 802.3ad %s", physicalInterface, lagInterface))
 		}

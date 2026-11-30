@@ -19,6 +19,11 @@ const (
 	BondModeBalanceRR    = "balance-rr"
 	BondModeBalanceXOR   = "balance-xor"
 
+	// Bond xmitHashPolicy values for balance-xor (Bond CNI JSON field xmitHashPolicy).
+	BondXmitHashPolicyLayer2  = "layer2"
+	BondXmitHashPolicyLayer23 = "layer2+3"
+	BondXmitHashPolicyLayer34 = "layer3+4"
+
 	// BondInterfaceName is the default bond master interface created by the Bond CNI plugin.
 	BondInterfaceName = "bond0"
 	// BondSlave1IfName and BondSlave2IfName are the default first two slave links in a 2-slave bond NAD.
@@ -29,6 +34,9 @@ const (
 	BondActiveSlavePollInterval = 100 * time.Millisecond
 	// BondActiveSlaveChangeTimeout is the maximum wait for bond active_slave or MII state transitions.
 	BondActiveSlaveChangeTimeout = 30 * time.Second
+
+	// BondMTUDefault is the standard L2 MTU used by Bond CNI xmitHashPolicy cases.
+	BondMTUDefault = 1500
 )
 
 // CreateBondNAD builds a Bond CNI NAD builder in the SR-IOV test namespace.
@@ -40,7 +48,20 @@ func CreateBondNAD(
 	mtu,
 	slaveCount int,
 ) (*nad.Builder, error) {
-	return createBondNAD(nadName, mode, mtu, slaveCount, &nad.IPAM{Type: ipamType})
+	return createBondNAD(nadName, mode, mtu, slaveCount, &nad.IPAM{Type: ipamType}, "")
+}
+
+// CreateBondNADWithXmitHashPolicy builds a Bond CNI NAD like CreateBondNAD with
+// MasterBondPlugin.WithXmitHashPolicy set (layer2, layer2+3, or layer3+4).
+func CreateBondNADWithXmitHashPolicy(
+	nadName,
+	mode,
+	ipamType string,
+	mtu,
+	slaveCount int,
+	xmitHashPolicy string,
+) (*nad.Builder, error) {
+	return createBondNAD(nadName, mode, mtu, slaveCount, &nad.IPAM{Type: ipamType}, xmitHashPolicy)
 }
 
 // CreateBondNADWithWhereabouts builds a Bond CNI NAD with Whereabouts IPAM on the bond interface.
@@ -58,7 +79,7 @@ func CreateBondNADWithWhereabouts(
 		return nil, err
 	}
 
-	return createBondNAD(nadName, mode, mtu, slaveCount, ipam)
+	return createBondNAD(nadName, mode, mtu, slaveCount, ipam, "")
 }
 
 // bondWhereaboutsIPAM builds Whereabouts IPAM with an explicit alloc pool so the gateway is not
@@ -91,6 +112,7 @@ func createBondNAD(
 	mtu,
 	slaveCount int,
 	ipam *nad.IPAM,
+	xmitHashPolicy string,
 ) (*nad.Builder, error) {
 	if slaveCount < 2 {
 		return nil, fmt.Errorf("slaveCount must be >= 2, got %d", slaveCount)
@@ -109,6 +131,10 @@ func createBondNAD(
 		WithLinks(links).
 		WithCapabilities(&nad.Capability{IPs: true}).
 		WithIPAM(ipam)
+
+	if xmitHashPolicy != "" {
+		plugin = plugin.WithXmitHashPolicy(xmitHashPolicy)
+	}
 
 	masterPlugin, err := plugin.GetMasterPluginConfig()
 	if err != nil {
@@ -196,6 +222,73 @@ func WaitForBondSlaveMIIDown(clientPod *pod.Builder, bondName, downSlave string)
 	}
 }
 
+// WaitForBondDegradedOneSlaveDown polls until the bond is up with at least one slave MII-down
+// and one MII-up.
+func WaitForBondDegradedOneSlaveDown(clientPod *pod.Builder, bondName string) error {
+	var (
+		lastStatus bondDegradedStatus
+		lastErr    error
+	)
+
+	for deadline := time.Now().Add(BondActiveSlaveChangeTimeout); time.Now().Before(deadline); time.Sleep(
+		BondActiveSlavePollInterval) {
+		status, err := checkBondDegradedOneSlaveDown(clientPod, bondName)
+		if err != nil {
+			lastErr = err
+
+			continue
+		}
+
+		lastErr = nil
+		lastStatus = status
+
+		if !status.degraded {
+			continue
+		}
+
+		return nil
+	}
+
+	if lastErr != nil {
+		return fmt.Errorf(
+			"bond %q did not degrade to at least one slave MII down within %v "+
+				"(bondUp=%t, slaves=%v, lastErr=%w)",
+			bondName, BondActiveSlaveChangeTimeout, lastStatus.bondUp, lastStatus.slaves, lastErr)
+	}
+
+	return fmt.Errorf(
+		"bond %q did not degrade to at least one slave MII down within %v (bondUp=%t, slaves=%v)",
+		bondName, BondActiveSlaveChangeTimeout, lastStatus.bondUp, lastStatus.slaves)
+}
+
+type bondDegradedStatus struct {
+	degraded bool
+	bondUp   bool
+	slaves   map[string]string
+}
+
+func checkBondDegradedOneSlaveDown(
+	clientPod *pod.Builder, bondName string,
+) (bondDegradedStatus, error) {
+	bondUp, err := isBondInterfaceUp(clientPod, bondName)
+	if err != nil {
+		return bondDegradedStatus{}, err
+	}
+
+	slaves, err := getBondSlaveMIIStatuses(clientPod, bondName)
+	if err != nil {
+		return bondDegradedStatus{bondUp: bondUp}, err
+	}
+
+	return bondDegradedStatus{
+		degraded: bondUp &&
+			countBondSlavesWithMII(slaves, "down") >= 1 &&
+			countBondSlavesWithMII(slaves, "up") >= 1,
+		bondUp: bondUp,
+		slaves: slaves,
+	}, nil
+}
+
 // WaitForBondSlavesMIIUp polls until all bond slaves report MII up and the bond is up.
 func WaitForBondSlavesMIIUp(clientPod *pod.Builder, bondName string) error {
 	deadline := time.Now().Add(BondActiveSlaveChangeTimeout)
@@ -240,6 +333,25 @@ func SetLinkStatus(podBuilder *pod.Builder, nic, status string) error {
 	}
 
 	return nil
+}
+
+// VerifyBondXmitHashPolicy checks sysfs xmit_hash_policy for the expected token (field match).
+func VerifyBondXmitHashPolicy(podBuilder *pod.Builder, bondName, expectedPolicy string) error {
+	out, err := podBuilder.ExecCommand([]string{"bash", "-c",
+		fmt.Sprintf("cat /sys/class/net/%s/bonding/xmit_hash_policy", bondName)})
+	if err != nil {
+		return fmt.Errorf("failed to read bond xmit_hash_policy: %w (out=%s)", err, out.String())
+	}
+
+	fields := strings.Fields(strings.TrimSpace(out.String()))
+	for _, field := range fields {
+		if field == expectedPolicy {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("bond xmit_hash_policy mismatch: expected %q, got %q",
+		expectedPolicy, strings.TrimSpace(out.String()))
 }
 
 // VerifyBondInterfaceState checks that the bond interface is up, has the expected mode, and slave count.

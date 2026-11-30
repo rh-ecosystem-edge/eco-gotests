@@ -200,9 +200,15 @@ func CreateTestServerPod(
 	return serverPod, nil
 }
 
-// WaitForServerReady waits for the server pod's testcmd listeners to be ready.
+// WaitForServerReady waits until a bond-mode server has its four testcmd listeners running.
 func WaitForServerReady(serverPod *pod.Builder, timeout time.Duration) error {
-	klog.V(90).Infof("Waiting for server pod %s to be ready", serverPod.Definition.Name)
+	return WaitForTestcmdProcesses(serverPod, timeout, 4)
+}
+
+// WaitForTestcmdProcesses waits until at least minProcesses testcmd processes are running.
+// The match is by process name, so the parent bash -c line is not counted during startup.
+func WaitForTestcmdProcesses(serverPod *pod.Builder, timeout time.Duration, minProcesses int) error {
+	klog.V(90).Infof("Waiting for %d testcmd processes on pod %s", minProcesses, serverPod.Definition.Name)
 
 	err := wait.PollUntilContextTimeout(
 		context.TODO(),
@@ -210,10 +216,9 @@ func WaitForServerReady(serverPod *pod.Builder, timeout time.Duration) error {
 		timeout,
 		true,
 		func(ctx context.Context) (bool, error) {
-			// Match process name only. pgrep -f also matches the parent bash -c
-			// command line, which already contains "testcmd" during the startup sleep.
 			_, execErr := serverPod.ExecCommand([]string{
-				"bash", "-c", `n=$(pgrep testcmd 2>/dev/null | wc -l); [ "$n" -ge 4 ]`,
+				"bash", "-c",
+				fmt.Sprintf(`n=$(pgrep testcmd 2>/dev/null | wc -l); [ "$n" -ge %d ]`, minProcesses),
 			})
 			if execErr != nil {
 				klog.V(90).Infof("testcmd not ready on pod %s: %v", serverPod.Definition.Name, execErr)

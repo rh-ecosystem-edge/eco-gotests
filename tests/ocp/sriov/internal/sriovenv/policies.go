@@ -304,7 +304,7 @@ func GetMinTotalVFsAcrossWorkers(workerNodeList []*nodes.Builder, pfName string)
 	return minTotal, nil
 }
 
-// applyBondSlaveVFSettings sets bond slave VF params (cnf-gotests defineSriovBondNetwork).
+// applyBondSlaveVFSettings sets bond slave VF trust, spoof check, and link state.
 func applyBondSlaveVFSettings(builder *sriov.NetworkBuilder) *sriov.NetworkBuilder {
 	return builder.WithTrustFlag(true).WithSpoof(false).WithLinkState("auto")
 }

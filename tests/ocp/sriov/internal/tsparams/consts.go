@@ -45,6 +45,8 @@ const (
 	LabelSriovIPvDual = "sriov-ipdual"
 	// LabelBondModeTestCases represents SR-IOV Bond CNI mode tests that can be used for test cases selection.
 	LabelBondModeTestCases = "bond-mode"
+	// LabelBondCNITestCases represents Bond CNI xmitHashPolicy tests that can be used for test cases selection.
+	LabelBondCNITestCases = "bond-cni"
 	// LabelOperatorConfigDefaultsTestCases represents SriovOperatorConfig default values tests
 	// that can be used for test cases selection.
 	LabelOperatorConfigDefaultsTestCases = "operatorconfig-defaults"
