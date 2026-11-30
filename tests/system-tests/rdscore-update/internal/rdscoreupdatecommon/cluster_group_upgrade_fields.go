@@ -9,6 +9,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// applyCGUFields copies the supplied upgrade fields into target, preserving unspecified fields.
+// It replaces existing cluster selectors when targeting is supplied and returns an error for an invalid timeout.
 func applyCGUFields(target *cguv1alpha1.ClusterGroupUpgrade, upgrade rdscoreupdateconfig.Upgrade) error {
 	if upgrade.Enable != nil {
 		enabled := *upgrade.Enable
@@ -67,6 +69,8 @@ func applyCGUFields(target *cguv1alpha1.ClusterGroupUpgrade, upgrade rdscoreupda
 	return nil
 }
 
+// applyCGUActions copies the supplied before-enable and after-completion actions into target.
+// Unspecified action fields are left unchanged.
 func applyCGUActions(target *cguv1alpha1.ClusterGroupUpgrade, actions rdscoreupdateconfig.Actions) {
 	if actions.BeforeEnable != nil {
 		if target.Spec.Actions.BeforeEnable == nil {

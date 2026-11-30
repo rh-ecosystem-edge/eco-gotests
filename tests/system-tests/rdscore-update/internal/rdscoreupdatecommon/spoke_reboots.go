@@ -60,6 +60,7 @@ type nodeBootResult struct {
 	err      error
 }
 
+// listSpokeNodes returns all nodes from the spoke client or an error if the list fails or contains no nodes.
 func listSpokeNodes(ctx context.Context, spoke *clients.Settings) ([]corev1.Node, error) {
 	nodes, err := spoke.K8sClient.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -73,6 +74,8 @@ func listSpokeNodes(ctx context.Context, spoke *clients.Settings) ([]corev1.Node
 	return nodes.Items, nil
 }
 
+// captureNodeBoots captures boot histories for nodes concurrently using the spoke client.
+// It returns a result keyed by node name, including per-node capture or context errors.
 func captureNodeBoots(ctx context.Context, spoke *clients.Settings, nodes []corev1.Node) map[string]nodeBootResult {
 	results := make(map[string]nodeBootResult, len(nodes))
 
@@ -113,6 +116,8 @@ func captureNodeBoots(ctx context.Context, spoke *clients.Settings, nodes []core
 	return results
 }
 
+// captureNodeBootWithRetry captures nodeName's boot history, requiring its UID to match expectedUID.
+// It returns a snapshot or an error after authorization failure, context cancellation, or retry timeout.
 func captureNodeBootWithRetry(
 	ctx context.Context, spoke *clients.Settings, nodeName string, expectedUID types.UID) (nodeBootSnapshot, error) {
 	var (
@@ -160,6 +165,8 @@ func captureNodeBootWithRetry(
 	return snapshot, nil
 }
 
+// captureNodeBootOnce reads nodeName and its journal through the spoke client and verifies a stable UID and boot ID.
+// It returns a boot snapshot or an error if collection fails or the node changes during the read.
 func captureNodeBootOnce(
 	ctx context.Context, spoke *clients.Settings, nodeName string, expectedUID types.UID) (nodeBootSnapshot, error) {
 	node, err := spoke.K8sClient.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
@@ -202,6 +209,8 @@ func captureNodeBootOnce(
 	}, nil
 }
 
+// readNodeBootJournal runs journalctl through the node's machine-config-daemon pod using the spoke client.
+// It returns the journal output or an error if configuration, pod lookup, or command execution fails.
 func readNodeBootJournal(ctx context.Context, spoke *clients.Settings, nodeName string) (string, error) {
 	if inittools.GeneralConfig == nil || inittools.GeneralConfig.MCONamespace == "" ||
 		inittools.GeneralConfig.MCOConfigDaemonName == "" {
@@ -247,10 +256,13 @@ func readNodeBootJournal(ctx context.Context, spoke *clients.Settings, nodeName 
 	return "", fmt.Errorf("no running machine-config-daemon pod found on node %q", nodeName)
 }
 
+// normalizeBootID returns bootID trimmed, lowercased, and without hyphens.
 func normalizeBootID(bootID string) string {
 	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(bootID), "-", ""))
 }
 
+// parseJournalBootIDs extracts ordered, normalized boot IDs from journalctl --list-boots output.
+// It returns an error for invalid, duplicate, unordered, or missing current boot entries.
 func parseJournalBootIDs(output string) ([]string, error) {
 	var bootIDs []string
 
@@ -294,6 +306,8 @@ func parseJournalBootIDs(output string) ([]string, error) {
 	return bootIDs, nil
 }
 
+// countNodeReboots returns the number of boots after before's boot ID in after's retained history.
+// It returns an error if the node UID changed or the baseline boot is no longer retained.
 func countNodeReboots(before, after nodeBootSnapshot) (int, error) {
 	if before.UID != after.UID {
 		return 0, fmt.Errorf("node %q was replaced", before.Node)

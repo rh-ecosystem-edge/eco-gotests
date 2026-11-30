@@ -30,6 +30,7 @@ const (
 	thirdBoot  = "0c23cc1756dd445aab0cb0c620dab0d3"
 )
 
+// TestJournalBootHistoryAndRebootCounts checks journal parsing, reboot counts, and missing or replaced baselines.
 func TestJournalBootHistoryAndRebootCounts(t *testing.T) {
 	output := "IDX BOOT ID FIRST ENTRY LAST ENTRY\n" +
 		" -2 " + firstBoot + " first last\n" +
@@ -55,6 +56,7 @@ func TestJournalBootHistoryAndRebootCounts(t *testing.T) {
 	require.ErrorContains(t, err, "was replaced")
 }
 
+// TestJournalRejectsMissingCurrentBootAndDuplicateEntries checks that invalid journal histories are rejected.
 func TestJournalRejectsMissingCurrentBootAndDuplicateEntries(t *testing.T) {
 	_, err := parseJournalBootIDs("-1 " + firstBoot + " first last\n")
 	require.ErrorContains(t, err, "current boot")
@@ -63,6 +65,7 @@ func TestJournalRejectsMissingCurrentBootAndDuplicateEntries(t *testing.T) {
 	require.ErrorContains(t, err, "duplicate")
 }
 
+// TestMoreThanOneRebootIsReportedAsWarning checks that two observed reboots produce a warning and retain boot IDs.
 func TestMoreThanOneRebootIsReportedAsWarning(t *testing.T) {
 	monitor := &rebootMonitor{}
 	observation := RebootObservation{Node: "node-a", CGU: "default/upgrade", Policy: "policy-a"}
@@ -78,6 +81,7 @@ func TestMoreThanOneRebootIsReportedAsWarning(t *testing.T) {
 	require.Empty(t, monitor.notices)
 }
 
+// TestPolicyIndexTracksManagedPoliciesForUpgrade checks policy transitions against CGU remediation progress.
 func TestPolicyIndexTracksManagedPoliciesForUpgrade(t *testing.T) {
 	monitor := &rebootMonitor{events: make(chan policyTransition, 4)}
 	tracker := &policyTracker{
@@ -123,6 +127,7 @@ func TestPolicyIndexTracksManagedPoliciesForUpgrade(t *testing.T) {
 	require.Equal(t, "policy-b", (<-monitor.events).Policy)
 }
 
+// TestCGUWatchWaitsForCompletionAndTracksPolicies checks policy tracking and completed-at handling with a fake hub.
 func TestCGUWatchWaitsForCompletionAndTracksPolicies(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, cguv1alpha1.AddToScheme(scheme))
@@ -143,7 +148,7 @@ func TestCGUWatchWaitsForCompletionAndTracksPolicies(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
-	resultChannel := startCGUWatch(ctx, hub, initial, "spoke", monitor)
+	resultChannel := startCGUWatch(ctx, hub, initial, "spoke", monitor, nil)
 	resource := dynamicClient.Resource(cguv1alpha1.SchemeGroupVersion.WithResource("clustergroupupgrades")).
 		Namespace("default")
 
@@ -184,6 +189,7 @@ func TestCGUWatchWaitsForCompletionAndTracksPolicies(t *testing.T) {
 	require.Equal(t, "policy-b", (<-monitor.events).Policy)
 }
 
+// updateFakeCGU updates cguObj through a fake dynamic resource and fails t if conversion or update fails.
 func updateFakeCGU(
 	t *testing.T, ctx context.Context, resource dynamic.ResourceInterface, cguObj *cguv1alpha1.ClusterGroupUpgrade) {
 	t.Helper()
@@ -194,6 +200,7 @@ func updateFakeCGU(
 	require.NoError(t, err)
 }
 
+// TestUpgradeOrderRejectsDependentBeforeBlocker checks that a configured blocker must precede its dependent CGU.
 func TestUpgradeOrderRejectsDependentBeforeBlocker(t *testing.T) {
 	upgrades := []rdscoreupdateconfig.Upgrade{
 		{Name: "second", Namespace: "default", BlockingCRs: []rdscoreupdateconfig.ResourceRef{
@@ -208,6 +215,7 @@ func TestUpgradeOrderRejectsDependentBeforeBlocker(t *testing.T) {
 	require.NoError(t, validateUpgradeOrder(upgrades))
 }
 
+// TestCGUSelectionIncludesExplicitClustersAndLabelSelectors checks that explicit and selector targets are combined.
 func TestCGUSelectionIncludesExplicitClustersAndLabelSelectors(t *testing.T) {
 	cguObj := &cguv1alpha1.ClusterGroupUpgrade{Spec: cguv1alpha1.ClusterGroupUpgradeSpec{
 		Clusters: []string{"cluster-a"},
@@ -226,6 +234,7 @@ func TestCGUSelectionIncludesExplicitClustersAndLabelSelectors(t *testing.T) {
 	require.Equal(t, map[string]bool{"cluster-a": true, "cluster-b": true}, selected)
 }
 
+// TestStageCGUDisabledThenEnableWithoutChangingItsConfiguration checks staging, enablement, and reuse rejection.
 func TestStageCGUDisabledThenEnableWithoutChangingItsConfiguration(t *testing.T) {
 	hub := clients.GetTestClients(clients.TestClientParams{
 		SchemeAttachers: []clients.SchemeAttacher{cguv1alpha1.AddToScheme},
@@ -261,6 +270,7 @@ func TestStageCGUDisabledThenEnableWithoutChangingItsConfiguration(t *testing.T)
 	require.ErrorContains(t, stageCGU(ctx, hub, upgrade), "enabled or started")
 }
 
+// TestStagedCGUWithTerminalFailureCannotBeReused checks that a disabled CGU with terminal failure is rejected.
 func TestStagedCGUWithTerminalFailureCannotBeReused(t *testing.T) {
 	disabled := false
 	current := &cguv1alpha1.ClusterGroupUpgrade{
@@ -274,6 +284,7 @@ func TestStagedCGUWithTerminalFailureCannotBeReused(t *testing.T) {
 	require.ErrorContains(t, validateCGUNotStarted(current), "terminal status")
 }
 
+// TestStagedCGUOrderIncludesPreservedBlockers checks blocker ordering against the staged CGUs on the fake hub.
 func TestStagedCGUOrderIncludesPreservedBlockers(t *testing.T) {
 	first := &cguv1alpha1.ClusterGroupUpgrade{
 		ObjectMeta: metav1.ObjectMeta{Name: "first", Namespace: "default"},
@@ -294,6 +305,8 @@ func TestStagedCGUOrderIncludesPreservedBlockers(t *testing.T) {
 	require.ErrorContains(t, validateStagedCGUOrder(t.Context(), hub, configured), "must appear after")
 }
 
+// TestSpokeRebootBaselineReadOnly checks boot-history collection on a spoke when read-only checks are enabled.
+// It requires ECO_RDSCORE_UPDATE_KUBECONFIG_SPOKE and otherwise skips when the checks are disabled.
 func TestSpokeRebootBaselineReadOnly(t *testing.T) {
 	if os.Getenv("ECO_RDSCORE_UPDATE_READ_ONLY_CHECKS") != "true" {
 		t.Skip("Set ECO_RDSCORE_UPDATE_READ_ONLY_CHECKS=true to check the spoke")
@@ -327,6 +340,8 @@ func TestSpokeRebootBaselineReadOnly(t *testing.T) {
 	}
 }
 
+// TestWorkflowPreflightReadOnly checks hub and spoke identity, staged CGUs, and watch access when enabled.
+// It requires hub and spoke kubeconfigs and configured upgrades, and skips when read-only checks are disabled.
 func TestWorkflowPreflightReadOnly(t *testing.T) {
 	if os.Getenv("ECO_RDSCORE_UPDATE_READ_ONLY_CHECKS") != "true" {
 		t.Skip("Set ECO_RDSCORE_UPDATE_READ_ONLY_CHECKS=true to check the hub and spoke")

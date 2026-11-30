@@ -30,19 +30,22 @@ type cguWatchResult struct {
 }
 
 type policyTracker struct {
-	key         string
-	cluster     string
-	uid         types.UID
-	policies    []string
-	active      string
-	reported    map[string]bool
-	monitor     *rebootMonitor
-	lastMessage string
+	key             string
+	cluster         string
+	uid             types.UID
+	policies        []string
+	active          string
+	reported        map[string]bool
+	monitor         *rebootMonitor
+	lastMessage     string
+	onPolicyStarted func(string)
 }
 
+// startCGUWatch starts monitoring initial on the hub for clusterName and queues policy transitions on monitor.
+// It invokes onPolicyStarted for observed active policies when non-nil and returns a channel with the final result.
 func startCGUWatch(
 	ctx context.Context, hub *clients.Settings, initial *cguv1alpha1.ClusterGroupUpgrade,
-	clusterName string, monitor *rebootMonitor) <-chan cguWatchResult {
+	clusterName string, monitor *rebootMonitor, onPolicyStarted func(string)) <-chan cguWatchResult {
 	result := make(chan cguWatchResult, 1)
 	resource := hub.Interface.Resource(cguv1alpha1.SchemeGroupVersion.WithResource("clustergroupupgrades")).
 		Namespace(initial.Namespace)
@@ -50,6 +53,7 @@ func startCGUWatch(
 	tracker := &policyTracker{
 		key: initial.Namespace + "/" + initial.Name, cluster: clusterName, uid: initial.UID,
 		policies: append([]string(nil), initial.Spec.ManagedPolicies...), reported: make(map[string]bool), monitor: monitor,
+		onPolicyStarted: onPolicyStarted,
 	}
 
 	options := metav1.ListOptions{
@@ -71,6 +75,8 @@ func startCGUWatch(
 	return result
 }
 
+// followCGU consumes watch events for name, reconnecting with options when necessary and updating tracker.
+// It returns the final CGU result when the CGU finishes, monitoring fails, or ctx ends.
 func followCGU(
 	ctx context.Context, resource dynamic.ResourceInterface, name string, options metav1.ListOptions,
 	watcher watch.Interface, tracker *policyTracker) cguWatchResult {
@@ -129,6 +135,8 @@ func followCGU(
 	}
 }
 
+// resumeCGUWatch reads the current CGU, updates options, and attempts to start a new watch.
+// It returns the watch, a final result when available, and whether monitoring is complete.
 func resumeCGUWatch(
 	ctx context.Context, resource dynamic.ResourceInterface, name string, options *metav1.ListOptions,
 	tracker *policyTracker) (watch.Interface, cguWatchResult, bool) {
@@ -157,6 +165,7 @@ func resumeCGUWatch(
 	return watcher, cguWatchResult{}, false
 }
 
+// waitForWatchRetry waits for the watch retry interval and returns false if ctx ends first.
 func waitForWatchRetry(ctx context.Context) bool {
 	timer := time.NewTimer(cguWatchRetryInterval)
 	defer timer.Stop()
@@ -169,6 +178,8 @@ func waitForWatchRetry(ctx context.Context) bool {
 	}
 }
 
+// observeObject decodes a CGU watch object, tracks its policy progress, and checks its terminal condition.
+// It returns a final result and true when monitoring should stop, or an empty result and false otherwise.
 func (tracker *policyTracker) observeObject(object map[string]interface{}) (cguWatchResult, bool) {
 	current := &cguv1alpha1.ClusterGroupUpgrade{}
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(object, current); err != nil {
@@ -206,6 +217,7 @@ func (tracker *policyTracker) observeObject(object map[string]interface{}) (cguW
 	return result, true
 }
 
+// logProgress logs changes to the Validated and Progressing conditions of current and remembers the last message.
 func (tracker *policyTracker) logProgress(current *cguv1alpha1.ClusterGroupUpgrade) {
 	var descriptions []string
 
@@ -228,6 +240,8 @@ func (tracker *policyTracker) logProgress(current *cguv1alpha1.ClusterGroupUpgra
 	}
 }
 
+// observePolicy reads current's remediation progress for the tracked cluster and detects changes to the active policy.
+// It queues an observation for the previous policy and calls the optional start callback for the new policy.
 func (tracker *policyTracker) observePolicy(current *cguv1alpha1.ClusterGroupUpgrade) {
 	var next string
 
@@ -248,11 +262,16 @@ func (tracker *policyTracker) observePolicy(current *cguv1alpha1.ClusterGroupUpg
 
 	if next != "" && next != tracker.active {
 		klog.Infof("CGU %s is applying policy %q to cluster %q", tracker.key, next, tracker.cluster)
+
+		if tracker.onPolicyStarted != nil {
+			tracker.onPolicyStarted(next)
+		}
 	}
 
 	tracker.active = next
 }
 
+// reportPolicy queues one reboot observation for policy unless it was already reported.
 func (tracker *policyTracker) reportPolicy(policy string) {
 	if tracker.reported[policy] {
 		return
@@ -264,6 +283,7 @@ func (tracker *policyTracker) reportPolicy(policy string) {
 	})
 }
 
+// finishPolicies records the active policy and marks unobserved policies as skipped or unknown using current's status.
 func (tracker *policyTracker) finishPolicies(current *cguv1alpha1.ClusterGroupUpgrade) {
 	if tracker.active != "" {
 		tracker.reportPolicy(tracker.active)
@@ -291,6 +311,7 @@ func (tracker *policyTracker) finishPolicies(current *cguv1alpha1.ClusterGroupUp
 	}
 }
 
+// fail records remaining policies as unknown after a monitoring error and returns a failed CGU result for err.
 func (tracker *policyTracker) fail(err error) cguWatchResult {
 	if tracker.active != "" {
 		tracker.reportPolicy(tracker.active)

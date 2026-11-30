@@ -11,7 +11,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// VerifyManagedClusterLabels applies and verifies the configured ManagedCluster labels.
+// VerifyManagedClusterLabels applies and verifies configured label changes on the selected ManagedClusters.
+// It uses the hub client and fails the current Ginkgo spec if configuration, updates, or verification fail.
 func VerifyManagedClusterLabels(ctx SpecContext) {
 	Expect(RDSCoreUpdateConfig).NotTo(BeNil())
 	Expect(RDSCoreUpdateConfig.ManagedClusters).NotTo(BeEmpty(), "Configure at least one ManagedCluster")

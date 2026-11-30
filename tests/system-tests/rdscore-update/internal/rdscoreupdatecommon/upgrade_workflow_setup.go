@@ -24,7 +24,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// VerifyUpgradePrerequisites checks the configured order and both cluster identities.
+// VerifyUpgradePrerequisites checks CGU order and verifies the configured hub and spoke identities.
+// It skips an empty upgrade list and fails the current Ginkgo spec if a prerequisite is not met.
 func VerifyUpgradePrerequisites(ctx SpecContext) {
 	Expect(RDSCoreUpdateConfig).NotTo(BeNil())
 
@@ -41,6 +42,8 @@ func VerifyUpgradePrerequisites(ctx SpecContext) {
 	Expect(validateSpokeIdentity(ctx, HubAPIClient, SpokeAPIClient, clusterName)).To(Succeed())
 }
 
+// configuredSpokeName returns the explicit spoke name or the sole configured managed cluster name.
+// It requires a non-nil config and returns an error when neither choice identifies one spoke.
 func configuredSpokeName(cfg *rdscoreupdateconfig.Config) (string, error) {
 	if cfg.SpokeManagedCluster != "" {
 		return cfg.SpokeManagedCluster, nil
@@ -53,6 +56,8 @@ func configuredSpokeName(cfg *rdscoreupdateconfig.Config) (string, error) {
 	return "", fmt.Errorf("set rdscoreupdate_spoke_managed_cluster when exactly one managed cluster is not configured")
 }
 
+// validateSpokeIdentity compares the hub ManagedCluster's ID claim with the spoke ClusterVersion ID.
+// It requires clients for both clusters and returns an error for a mismatch, missing nodes, or failed API read.
 func validateSpokeIdentity(ctx context.Context, hub, spoke *clients.Settings, clusterName string) error {
 	requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -105,6 +110,8 @@ func validateSpokeIdentity(ctx context.Context, hub, spoke *clients.Settings, cl
 	return nil
 }
 
+// validateUpgradeOrder checks managed policies and the ordering of blockers within the supplied CGU list.
+// It returns an error for duplicate policies, missing blocker namespaces, or blockers listed too late.
 func validateUpgradeOrder(upgrades []rdscoreupdateconfig.Upgrade) error {
 	positions := make(map[client.ObjectKey]int, len(upgrades))
 	for index, upgrade := range upgrades {
@@ -139,7 +146,8 @@ func validateUpgradeOrder(upgrades []rdscoreupdateconfig.Upgrade) error {
 	return nil
 }
 
-// StageConfiguredClusterGroupUpgrades creates or updates all CGUs with enable set to false.
+// StageConfiguredClusterGroupUpgrades creates or updates configured CGUs with enable set to false.
+// It skips an empty upgrade list and fails the Ginkgo spec if staging, target selection, or ordering fails.
 func StageConfiguredClusterGroupUpgrades(ctx SpecContext) {
 	if len(RDSCoreUpdateConfig.Upgrades) == 0 {
 		Skip("No ClusterGroupUpgrades configured")
@@ -156,6 +164,8 @@ func StageConfiguredClusterGroupUpgrades(ctx SpecContext) {
 	Expect(validateStagedCGUOrder(ctx, HubAPIClient, RDSCoreUpdateConfig.Upgrades)).To(Succeed())
 }
 
+// validateStagedCGUOrder reads the supplied CGUs from the hub and checks their actual policies and blocker order.
+// It returns an error if a CGU cannot be read or its order is invalid.
 func validateStagedCGUOrder(
 	ctx context.Context, hub *clients.Settings, upgrades []rdscoreupdateconfig.Upgrade) error {
 	actual := make([]rdscoreupdateconfig.Upgrade, 0, len(upgrades))
@@ -182,6 +192,8 @@ func validateStagedCGUOrder(
 	return validateUpgradeOrder(actual)
 }
 
+// stageCGU creates or updates an unstarted CGU as disabled, then waits for its fields to match upgrade.
+// It returns an error if the existing CGU cannot be reused or staging or verification fails.
 func stageCGU(ctx context.Context, hub *clients.Settings, upgrade rdscoreupdateconfig.Upgrade) error {
 	builder, err := newConfiguredCGUBuilder(hub, upgrade)
 	if err != nil {
@@ -221,6 +233,8 @@ func stageCGU(ctx context.Context, hub *clients.Settings, upgrade rdscoreupdatec
 		})
 }
 
+// validateCGUNotStarted returns an error if current is enabled, has started or completed, or has terminal status.
+// It requires a non-nil CGU and permits only disabled CGUs that have not started.
 func validateCGUNotStarted(current *cguv1alpha1.ClusterGroupUpgrade) error {
 	condition := meta.FindStatusCondition(current.Status.Conditions, "Succeeded")
 	if current.Spec.Enable == nil || *current.Spec.Enable || !current.Status.Status.StartedAt.IsZero() ||
@@ -232,6 +246,8 @@ func validateCGUNotStarted(current *cguv1alpha1.ClusterGroupUpgrade) error {
 	return nil
 }
 
+// validateCGUTargets reads the listed CGUs and hub ManagedClusters and checks that each selects only clusterName.
+// It returns an error on an API failure, invalid selector, or unexpected target selection.
 func validateCGUTargets(
 	ctx context.Context, hub *clients.Settings, upgrades []rdscoreupdateconfig.Upgrade, clusterName string) error {
 	managedBuilder := ocm.NewManagedClusterBuilder(hub, clusterName)
@@ -272,6 +288,8 @@ func validateCGUTargets(
 	return nil
 }
 
+// selectedCGUClusters resolves a CGU's explicit names and selectors against the supplied ManagedClusters.
+// It returns a set of selected names or an error for an invalid selector.
 func selectedCGUClusters(
 	cguObj *cguv1alpha1.ClusterGroupUpgrade, clusters []clusterv1.ManagedCluster) (map[string]bool, error) {
 	targets := make(map[string]bool)

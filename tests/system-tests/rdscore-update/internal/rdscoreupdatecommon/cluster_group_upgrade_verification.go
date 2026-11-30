@@ -14,7 +14,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// VerifyConfiguredClusterGroupUpgrades creates or updates and verifies the configured CGUs.
+// VerifyConfiguredClusterGroupUpgrades creates or updates and verifies the configured CGUs using the hub client.
+// It skips an empty configuration and fails the current Ginkgo spec on an apply or verification error.
 func VerifyConfiguredClusterGroupUpgrades(ctx SpecContext) {
 	Expect(RDSCoreUpdateConfig).NotTo(BeNil())
 
@@ -42,6 +43,8 @@ func VerifyConfiguredClusterGroupUpgrades(ctx SpecContext) {
 	}
 }
 
+// verifyCGUFields reads the CGU identified by upgrade through builder and compares its configured fields.
+// It returns an error if the read fails or the actual fields differ from the requested fields.
 func verifyCGUFields(ctx context.Context, builder *cgu.CguBuilder, upgrade rdscoreupdateconfig.Upgrade) error {
 	current := &cguv1alpha1.ClusterGroupUpgrade{}
 	key := client.ObjectKey{Name: upgrade.Name, Namespace: upgrade.Namespace}
