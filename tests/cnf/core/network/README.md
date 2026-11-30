@@ -71,6 +71,8 @@ Environment variables to change test image locations and worker labels:
 - `ECO_CNF_CORE_NET_BMC_HOST_NAMES`: BMC host names (comma-separated).
 - `ECO_CNF_CORE_NET_BMC_HOST_USER`: BMC host username.
 - `ECO_CNF_CORE_NET_BMC_HOST_PASS`: BMC host password.
+- `ECO_CNF_CORE_NET_MUST_GATHER_IMAGE`: must-gather image for failed core-network specs (optional; defaults to cluster `openshift/must-gather:latest`).
+- `ECO_CNF_CORE_NET_MUST_GATHER_MAX_PER_SUITE`: max successful cluster must-gather runs per suite binary (default **1**). Set to **0** for unlimited. A failed attempt does not use the slot. Skipped failures still get `ECO_DUMP_FAILED_TESTS` YAML dumps.
 
 Please refer to the project README for a list of global inputs - [How to run](../../../README.md#how-to-run)
 All network environmental variables can be found 'tests/cnf/core/network/internal/netconfig/config.go'

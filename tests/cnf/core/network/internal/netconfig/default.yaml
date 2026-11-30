@@ -9,4 +9,5 @@ multus_namespace: openshift-multus
 prometheus_operator_namespace: openshift-monitoring
 frr_image: quay.io/ocp-edge-qe/frr:stable_7.5
 cnf_mcp_label: workercnf
+must_gather_max_per_suite: 1
 ...
