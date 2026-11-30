@@ -4,6 +4,7 @@ package rdscoreupdatecommon
 
 import (
 	"context"
+	"io"
 	"os"
 	"testing"
 	"time"
@@ -15,13 +16,16 @@ import (
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/internal/inittools"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore-update/internal/rdscoreupdateconfig"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 const (
@@ -29,6 +33,60 @@ const (
 	secondBoot = "824a9c3553ee45a690a4db7b862fb70c"
 	thirdBoot  = "0c23cc1756dd445aab0cb0c620dab0d3"
 )
+
+// TestRetryAPIRead checks recovery, permanent errors, and cancellation without contacting a cluster.
+func TestRetryAPIRead(t *testing.T) {
+	t.Run("recovers from transient errors", func(t *testing.T) {
+		attempts := 0
+		err := retryAPIReadWithTiming(t.Context(), "reading CGU", time.Millisecond, time.Second, time.Second,
+			func(ctx context.Context) error {
+				attempts++
+				if attempts < 3 {
+					return apierrors.NewServiceUnavailable("temporarily unavailable")
+				}
+
+				return nil
+			})
+		require.NoError(t, err)
+		require.Equal(t, 3, attempts)
+	})
+
+	t.Run("preserves not found without retry", func(t *testing.T) {
+		attempts := 0
+		notFound := apierrors.NewNotFound(schema.GroupResource{Resource: "clustergroupupgrades"}, "upgrade")
+		err := retryAPIReadWithTiming(t.Context(), "reading CGU", time.Millisecond, time.Second, time.Second,
+			func(ctx context.Context) error {
+				attempts++
+
+				return notFound
+			})
+		require.True(t, apierrors.IsNotFound(err))
+		require.Equal(t, 1, attempts)
+	})
+
+	t.Run("retains the last error on timeout", func(t *testing.T) {
+		err := retryAPIReadWithTiming(t.Context(), "reading CGU", time.Millisecond, 25*time.Millisecond, time.Second,
+			func(ctx context.Context) error { return io.ErrUnexpectedEOF })
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	})
+
+	t.Run("stops when the context is canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		attempts := 0
+		err := retryAPIReadWithTiming(ctx, "reading CGU", time.Second, time.Second, time.Second,
+			func(requestCtx context.Context) error {
+				attempts++
+
+				cancel()
+
+				return io.EOF
+			})
+		require.ErrorIs(t, err, context.Canceled)
+		require.ErrorIs(t, err, io.EOF)
+		require.Equal(t, 1, attempts)
+	})
+}
 
 // TestJournalBootHistoryAndRebootCounts checks journal parsing, reboot counts, and missing or replaced baselines.
 func TestJournalBootHistoryAndRebootCounts(t *testing.T) {
@@ -234,10 +292,23 @@ func TestCGUSelectionIncludesExplicitClustersAndLabelSelectors(t *testing.T) {
 	require.Equal(t, map[string]bool{"cluster-a": true, "cluster-b": true}, selected)
 }
 
-// TestStageCGUDisabledThenEnableWithoutChangingItsConfiguration checks staging, enablement, and reuse rejection.
+// TestStageCGUDisabledThenEnableWithoutChangingItsConfiguration checks staging after a transient read error,
+// enablement, and reuse rejection.
 func TestStageCGUDisabledThenEnableWithoutChangingItsConfiguration(t *testing.T) {
+	transientFailures := 0
 	hub := clients.GetTestClients(clients.TestClientParams{
 		SchemeAttachers: []clients.SchemeAttacher{cguv1alpha1.AddToScheme},
+		InterceptorFuncs: interceptor.Funcs{Get: func(
+			ctx context.Context, fakeClient client.WithWatch, key client.ObjectKey,
+			object client.Object, opts ...client.GetOption) error {
+			if key.Name == "upgrade" && transientFailures == 0 {
+				transientFailures++
+
+				return apierrors.NewServiceUnavailable("temporary hub outage")
+			}
+
+			return fakeClient.Get(ctx, key, object, opts...)
+		}},
 	})
 	require.NotNil(t, hub)
 
@@ -247,10 +318,11 @@ func TestStageCGUDisabledThenEnableWithoutChangingItsConfiguration(t *testing.T)
 		ManagedPolicies: []string{"policy-a"}, TimeoutMinutes: 10,
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
 	require.NoError(t, stageCGU(ctx, hub, upgrade))
+	require.Equal(t, 1, transientFailures)
 
 	key := client.ObjectKey{Namespace: "default", Name: "upgrade"}
 	staged, err := getWorkflowCGU(ctx, hub, key)
