@@ -277,6 +277,10 @@ func stageCGU(ctx context.Context, hub *clients.Settings, upgrade rdscoreupdatec
 	if err == nil {
 		klog.V(90).Infof("Checking whether existing CGU %s can be reused", key)
 
+		if err := validatePolicyBasedCGU(current); err != nil {
+			return err
+		}
+
 		if err := validateCGUNotStarted(current); err != nil {
 			return err
 		}
@@ -308,6 +312,16 @@ func stageCGU(ctx context.Context, hub *clients.Settings, upgrade rdscoreupdatec
 	return nil
 }
 
+// validatePolicyBasedCGU rejects manifest-work rollouts, which this workflow cannot monitor by policy.
+func validatePolicyBasedCGU(current *cguv1alpha1.ClusterGroupUpgrade) error {
+	if len(current.Spec.ManifestWorkTemplates) > 0 {
+		return fmt.Errorf("CGU %s/%s uses manifest work templates; this workflow requires managed policies",
+			current.Namespace, current.Name)
+	}
+
+	return nil
+}
+
 // validateCGUNotStarted returns an error if current is enabled, has started or completed, or has terminal status.
 // It requires a non-nil CGU and permits only disabled CGUs that have not started.
 func validateCGUNotStarted(current *cguv1alpha1.ClusterGroupUpgrade) error {
@@ -329,9 +343,33 @@ func validateCGUTargets(
 	ctx context.Context, hub *clients.Settings, upgrades []rdscoreupdateconfig.Upgrade, clusterName string) error {
 	klog.Infof("Checking targets of %d CGUs against spoke %q", len(upgrades), clusterName)
 
+	managed, err := listManagedClustersForCGU(ctx, hub, clusterName)
+	if err != nil {
+		return err
+	}
+
+	for _, upgrade := range upgrades {
+		key := client.ObjectKey{Namespace: upgrade.Namespace, Name: upgrade.Name}
+
+		current, err := getWorkflowCGU(ctx, hub, key)
+		if err != nil {
+			return fmt.Errorf("reading staged CGU %s: %w", key, err)
+		}
+
+		if err := validateCGUSelectedTargets(current, managed.Items, clusterName); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// listManagedClustersForCGU returns the managed clusters used to resolve a CGU's target selectors.
+func listManagedClustersForCGU(
+	ctx context.Context, hub *clients.Settings, clusterName string) (*clusterv1.ManagedClusterList, error) {
 	managedBuilder := ocm.NewManagedClusterBuilder(hub, clusterName)
 	if err := managedBuilder.GetError(); err != nil {
-		return err
+		return nil, err
 	}
 
 	var managed *clusterv1.ManagedClusterList
@@ -347,30 +385,29 @@ func validateCGUTargets(
 		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	klog.V(90).Infof("Read %d ManagedClusters for CGU target selection", len(managed.Items))
 
-	for _, upgrade := range upgrades {
-		key := client.ObjectKey{Namespace: upgrade.Namespace, Name: upgrade.Name}
+	return managed, nil
+}
 
-		current, err := getWorkflowCGU(ctx, hub, key)
-		if err != nil {
-			return fmt.Errorf("reading staged CGU %s: %w", key, err)
-		}
+// validateCGUSelectedTargets checks that current selects only clusterName from the given managed clusters.
+func validateCGUSelectedTargets(
+	current *cguv1alpha1.ClusterGroupUpgrade, managed []clusterv1.ManagedCluster, clusterName string) error {
+	key := client.ObjectKeyFromObject(current)
 
-		targets, err := selectedCGUClusters(current, managed.Items)
-		if err != nil {
-			return fmt.Errorf("checking targets of CGU %s: %w", key, err)
-		}
-
-		if len(targets) != 1 || !targets[clusterName] {
-			return fmt.Errorf("CGU %s selects %v; this workflow requires only spoke %q", key, targets, clusterName)
-		}
-
-		klog.Infof("CGU %s targets only the configured spoke %q", key, clusterName)
+	targets, err := selectedCGUClusters(current, managed)
+	if err != nil {
+		return fmt.Errorf("checking targets of CGU %s: %w", key, err)
 	}
+
+	if len(targets) != 1 || !targets[clusterName] {
+		return fmt.Errorf("CGU %s selects %v; this workflow requires only spoke %q", key, targets, clusterName)
+	}
+
+	klog.Infof("CGU %s targets only the configured spoke %q", key, clusterName)
 
 	return nil
 }

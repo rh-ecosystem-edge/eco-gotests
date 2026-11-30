@@ -42,10 +42,13 @@ agree if both are provided. A zero or omitted timeout leaves the existing value 
 creation. A new CGU requires at least one cluster or selector and one managed policy. Its `max_concurrency` defaults to
 1 when omitted or zero. This workflow stages every CGU as disabled regardless of the configured `enable` value, then
 enables it after the previous CGU finishes. A CGU already enabled or previously started cannot be reused.
+CGUs using `manifestWorkTemplates` are not supported by this policy-based workflow.
 
 Configured CGUs must be in execution order: a CGU listed as a blocker must appear earlier in the list. All staged CGUs
 must select only the configured spoke. Each CGU has its own remediation timeout plus a three-minute observation grace
 period; the grace period does not change TALM's timeout.
+The workflow revalidates targets and blockers if a CGU's identity or spec changes before enablement. Cluster selectors
+are resolved using ManagedCluster labels at validation time; later label changes can alter the selection.
 
 The suite preserves fields omitted from an existing CGU. When either target selection field is supplied, it replaces
 the entire cluster selection, including any legacy `clusterSelector`, with the configured clusters and selectors.
@@ -127,6 +130,8 @@ policy transitions. The spoke credentials need node and machine-config-daemon po
 The suite records a warning when more than one reboot is observed for a node around a policy; that warning does not
 stop the upgrade. A policy can advance before collection finishes, so per-policy attribution is approximate. Missing
 or rotated boot history, replaced nodes, and unobserved policy transitions are reported as unknown rather than zero.
+Watch gaps also mark affected reboot observations unknown. The test fails after the workflow if reboot observations
+are incomplete.
 
 The results are logged, attached to the Ginkgo JUnit report, and saved in a unique
 `rdscore-update-reboots-*.json` file under `ECO_REPORTS_DUMP_DIR`. The suite reports incomplete observations after the

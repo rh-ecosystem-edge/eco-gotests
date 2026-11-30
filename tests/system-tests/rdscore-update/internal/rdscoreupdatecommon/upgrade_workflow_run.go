@@ -3,6 +3,7 @@ package rdscoreupdatecommon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -22,7 +23,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-const cguTimeoutGrace = 3 * time.Minute
+const (
+	cguTimeoutGrace       = 3 * time.Minute
+	cguValidationAttempts = 3
+)
 
 type upgradeWorkflowReport struct {
 	Cluster                string                  `json:"cluster"`
@@ -201,42 +205,34 @@ func reportAndVerifyUpgradeWorkflow(report upgradeWorkflowReport, runErr error, 
 func runOneConfiguredCGU(
 	ctx context.Context, hub *clients.Settings, upgrade rdscoreupdateconfig.Upgrade,
 	clusterName string, monitor policyTransitionMonitor) (cguWatchResult, error) {
+	for attempt := 1; attempt <= cguValidationAttempts; attempt++ {
+		result, err := runConfiguredCGUAttempt(ctx, hub, upgrade, clusterName, monitor)
+		if !errors.Is(err, errCGURequiresRevalidation) {
+			return result, err
+		}
+
+		klog.Warningf("CGU %s/%s changed during validation; revalidating targets and blockers (attempt %d of %d)",
+			upgrade.Namespace, upgrade.Name, attempt, cguValidationAttempts)
+	}
+
+	err := fmt.Errorf("CGU %s/%s changed repeatedly while validating; refusing to enable it",
+		upgrade.Namespace, upgrade.Name)
+
+	return cguWatchResult{CGU: upgrade.Namespace + "/" + upgrade.Name, Status: "failed", Error: err.Error()}, err
+}
+
+// runConfiguredCGUAttempt validates one CGU snapshot, waits for its blockers, and enables and watches it.
+// It returns a revalidation error without enabling when the snapshot is replaced or its spec changes.
+func runConfiguredCGUAttempt(
+	ctx context.Context, hub *clients.Settings, upgrade rdscoreupdateconfig.Upgrade,
+	clusterName string, monitor policyTransitionMonitor) (cguWatchResult, error) {
 	key := client.ObjectKey{Namespace: upgrade.Namespace, Name: upgrade.Name}
 	result := cguWatchResult{CGU: key.String(), Status: "failed"}
 
 	klog.Infof("Checking CGU %s and its target spoke %q before enabling", key, clusterName)
 
-	if err := validateCGUTargets(ctx, hub, []rdscoreupdateconfig.Upgrade{upgrade}, clusterName); err != nil {
-		result.Error = err.Error()
-
-		return result, err
-	}
-
-	current, err := getWorkflowCGU(ctx, hub, key)
+	current, timeout, err := prepareConfiguredCGU(ctx, hub, key, clusterName)
 	if err != nil {
-		result.Error = err.Error()
-
-		return result, err
-	}
-
-	if err := validateCGUNotStarted(current); err != nil {
-		result.Error = err.Error()
-
-		return result, err
-	}
-
-	if current.Spec.RemediationStrategy == nil || current.Spec.RemediationStrategy.Timeout <= 0 {
-		err := fmt.Errorf("CGU %s has no positive remediation timeout", key)
-		result.Error = err.Error()
-
-		return result, err
-	}
-
-	timeout := time.Duration(current.Spec.RemediationStrategy.Timeout)*time.Minute + cguTimeoutGrace
-	klog.Infof("CGU %s has %d blocking references and a %s observation timeout",
-		key, len(current.Spec.BlockingCRs), timeout)
-
-	if err := waitForCGUBlockers(ctx, hub, current, timeout); err != nil {
 		result.Error = err.Error()
 
 		return result, err
@@ -245,15 +241,20 @@ func runOneConfiguredCGU(
 	watchCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	resultChannel := startCGUWatch(watchCtx, hub, current, clusterName, monitor, func(policy string) {
+	pending := &pendingPolicyMonitor{target: monitor}
+	resultChannel := startCGUWatch(watchCtx, hub, current, clusterName, pending, func(policy string) {
 		By(fmt.Sprintf("Processing policy %q for ClusterGroupUpgrade %s on cluster %q", policy, key, clusterName))
 	})
-	enabled := true
-	enableOnly := rdscoreupdateconfig.Upgrade{Name: upgrade.Name, Namespace: upgrade.Namespace, Enable: &enabled}
 
 	klog.Infof("Enabling CGU %s; waiting up to %s (including %s grace)", key, timeout, cguTimeoutGrace)
 
-	if err := ApplyClusterGroupUpgrade(watchCtx, hub, enableOnly); err != nil {
+	if err := enableValidatedCGU(watchCtx, hub, current); err != nil {
+		if errors.Is(err, errCGURequiresRevalidation) {
+			pending.discard()
+		} else {
+			pending.commit()
+		}
+
 		cancel()
 		<-resultChannel
 
@@ -261,6 +262,8 @@ func runOneConfiguredCGU(
 
 		return result, err
 	}
+
+	pending.commit()
 
 	result = <-resultChannel
 	if result.Status != "succeeded" {
@@ -270,6 +273,52 @@ func runOneConfiguredCGU(
 	klog.Infof("CGU %s completed successfully for spoke %q", key, clusterName)
 
 	return result, nil
+}
+
+// prepareConfiguredCGU validates a CGU snapshot and waits for its blockers before enablement.
+// It returns that snapshot and its observation timeout, or an error if validation or a blocker fails.
+func prepareConfiguredCGU(
+	ctx context.Context, hub *clients.Settings, key client.ObjectKey,
+	clusterName string) (*cguv1alpha1.ClusterGroupUpgrade, time.Duration, error) {
+	current, err := getWorkflowCGU(ctx, hub, key)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	if err := validatePolicyBasedCGU(current); err != nil {
+		return nil, 0, err
+	}
+
+	if err := validateCGUNotStarted(current); err != nil {
+		return nil, 0, err
+	}
+
+	if len(current.Spec.ManagedPolicies) == 0 {
+		return nil, 0, fmt.Errorf("CGU %s has no managed policies to monitor", key)
+	}
+
+	managed, err := listManagedClustersForCGU(ctx, hub, clusterName)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	if err := validateCGUSelectedTargets(current, managed.Items, clusterName); err != nil {
+		return nil, 0, err
+	}
+
+	if current.Spec.RemediationStrategy == nil || current.Spec.RemediationStrategy.Timeout <= 0 {
+		return nil, 0, fmt.Errorf("CGU %s has no positive remediation timeout", key)
+	}
+
+	timeout := time.Duration(current.Spec.RemediationStrategy.Timeout)*time.Minute + cguTimeoutGrace
+	klog.Infof("CGU %s has %d blocking references and a %s observation timeout",
+		key, len(current.Spec.BlockingCRs), timeout)
+
+	if err := waitForCGUBlockers(ctx, hub, current, timeout); err != nil {
+		return nil, 0, err
+	}
+
+	return current, timeout, nil
 }
 
 // getWorkflowCGU reads the CGU identified by key from the hub, retrying transient errors.

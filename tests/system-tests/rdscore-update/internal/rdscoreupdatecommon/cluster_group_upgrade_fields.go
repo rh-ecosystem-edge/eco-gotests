@@ -17,6 +17,10 @@ func applyCGUFields(target *cguv1alpha1.ClusterGroupUpgrade, upgrade rdscoreupda
 		target.Namespace, target.Name, len(upgrade.Clusters), len(upgrade.ClusterLabelSelectors),
 		len(upgrade.ManagedPolicies), len(upgrade.BlockingCRs))
 
+	if err := validatePolicyBasedCGU(target); err != nil {
+		return err
+	}
+
 	if upgrade.Enable != nil {
 		enabled := *upgrade.Enable
 		target.Spec.Enable = &enabled
