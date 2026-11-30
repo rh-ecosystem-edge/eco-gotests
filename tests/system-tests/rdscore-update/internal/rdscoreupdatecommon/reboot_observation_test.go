@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/argocd"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clients"
+	argocdtypes "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/argocd/argocdtypes/v1alpha1"
 	cguv1alpha1 "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/cgu/clustergroupupgrades/v1alpha1"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/ocm/clusterv1"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/internal/config"
@@ -29,6 +31,67 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
+
+// TestApplicationAutoSyncTransitions checks disabling, restoring settings, and explicitly enabling an application.
+func TestApplicationAutoSyncTransitions(t *testing.T) {
+	t.Run("disable and enable preserves policy", func(t *testing.T) {
+		state := newTestArgoCDAutoSyncState(t, map[string]interface{}{
+			"enabled": true, "prune": true, "selfHeal": true,
+		})
+
+		require.NoError(t, updateApplicationAutoSync(t.Context(), state, argoCDAutoSyncDisabled))
+		application, err := getApplication(t.Context(), state.builder)
+		require.NoError(t, err)
+		_, enabled, err := applicationAutoSync(application)
+		require.NoError(t, err)
+		require.False(t, enabled)
+		require.True(t, state.restoreRequired)
+
+		require.NoError(t, updateApplicationAutoSync(t.Context(), state, argoCDAutoSyncEnabled))
+		application, err = getApplication(t.Context(), state.builder)
+		require.NoError(t, err)
+		policy, enabled, err := applicationAutoSync(application)
+		require.NoError(t, err)
+		require.True(t, enabled)
+		require.Equal(t, true, policy["prune"])
+		require.Equal(t, true, policy["selfHeal"])
+	})
+
+	t.Run("enable an initially disabled application", func(t *testing.T) {
+		state := newTestArgoCDAutoSyncState(t, nil)
+		require.NoError(t, updateApplicationAutoSync(t.Context(), state, argoCDAutoSyncEnabled))
+
+		application, err := getApplication(t.Context(), state.builder)
+		require.NoError(t, err)
+		_, enabled, err := applicationAutoSync(application)
+		require.NoError(t, err)
+		require.True(t, enabled)
+	})
+}
+
+// newTestArgoCDAutoSyncState creates a fake application with the supplied automated sync policy.
+func newTestArgoCDAutoSyncState(t *testing.T, automated map[string]interface{}) *ArgoCDAutoSyncState {
+	t.Helper()
+
+	application := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
+		"metadata": map[string]interface{}{"name": "clusters", "namespace": "openshift-gitops"},
+		"spec":     map[string]interface{}{"project": "default"},
+	}}
+	if automated != nil {
+		require.NoError(t, unstructured.SetNestedMap(application.Object, automated, "spec", "syncPolicy", "automated"))
+	}
+
+	hub := clients.GetTestClients(clients.TestClientParams{
+		K8sMockObjects: []runtime.Object{application}, SchemeAttachers: []clients.SchemeAttacher{argocdtypes.AddToScheme},
+	})
+	require.NotNil(t, hub)
+
+	builder := argocd.NewApplicationBuilder(hub, "clusters", "openshift-gitops")
+	require.NoError(t, builder.GetError())
+
+	return &ArgoCDAutoSyncState{builder: builder, initialized: true}
+}
 
 // TestImageInventoryComparison checks image IDs, digest differences, and pin changes with equal pinned counts.
 func TestImageInventoryComparison(t *testing.T) {

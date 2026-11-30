@@ -12,12 +12,13 @@ the spoke's cluster ID with the hub ManagedCluster claim and monitors the boot h
 
 ## Configuration
 
-The suite loads its embedded `internal/rdscoreupdateconfig/default.yaml`, overlays the YAML file named by
-`ECO_RDSCORE_UPDATE_CONFIG_FILE_PATH` if set, and then applies environment variables. Unknown YAML fields are rejected.
-Top-level YAML keys use the `rdscoreupdate_` prefix; nested upgrade fields do not.
-The default configuration targets the `clusters` application in `openshift-gitops` and contains no cluster or upgrade
-targets. `rdscoreupdate_clusters_app_auto_sync_states` defaults to `[false, true]`. All states before the last must be
-`false`, and the last must be `true`. The auto-sync helper retains the existing settings for the restore step.
+The suite loads the YAML file named by `ECO_RDSCORE_UPDATE_CONFIG_FILE_PATH` if set; otherwise it loads
+`internal/rdscoreupdateconfig/default.yaml`. It then applies environment variables. A custom file replaces the default
+file, so it must include all settings needed by the workflow. Unknown YAML fields are rejected. Top-level YAML keys use
+the `rdscoreupdate_` prefix; nested upgrade fields do not.
+The default file targets the `clusters` application in `openshift-gitops` and contains no cluster or upgrade targets.
+The auto-sync helpers provide separate enable and disable operations. The disable operation saves the original policy
+so the restore operation can re-enable auto-sync if the workflow disabled it.
 For applications managed by an ApplicationSet, direct auto-sync changes can be overwritten by the ApplicationSet
 controller; see the [Argo CD documentation](https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/).
 
@@ -33,7 +34,7 @@ controller; see the [Argo CD documentation](https://argo-cd.readthedocs.io/en/st
 | `ECO_RDSCORE_UPDATE_LABELS_TO_REMOVE` | Comma-separated label keys to remove. |
 | `ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_ENABLED` | Enable optional spoke-node image inventory monitoring. |
 | `ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_FAIL_ON_INCOMPLETE` | Fail when image observations are incomplete; defaults to `false`. |
-| `ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_SAVE_SNAPSHOTS` | Save full image inventories; defaults to `true` when monitoring is enabled. |
+| `ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_SAVE_SNAPSHOTS` | Save full image inventories; set to `true` in a custom file if needed. |
 
 Configure upgrades in YAML. Each entry can use explicit `clusters`, `cluster_label_selectors`, or both. `enable` and
 `delete_objects` are optional booleans; `timeout` and `timeout_minutes` both specify minutes and nonzero values must
@@ -52,7 +53,8 @@ It does not change the spec of an enabled CGU; use a disabled CGU for changes. D
 are rejected. For example:
 
 ```yaml
-rdscoreupdate_clusters_app_auto_sync_states: [false, true]
+rdscoreupdate_clusters_app_name: clusters
+rdscoreupdate_clusters_app_namespace: openshift-gitops
 rdscoreupdate_spoke_managed_cluster: test-cluster
 rdscoreupdate_managed_clusters: [test-cluster]
 rdscoreupdate_labels_to_add:

@@ -1,21 +1,22 @@
 package rdscoreupdateconfig
 
 import (
-	_ "embed"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 
 	"github.com/kelseyhightower/envconfig"
 	"gopkg.in/yaml.v2"
+	"k8s.io/klog/v2"
 )
 
-const configFileEnv = "ECO_RDSCORE_UPDATE_CONFIG_FILE_PATH"
-
-//go:embed default.yaml
-var defaultConfig []byte
+const defaultConfigFile = "default.yaml"
 
 // Config contains settings for the RDS Core update suite.
 type Config struct {
+	// ConfigFilePath records the selected configuration file.
+	ConfigFilePath string `yaml:"-" envconfig:"ECO_RDSCORE_UPDATE_CONFIG_FILE_PATH"`
 	// SpokeKubeconfig selects the spoke client and is supplied through the environment.
 	SpokeKubeconfig string `yaml:"-" envconfig:"ECO_RDSCORE_UPDATE_KUBECONFIG_SPOKE"`
 	// SpokeManagedCluster identifies the spoke on the hub when it cannot be inferred.
@@ -24,8 +25,6 @@ type Config struct {
 	ClustersAppName     string `yaml:"rdscoreupdate_clusters_app_name" envconfig:"ECO_RDSCORE_UPDATE_CLUSTERS_APP_NAME"`
 	//nolint:lll // Keep the environment variable name consistent with the suite prefix.
 	ClustersAppNamespace string `yaml:"rdscoreupdate_clusters_app_namespace" envconfig:"ECO_RDSCORE_UPDATE_CLUSTERS_APP_NAMESPACE"`
-	// ClustersAppAutoSyncStates contains the auto-sync states to apply in order.
-	ClustersAppAutoSyncStates []bool `yaml:"rdscoreupdate_clusters_app_auto_sync_states" ignored:"true"`
 	// ManagedClusters lists the clusters to relabel.
 	ManagedClusters []string `yaml:"rdscoreupdate_managed_clusters" envconfig:"ECO_RDSCORE_UPDATE_MANAGED_CLUSTERS"`
 	// LabelsToAdd contains labels to add or update.
@@ -35,15 +34,15 @@ type Config struct {
 	// Upgrades describes the ClusterGroupUpgrades for the workflow.
 	Upgrades []Upgrade `yaml:"rdscoreupdate_upgrades" ignored:"true"`
 	// ImageCacheMonitoring controls optional spoke-node image observations.
-	//nolint:lll // Keep the environment variable name consistent with the suite prefix.
-	ImageCacheMonitoring ImageCacheMonitoring `yaml:"rdscoreupdate_image_cache_monitoring" envconfig:"ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING"`
+	ImageCacheMonitoring `yaml:"rdscoreupdate_image_cache_monitoring"`
 }
 
 // ImageCacheMonitoring configures image inventory collection during the update.
 type ImageCacheMonitoring struct {
-	Enabled          bool `yaml:"enabled" envconfig:"ENABLED"`
-	FailOnIncomplete bool `yaml:"fail_on_incomplete" envconfig:"FAIL_ON_INCOMPLETE"`
-	SaveSnapshots    bool `yaml:"save_snapshots" envconfig:"SAVE_SNAPSHOTS"`
+	Enabled bool `yaml:"enabled" envconfig:"ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_ENABLED"`
+	//nolint:lll // Keep environment variable names consistent with the suite prefix.
+	FailOnIncomplete bool `yaml:"fail_on_incomplete" envconfig:"ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_FAIL_ON_INCOMPLETE"`
+	SaveSnapshots    bool `yaml:"save_snapshots" envconfig:"ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_SAVE_SNAPSHOTS"`
 }
 
 // Upgrade describes one ClusterGroupUpgrade in the update workflow.
@@ -99,24 +98,30 @@ type AfterCompletion struct {
 	DeleteObjects       *bool             `yaml:"delete_objects"`
 }
 
-// NewConfig loads the default YAML, an optional YAML file, and environment overrides, in that order.
+// NewConfig loads either the default YAML or the configured file, followed by environment overrides.
 func NewConfig() (*Config, error) {
 	var cfg Config
 
-	if err := yaml.UnmarshalStrict(defaultConfig, &cfg); err != nil {
-		return nil, fmt.Errorf("failed to parse default RDS Core update config: %w", err)
-	}
+	var filename string
 
-	if filename, exists := os.LookupEnv(configFileEnv); exists {
-		data, err := os.ReadFile(filename)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read RDS Core update config %q: %w", filename, err)
+	if fileFromEnv, exists := os.LookupEnv("ECO_RDSCORE_UPDATE_CONFIG_FILE_PATH"); !exists {
+		_, sourceFile, _, ok := runtime.Caller(0)
+		if !ok {
+			return nil, fmt.Errorf("failed to locate default RDS Core update config")
 		}
 
-		if err := yaml.UnmarshalStrict(data, &cfg); err != nil {
-			return nil, fmt.Errorf("failed to parse RDS Core update config %q: %w", filename, err)
-		}
+		filename = filepath.Join(filepath.Dir(sourceFile), defaultConfigFile)
+	} else {
+		filename = fileFromEnv
 	}
+
+	klog.Infof("Loading RDS Core update configuration from %q", filename)
+
+	if err := readConfigFile(&cfg, filename); err != nil {
+		return nil, err
+	}
+
+	cfg.ConfigFilePath = filename
 
 	if err := envconfig.Process("", &cfg); err != nil {
 		return nil, fmt.Errorf("failed to read RDS Core update environment: %w", err)
@@ -127,4 +132,23 @@ func NewConfig() (*Config, error) {
 	}
 
 	return &cfg, nil
+}
+
+// readConfigFile decodes the selected YAML file into cfg and rejects unknown fields.
+func readConfigFile(cfg *Config, filename string) error {
+	file, err := os.Open(filename)
+	if err != nil {
+		return fmt.Errorf("failed to read RDS Core update config %q: %w", filename, err)
+	}
+
+	defer func() { _ = file.Close() }()
+
+	decoder := yaml.NewDecoder(file)
+	decoder.SetStrict(true)
+
+	if err := decoder.Decode(cfg); err != nil {
+		return fmt.Errorf("failed to parse RDS Core update config %q: %w", filename, err)
+	}
+
+	return nil
 }

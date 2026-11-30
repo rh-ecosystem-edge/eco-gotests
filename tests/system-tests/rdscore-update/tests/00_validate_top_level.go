@@ -38,6 +38,6 @@ var _ = Describe(
 
 		// It("re-enables Argo CD application auto-sync if needed", Label("argocd-auto-sync", "argocd-auto-sync-enable"),
 		//	func(ctx SpecContext) {
-		//		rdscoreupdatecommon.EnableArgoCDAutoSync(ctx, syncState)
+		//		rdscoreupdatecommon.RestoreArgoCDAutoSync(ctx, syncState)
 		//	})
 	})

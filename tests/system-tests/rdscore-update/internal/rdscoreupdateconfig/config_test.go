@@ -10,16 +10,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const configFileEnv = "ECO_RDSCORE_UPDATE_CONFIG_FILE_PATH"
+
 func TestNewConfigLoadsDefaults(t *testing.T) {
 	clearConfigEnvironment(t)
-	configFile := writeConfigFile(t, "{}")
-	t.Setenv(configFileEnv, configFile)
 
 	cfg, err := NewConfig()
 	require.NoError(t, err)
 	require.Equal(t, "clusters", cfg.ClustersAppName)
+	require.Equal(t, "default.yaml", filepath.Base(cfg.ConfigFilePath))
 	require.Equal(t, "openshift-gitops", cfg.ClustersAppNamespace)
-	require.Equal(t, []bool{false, true}, cfg.ClustersAppAutoSyncStates)
 	require.Empty(t, cfg.ManagedClusters)
 	require.Empty(t, cfg.Upgrades)
 	require.False(t, cfg.ImageCacheMonitoring.Enabled)
@@ -52,12 +52,40 @@ rdscoreupdate_image_cache_monitoring:
 	require.True(t, cfg.ImageCacheMonitoring.SaveSnapshots)
 }
 
+func TestImageCacheMonitoringIgnoresUnprefixedEnvironment(t *testing.T) {
+	clearConfigEnvironment(t)
+	t.Setenv(configFileEnv, writeConfigFile(t, `
+rdscoreupdate_image_cache_monitoring:
+  save_snapshots: true
+`))
+	t.Setenv("ENABLED", "true")
+	t.Setenv("FAIL_ON_INCOMPLETE", "true")
+	t.Setenv("SAVE_SNAPSHOTS", "false")
+
+	cfg, err := NewConfig()
+	require.NoError(t, err)
+	require.False(t, cfg.ImageCacheMonitoring.Enabled)
+	require.False(t, cfg.ImageCacheMonitoring.FailOnIncomplete)
+	require.True(t, cfg.ImageCacheMonitoring.SaveSnapshots)
+}
+
+func TestNewConfigUsesOnlyConfiguredFile(t *testing.T) {
+	clearConfigEnvironment(t)
+	t.Setenv(configFileEnv, writeConfigFile(t, "rdscoreupdate_managed_clusters: [cluster-a]"))
+
+	cfg, err := NewConfig()
+	require.NoError(t, err)
+	require.Equal(t, []string{"cluster-a"}, cfg.ManagedClusters)
+	require.Empty(t, cfg.ClustersAppName)
+	require.Empty(t, cfg.ClustersAppNamespace)
+	require.False(t, cfg.ImageCacheMonitoring.SaveSnapshots)
+}
+
 func TestNewConfigLoadsWorkflowAndEnvironmentOverrides(t *testing.T) {
 	clearConfigEnvironment(t)
 	configFile := writeConfigFile(t, `
 rdscoreupdate_clusters_app_name: configured-app
 rdscoreupdate_clusters_app_namespace: configured-gitops
-rdscoreupdate_clusters_app_auto_sync_states: [false, false, true]
 rdscoreupdate_managed_clusters: [cluster-a, cluster-b]
 rdscoreupdate_labels_to_add:
   upgrade-version-4-20: ""
@@ -96,9 +124,9 @@ rdscoreupdate_upgrades:
 
 	cfg, err := NewConfig()
 	require.NoError(t, err)
+	require.Equal(t, configFile, cfg.ConfigFilePath)
 	require.Equal(t, "environment-app", cfg.ClustersAppName)
 	require.Equal(t, "configured-gitops", cfg.ClustersAppNamespace)
-	require.Equal(t, []bool{false, false, true}, cfg.ClustersAppAutoSyncStates)
 	require.Equal(t, []string{"cluster-a", "cluster-b"}, cfg.ManagedClusters)
 	require.Equal(t, map[string]string{"upgrade-version-4-20": ""}, cfg.LabelsToAdd)
 	require.Equal(t, []string{"old-version"}, cfg.LabelsToRemove)
@@ -172,8 +200,23 @@ func TestUpgradeTimeoutResolution(t *testing.T) {
 
 func TestNewConfigReportsFileAndEnvironmentErrors(t *testing.T) {
 	clearConfigEnvironment(t)
+	t.Run("invalid image monitoring environment", func(t *testing.T) {
+		t.Setenv(configFileEnv, writeConfigFile(t, "{}"))
+		t.Setenv("ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_ENABLED", "invalid")
+
+		_, err := NewConfig()
+		require.ErrorContains(t, err, "failed to read RDS Core update environment")
+	})
+
 	t.Run("missing config file", func(t *testing.T) {
 		t.Setenv(configFileEnv, filepath.Join(t.TempDir(), "missing.yaml"))
+
+		_, err := NewConfig()
+		require.ErrorContains(t, err, "failed to read RDS Core update config")
+	})
+
+	t.Run("empty config file path", func(t *testing.T) {
+		t.Setenv(configFileEnv, "")
 
 		_, err := NewConfig()
 		require.ErrorContains(t, err, "failed to read RDS Core update config")
