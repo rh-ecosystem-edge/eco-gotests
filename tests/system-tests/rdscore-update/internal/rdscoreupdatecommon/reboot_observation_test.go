@@ -241,12 +241,14 @@ func TestRebootWatchGap(t *testing.T) {
 	monitor.recordUnobserved(<-monitor.events)
 
 	transition.Policy = "policy-b"
+	transition.ObservedAt = start.Add(2500 * time.Millisecond)
 	after.CapturedAt = start.Add(3 * time.Second)
 	monitor.recordSnapshots(transition, map[string]nodeBootResult{"node-a": {snapshot: after}})
 	require.Equal(t, "unknown", monitor.results[2].Status)
 	require.Nil(t, monitor.results[2].Count)
 
 	transition.Policy = "policy-c"
+	transition.ObservedAt = start.Add(3500 * time.Millisecond)
 	after.CapturedAt = start.Add(4 * time.Second)
 	monitor.recordSnapshots(transition, map[string]nodeBootResult{"node-a": {snapshot: after}})
 	require.Equal(t, "ok", monitor.results[3].Status)
@@ -266,6 +268,100 @@ func TestRebootWatchGapQueueOverflow(t *testing.T) {
 	require.Len(t, results, 2)
 	require.Equal(t, "unknown", results[1].Status)
 	require.Equal(t, "watch-gap", results[1].Policy)
+}
+
+// TestRebootCaptureFailureRecovery checks per-node recovery without penalizing healthy nodes or skipped policies.
+func TestRebootCaptureFailureRecovery(t *testing.T) {
+	start := time.Now().UTC()
+	nodes := []corev1.Node{
+		{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}}, {ObjectMeta: metav1.ObjectMeta{Name: "node-b"}},
+	}
+
+	monitor := &rebootMonitor{cluster: "spoke", nodes: nodes, baselines: make(map[string]nodeBootSnapshot)}
+	for _, node := range nodes {
+		monitor.baselines[node.Name] = nodeBootSnapshot{Node: node.Name, UID: "uid", BootID: "boot-a",
+			BootIDs: []string{"boot-a"}, CapturedAt: start}
+	}
+
+	after := nodeBootSnapshot{UID: "uid", BootID: "boot-b", BootIDs: []string{"boot-a", "boot-b"},
+		CapturedAt: start.Add(2 * time.Second)}
+	transition := policyTransition{CGU: "default/upgrade", Policy: "policy-a", ObservedAt: start.Add(time.Second)}
+	monitor.recordSnapshots(transition, map[string]nodeBootResult{
+		"node-a": {err: errors.New("temporary node failure")}, "node-b": {snapshot: after},
+	})
+	require.Equal(t, "unknown", monitor.results[0].Status)
+	require.Equal(t, "ok", monitor.results[1].Status)
+
+	transition.Policy = "policy-b"
+	transition.ObservedAt = start.Add(3 * time.Second)
+	after.CapturedAt = start.Add(4 * time.Second)
+	monitor.recordSnapshots(transition, map[string]nodeBootResult{
+		"node-a": {snapshot: after}, "node-b": {snapshot: after},
+	})
+	require.Equal(t, "unknown", monitor.results[2].Status)
+	require.Nil(t, monitor.results[2].Count)
+	require.Equal(t, "ok", monitor.results[3].Status)
+
+	monitor.recordUnobserved(policyTransition{CGU: transition.CGU, Policy: "already-compliant", Status: "skipped"})
+
+	transition.Policy = "policy-c"
+	transition.ObservedAt = start.Add(5 * time.Second)
+	after.CapturedAt = start.Add(6 * time.Second)
+	monitor.recordSnapshots(transition, map[string]nodeBootResult{
+		"node-a": {snapshot: after}, "node-b": {snapshot: after},
+	})
+	require.Equal(t, "ok", monitor.results[6].Status)
+	require.Equal(t, "ok", monitor.results[7].Status)
+}
+
+// TestRebootCaptureTransitionOverlap checks that both affected comparisons are unknown only for affected nodes.
+func TestRebootCaptureTransitionOverlap(t *testing.T) {
+	start := time.Now().UTC()
+	nodes := []corev1.Node{
+		{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}}, {ObjectMeta: metav1.ObjectMeta{Name: "node-b"}},
+	}
+
+	monitor := &rebootMonitor{cluster: "spoke", nodes: nodes, baselines: make(map[string]nodeBootSnapshot),
+		events: make(chan policyTransition, 3)}
+	for _, node := range nodes {
+		monitor.baselines[node.Name] = nodeBootSnapshot{Node: node.Name, UID: "uid", BootID: "boot-a",
+			BootIDs: []string{"boot-a"}, CapturedAt: start}
+	}
+
+	first := policyTransition{CGU: "default/upgrade", Policy: "policy-a", Status: "observed",
+		ObservedAt: start.Add(time.Second)}
+	second := policyTransition{CGU: first.CGU, Policy: "policy-b", Status: "observed",
+		ObservedAt: start.Add(2 * time.Second)}
+	monitor.enqueue(first)
+	monitor.enqueue(second)
+
+	snapshot := nodeBootSnapshot{UID: "uid", BootID: "boot-b", BootIDs: []string{"boot-a", "boot-b"},
+		CapturedAt: start.Add(3 * time.Second)}
+	earlier := snapshot
+	earlier.CapturedAt = start.Add(1500 * time.Millisecond)
+	monitor.recordSnapshots(first, map[string]nodeBootResult{
+		"node-a": {snapshot: snapshot}, "node-b": {snapshot: earlier},
+	})
+	require.Equal(t, "unknown", monitor.results[0].Status)
+	require.Nil(t, monitor.results[0].Count)
+	require.Equal(t, "ok", monitor.results[1].Status)
+
+	snapshot.CapturedAt = start.Add(4 * time.Second)
+	monitor.recordSnapshots(second, map[string]nodeBootResult{
+		"node-a": {snapshot: snapshot}, "node-b": {snapshot: snapshot},
+	})
+	require.Equal(t, "unknown", monitor.results[2].Status)
+	require.Nil(t, monitor.results[2].Count)
+	require.Equal(t, "ok", monitor.results[3].Status)
+
+	third := policyTransition{CGU: first.CGU, Policy: "policy-c", Status: "observed",
+		ObservedAt: start.Add(5 * time.Second)}
+	snapshot.CapturedAt = start.Add(6 * time.Second)
+	monitor.recordSnapshots(third, map[string]nodeBootResult{
+		"node-a": {snapshot: snapshot}, "node-b": {snapshot: snapshot},
+	})
+	require.Equal(t, "ok", monitor.results[4].Status)
+	require.Equal(t, "ok", monitor.results[5].Status)
 }
 
 // TestImageMonitorReestablishesBaselines checks that failed and missed observations do not become zero changes.
@@ -664,7 +760,7 @@ func TestEnableValidatedCGURejectsChanges(t *testing.T) {
 			}})
 			uncertain := false
 
-			err := enableValidatedCGUOnce(t.Context(), hub, validated, &uncertain)
+			err := enableValidatedCGUOnce(t.Context(), hub, validated, &uncertain, "spoke")
 			require.ErrorIs(t, err, errCGURequiresRevalidation)
 			require.Zero(t, patches)
 		})
@@ -687,10 +783,10 @@ func TestEnableValidatedCGURecoversUncertainPatch(t *testing.T) {
 		return apierrors.NewTimeoutError("response lost", 1)
 	}})
 	uncertain := false
-	err := enableValidatedCGUOnce(t.Context(), hub, validated, &uncertain)
+	err := enableValidatedCGUOnce(t.Context(), hub, validated, &uncertain, "spoke")
 	require.True(t, apierrors.IsTimeout(err))
 	require.True(t, uncertain)
-	require.NoError(t, enableValidatedCGUOnce(t.Context(), hub, validated, &uncertain))
+	require.NoError(t, enableValidatedCGUOnce(t.Context(), hub, validated, &uncertain, "spoke"))
 	require.Equal(t, 1, patches)
 }
 
@@ -716,10 +812,11 @@ func TestEnableValidatedCGUConflictRevalidates(t *testing.T) {
 		return fakeClient.Patch(ctx, object, patch, opts...)
 	}})
 	uncertain := false
-	err := enableValidatedCGUOnce(t.Context(), hub, validated, &uncertain)
+	err := enableValidatedCGUOnce(t.Context(), hub, validated, &uncertain, "spoke")
 	require.True(t, apierrors.IsConflict(err))
 	require.False(t, uncertain)
-	require.ErrorIs(t, enableValidatedCGUOnce(t.Context(), hub, validated, &uncertain), errCGURequiresRevalidation)
+	require.ErrorIs(t, enableValidatedCGUOnce(t.Context(), hub, validated, &uncertain, "spoke"),
+		errCGURequiresRevalidation)
 	require.Equal(t, 1, patches)
 }
 
@@ -732,7 +829,7 @@ func TestEnableValidatedCGUStatusChanges(t *testing.T) {
 	hub := testCGUHub(current, interceptor.Funcs{})
 	uncertain := false
 
-	require.NoError(t, enableValidatedCGUOnce(t.Context(), hub, validated, &uncertain))
+	require.NoError(t, enableValidatedCGUOnce(t.Context(), hub, validated, &uncertain, "spoke"))
 	actual, err := getWorkflowCGU(t.Context(), hub, client.ObjectKeyFromObject(current))
 	require.NoError(t, err)
 	require.True(t, *actual.Spec.Enable)
@@ -746,9 +843,93 @@ func TestEnableValidatedCGUUnknownOutcome(t *testing.T) {
 	hub := testCGUHub(current, interceptor.Funcs{})
 	uncertain := true
 
-	err := enableValidatedCGUOnce(t.Context(), hub, validated, &uncertain)
+	err := enableValidatedCGUOnce(t.Context(), hub, validated, &uncertain, "spoke")
 	require.ErrorContains(t, err, "unknown outcome")
 	require.NotErrorIs(t, err, errCGURequiresRevalidation)
+}
+
+// TestStageCGURejectsUnsafeCandidates checks target and pre-caching validation before creation or patching.
+func TestStageCGURejectsUnsafeCandidates(t *testing.T) {
+	tests := map[string]struct {
+		name              string
+		clusters          []string
+		inheritedClusters []string
+		precache          bool
+		errorText         string
+	}{
+		"new wrong target":      {name: "new", clusters: []string{"other"}, errorText: "requires only spoke"},
+		"existing wrong target": {name: "upgrade", clusters: []string{"other"}, errorText: "requires only spoke"},
+		"inherited wrong target": {
+			name: "upgrade", inheritedClusters: []string{"spoke", "other"}, errorText: "requires only spoke",
+		},
+		"inherited pre-caching": {name: "upgrade", precache: true, errorText: "preCaching enabled"},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			current := testValidatedCGU()
+
+			current.Spec.PreCaching = test.precache
+			if test.inheritedClusters != nil {
+				current.Spec.Clusters = test.inheritedClusters
+			}
+
+			writes := 0
+			hub := testCGUHub(current, interceptor.Funcs{
+				Create: func(ctx context.Context, fakeClient client.WithWatch, object client.Object,
+					opts ...client.CreateOption) error {
+					writes++
+
+					return fakeClient.Create(ctx, object, opts...)
+				},
+				Patch: func(ctx context.Context, fakeClient client.WithWatch, object client.Object,
+					patch client.Patch, opts ...client.PatchOption) error {
+					writes++
+
+					return fakeClient.Patch(ctx, object, patch, opts...)
+				},
+			})
+			upgrade := rdscoreupdateconfig.Upgrade{Name: test.name, Namespace: "default", Clusters: test.clusters,
+				ManagedPolicies: []string{"policy-a"}, TimeoutMinutes: 10}
+
+			require.ErrorContains(t, stageCGU(t.Context(), hub, upgrade, "spoke"), test.errorText)
+			require.Zero(t, writes)
+		})
+	}
+}
+
+// TestStageCGUConflictRevalidates checks that a retry rejects pre-caching introduced during a conflicting patch.
+func TestStageCGUConflictRevalidates(t *testing.T) {
+	current := testValidatedCGU()
+	hub := testCGUHub(current.DeepCopy(), interceptor.Funcs{Patch: func(
+		ctx context.Context, fakeClient client.WithWatch, object client.Object, patch client.Patch,
+		opts ...client.PatchOption) error {
+		changed := &cguv1alpha1.ClusterGroupUpgrade{}
+		if err := fakeClient.Get(ctx, client.ObjectKeyFromObject(object), changed); err != nil {
+			return err
+		}
+
+		changed.Spec.PreCaching = true
+		if err := fakeClient.Update(ctx, changed); err != nil {
+			return err
+		}
+
+		return fakeClient.Patch(ctx, object, patch, opts...)
+	}})
+	disabled := false
+	upgrade := rdscoreupdateconfig.Upgrade{Name: current.Name, Namespace: current.Namespace,
+		ManagedPolicies: []string{"policy-b"}, Enable: &disabled}
+	builder, err := newConfiguredCGUBuilder(hub, upgrade)
+	require.NoError(t, err)
+
+	validate := func(ctx context.Context, original, proposed *cguv1alpha1.ClusterGroupUpgrade) error {
+		return validateStagedCGUCandidate(ctx, hub, original, proposed, "spoke")
+	}
+
+	_, err = applyCGUOnce(t.Context(), builder, upgrade, validate)
+	require.True(t, apierrors.IsConflict(err))
+	_, err = applyCGUOnce(t.Context(), builder, upgrade, validate)
+	require.ErrorContains(t, err, "preCaching enabled")
 }
 
 // TestCGURevalidatesChanges checks targets and blockers again if the CGU changes before enablement.
@@ -788,6 +969,122 @@ func TestCGURevalidatesChanges(t *testing.T) {
 			require.Empty(t, monitor.events, "the discarded watch must not record false policy observations")
 		})
 	}
+}
+
+// TestCGUTargetsRecheckedAroundEnable checks label changes after blockers, before the patch, and after enablement.
+func TestCGUTargetsRecheckedAroundEnable(t *testing.T) {
+	for _, timing := range []string{"after blocker", "before enable", "after enable"} {
+		t.Run(timing, func(t *testing.T) {
+			current, hub, patches := testTargetCheckHub(t, timing)
+			monitor := &rebootMonitor{events: make(chan policyTransition, 8)}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+
+			_, err := runOneConfiguredCGU(ctx, hub,
+				rdscoreupdateconfig.Upgrade{Name: current.Name, Namespace: current.Namespace}, "spoke",
+				&policyObservationMonitors{reboots: monitor})
+			require.ErrorContains(t, err, "other")
+			require.ErrorContains(t, err, "requires only spoke")
+
+			if timing == "after enable" {
+				require.ErrorContains(t, err, "was enabled")
+				require.ErrorContains(t, err, "remediation may have started")
+			}
+
+			actual, err := getWorkflowCGU(ctx, hub, client.ObjectKeyFromObject(current))
+			require.NoError(t, err)
+
+			if timing == "after enable" {
+				require.True(t, *actual.Spec.Enable)
+				require.Equal(t, 1, *patches)
+			} else {
+				require.False(t, *actual.Spec.Enable)
+				require.Zero(t, *patches)
+			}
+		})
+	}
+}
+
+// testTargetCheckHub changes another ManagedCluster's labels at the selected phase of enablement.
+func testTargetCheckHub(
+	t *testing.T, timing string) (*cguv1alpha1.ClusterGroupUpgrade, *clients.Settings, *int) {
+	t.Helper()
+
+	current := testValidatedCGU()
+	current.Spec.Clusters = nil
+	current.Spec.ClusterLabelSelectors = []metav1.LabelSelector{{MatchLabels: map[string]string{"upgrade": "yes"}}}
+	blocker := testValidatedCGU()
+	blocker.Name = "blocker"
+	blocker.Status.Conditions = []metav1.Condition{{Type: "Succeeded", Status: metav1.ConditionTrue}}
+	blocker.Status.Status.CompletedAt = metav1.Now()
+
+	if timing == "after blocker" {
+		current.Spec.BlockingCRs = []cguv1alpha1.BlockingCR{{Name: blocker.Name, Namespace: blocker.Namespace}}
+	}
+
+	spoke := &clusterv1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{
+		Name: "spoke", Labels: map[string]string{"upgrade": "yes"},
+	}}
+	other := &clusterv1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "other"}}
+	lists, patches := 0, 0
+	changeOther := func(ctx context.Context, fakeClient client.WithWatch) error {
+		changed := &clusterv1.ManagedCluster{}
+		if err := fakeClient.Get(ctx, client.ObjectKey{Name: "other"}, changed); err != nil {
+			return err
+		}
+
+		changed.Labels = map[string]string{"upgrade": "yes"}
+
+		return fakeClient.Update(ctx, changed)
+	}
+
+	hub := clients.GetTestClients(clients.TestClientParams{
+		K8sMockObjects:  []runtime.Object{current.DeepCopy(), blocker, spoke, other},
+		SchemeAttachers: []clients.SchemeAttacher{cguv1alpha1.AddToScheme, clusterv1.Install},
+		InterceptorFuncs: interceptor.Funcs{
+			Get: func(ctx context.Context, fakeClient client.WithWatch, key client.ObjectKey,
+				object client.Object, opts ...client.GetOption) error {
+				if timing == "after blocker" && key.Name == "blocker" {
+					if err := changeOther(ctx, fakeClient); err != nil {
+						return err
+					}
+				}
+
+				return fakeClient.Get(ctx, key, object, opts...)
+			},
+			List: func(ctx context.Context, fakeClient client.WithWatch, list client.ObjectList,
+				opts ...client.ListOption) error {
+				lists++
+				if timing == "before enable" && lists == 2 {
+					if err := changeOther(ctx, fakeClient); err != nil {
+						return err
+					}
+				}
+
+				return fakeClient.List(ctx, list, opts...)
+			},
+			Patch: func(ctx context.Context, fakeClient client.WithWatch, object client.Object,
+				patch client.Patch, opts ...client.PatchOption) error {
+				patches++
+
+				if err := fakeClient.Patch(ctx, object, patch, opts...); err != nil {
+					return err
+				}
+
+				if timing == "after enable" {
+					return changeOther(ctx, fakeClient)
+				}
+
+				return nil
+			},
+		},
+	})
+	scheme := runtime.NewScheme()
+	require.NoError(t, cguv1alpha1.AddToScheme(scheme))
+	hub.Interface = dynamicfake.NewSimpleDynamicClient(scheme, current.DeepCopy())
+
+	return current, hub, &patches
 }
 
 // testChangingCGUHub changes a CGU on its second read, after its first target validation.
@@ -844,8 +1141,11 @@ func testValidatedCGU() *cguv1alpha1.ClusterGroupUpgrade {
 
 // testCGUHub creates a fake hub containing current and the requested client interceptors.
 func testCGUHub(current *cguv1alpha1.ClusterGroupUpgrade, interceptors interceptor.Funcs) *clients.Settings {
-	return clients.GetTestClients(clients.TestClientParams{K8sMockObjects: []runtime.Object{current},
-		SchemeAttachers: []clients.SchemeAttacher{cguv1alpha1.AddToScheme}, InterceptorFuncs: interceptors})
+	cluster := &clusterv1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{Name: "spoke"}}
+
+	return clients.GetTestClients(clients.TestClientParams{K8sMockObjects: []runtime.Object{current, cluster},
+		SchemeAttachers:  []clients.SchemeAttacher{cguv1alpha1.AddToScheme, clusterv1.Install},
+		InterceptorFuncs: interceptors})
 }
 
 // TestStageCGUDisabledThenEnableWithoutChangingItsConfiguration checks staging after a transient read error,
@@ -853,7 +1153,7 @@ func testCGUHub(current *cguv1alpha1.ClusterGroupUpgrade, interceptors intercept
 func TestStageCGUDisabledThenEnableWithoutChangingItsConfiguration(t *testing.T) {
 	transientFailures := 0
 	hub := clients.GetTestClients(clients.TestClientParams{
-		SchemeAttachers: []clients.SchemeAttacher{cguv1alpha1.AddToScheme},
+		SchemeAttachers: []clients.SchemeAttacher{cguv1alpha1.AddToScheme, clusterv1.Install},
 		InterceptorFuncs: interceptor.Funcs{Get: func(
 			ctx context.Context, fakeClient client.WithWatch, key client.ObjectKey,
 			object client.Object, opts ...client.GetOption) error {
@@ -877,7 +1177,7 @@ func TestStageCGUDisabledThenEnableWithoutChangingItsConfiguration(t *testing.T)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
-	require.NoError(t, stageCGU(ctx, hub, upgrade))
+	require.NoError(t, stageCGU(ctx, hub, upgrade, "spoke"))
 	require.Equal(t, 1, transientFailures)
 
 	key := client.ObjectKey{Namespace: "default", Name: "upgrade"}
@@ -895,7 +1195,7 @@ func TestStageCGUDisabledThenEnableWithoutChangingItsConfiguration(t *testing.T)
 	require.Equal(t, staged.Spec.ManagedPolicies, updated.Spec.ManagedPolicies)
 	require.Equal(t, staged.Spec.Clusters, updated.Spec.Clusters)
 	require.Equal(t, 10, updated.Spec.RemediationStrategy.Timeout)
-	require.ErrorContains(t, stageCGU(ctx, hub, upgrade), "enabled or started")
+	require.ErrorContains(t, stageCGU(ctx, hub, upgrade, "spoke"), "enabled or started")
 }
 
 // TestStagedCGUWithTerminalFailureCannotBeReused checks that a disabled CGU with terminal failure is rejected.

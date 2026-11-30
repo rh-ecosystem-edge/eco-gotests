@@ -29,6 +29,18 @@ func (monitors *policyObservationMonitors) notice(message string) {
 	monitors.reboots.notice(message)
 }
 
+// predeclareTransitions makes buffered boundaries visible to reboot captures before events are released.
+func (monitors *policyObservationMonitors) predeclareTransitions(events []policyTransition) {
+	monitors.reboots.mutex.Lock()
+	defer monitors.reboots.mutex.Unlock()
+
+	for _, event := range events {
+		if event.Status != "skipped" {
+			monitors.reboots.transitions = append(monitors.reboots.transitions, event)
+		}
+	}
+}
+
 // watchGap marks reboot and image observations incomplete when watcher progress may have been missed.
 func (monitors *policyObservationMonitors) watchGap(cgu, reason string) {
 	monitors.watchGapAt(cgu, reason, time.Now().UTC())
@@ -53,15 +65,16 @@ func markPolicyObservationGap(monitor policyTransitionMonitor, cgu, reason strin
 
 // pendingPolicyMonitor buffers watch events until the corresponding CGU has been enabled.
 type pendingPolicyMonitor struct {
-	target    policyTransitionMonitor
-	mutex     sync.Mutex
-	pending   []func(policyTransitionMonitor)
-	committed bool
-	discarded bool
+	target             policyTransitionMonitor
+	mutex              sync.Mutex
+	pending            []func(policyTransitionMonitor)
+	pendingTransitions []policyTransition
+	committed          bool
+	discarded          bool
 }
 
 // dispatch forwards an event after commit, or buffers it until the enable operation is resolved.
-func (monitor *pendingPolicyMonitor) dispatch(event func(policyTransitionMonitor)) {
+func (monitor *pendingPolicyMonitor) dispatch(event func(policyTransitionMonitor), transition *policyTransition) {
 	monitor.mutex.Lock()
 	defer monitor.mutex.Unlock()
 
@@ -76,21 +89,25 @@ func (monitor *pendingPolicyMonitor) dispatch(event func(policyTransitionMonitor
 	}
 
 	monitor.pending = append(monitor.pending, event)
+	if transition != nil {
+		monitor.pendingTransitions = append(monitor.pendingTransitions, *transition)
+	}
 }
 
 // enqueue buffers or forwards a policy transition.
 func (monitor *pendingPolicyMonitor) enqueue(event policyTransition) {
-	monitor.dispatch(func(target policyTransitionMonitor) { target.enqueue(event) })
+	monitor.dispatch(func(target policyTransitionMonitor) { target.enqueue(event) }, &event)
 }
 
 // notice buffers or forwards a watch notice.
 func (monitor *pendingPolicyMonitor) notice(message string) {
-	monitor.dispatch(func(target policyTransitionMonitor) { target.notice(message) })
+	monitor.dispatch(func(target policyTransitionMonitor) { target.notice(message) }, nil)
 }
 
 // watchGap buffers or forwards a missed-policy observation.
 func (monitor *pendingPolicyMonitor) watchGap(cgu, reason string) {
 	observedAt := time.Now().UTC()
+	transition := policyTransition{CGU: cgu, Policy: "watch-gap", ObservedAt: observedAt, Status: "gap", Reason: reason}
 
 	monitor.dispatch(func(target policyTransitionMonitor) {
 		if timed, ok := target.(interface {
@@ -102,7 +119,7 @@ func (monitor *pendingPolicyMonitor) watchGap(cgu, reason string) {
 		}
 
 		markPolicyObservationGap(target, cgu, reason)
-	})
+	}, &transition)
 }
 
 // commit forwards buffered events in order and sends future events directly to the target.
@@ -110,11 +127,16 @@ func (monitor *pendingPolicyMonitor) commit() {
 	monitor.mutex.Lock()
 	defer monitor.mutex.Unlock()
 
+	if target, ok := monitor.target.(interface{ predeclareTransitions([]policyTransition) }); ok {
+		target.predeclareTransitions(monitor.pendingTransitions)
+	}
+
 	for _, event := range monitor.pending {
 		event(monitor.target)
 	}
 
 	monitor.pending = nil
+	monitor.pendingTransitions = nil
 	monitor.committed = true
 }
 
@@ -124,5 +146,6 @@ func (monitor *pendingPolicyMonitor) discard() {
 	defer monitor.mutex.Unlock()
 
 	monitor.pending = nil
+	monitor.pendingTransitions = nil
 	monitor.discarded = true
 }
