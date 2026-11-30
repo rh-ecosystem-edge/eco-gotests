@@ -136,10 +136,17 @@ These inputs are specific to the O-RAN test suite.
 * `ECO_CNF_RAN_O2IMS_TOKEN`: Token for authenticating with the O2IMS API (used when OAuth is not configured). The security hardening test that verifies `o2ims-reader` RBAC (89915) requires OAuth client credentials and is skipped when only a bearer token is configured.
 * `ECO_CNF_RAN_O2IMS_MUST_GATHER_IMAGE`: Image used to collect O2IMS must-gather data on the hub after a failed test.
 * `ECO_CNF_RAN_CLUSTER_TEMPLATE_AFFIX`: Version-dependent affix for naming ClusterTemplates and O-RAN resources.
+* `ECO_CNF_RAN_CLUSTER_TEMPLATE_NAMESPACE`: Optional namespace containing the ClusterTemplates. When unset, the suite uses `<templateName>-<ECO_CNF_RAN_CLUSTER_TEMPLATE_AFFIX>`. Set this for templates stored in a different namespace.
 * `ECO_CNF_RAN_PROVISIONING_REQUEST_URL`: Raw HTTPS URL to a site-config ProvisioningRequest YAML (preferred for Jenkins/container runs). When set, the suite fetches the YAML and uses it as the basis for test ProvisioningRequests (overriding `metadata.name` and `templateVersion` per test case). Cleartext `http` URLs and HTTPS-to-HTTP redirects are rejected. Uses `ECO_CNF_RAN_SKIP_TLS_VERIFY` when the remote CA is not trusted.
 * `ECO_CNF_RAN_PROVISIONING_REQUEST_PATH`: Optional local path to a site-config ProvisioningRequest YAML. Used when URL is unset. Same loading behavior as the URL input.
 * `ECO_CNF_RAN_MOCK_SMO_NAMESPACE`: Namespace where the mock SMO is deployed.
 * `ECO_CNF_RAN_MOCK_SMO_SUBDOMAIN`: Subdomain for the mock SMO route (the SMO registered in the inventory CR).
+
+For grouped inputs, the source ProvisioningRequest's `templateName` and `templateVersion` identify the
+ClusterTemplate used for topology discovery. Installer roles for named groups are resolved from that template's
+`hwMgmtDefaults.nodeGroupData`; explicit input roles take precedence. Legacy `master`/`worker` group names and flat
+`nodes` input remain supported. An unresolved or unsupported role fails validation rather than classifying an
+unknown worker group as control-plane nodes. Keep the source request and selected test template family aligned.
 
 ### Running the RAN test suites
 

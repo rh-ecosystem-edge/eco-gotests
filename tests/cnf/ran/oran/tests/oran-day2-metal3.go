@@ -240,7 +240,7 @@ func getHardwareProfilesByRole(prBuilder *oran.ProvisioningRequestBuilder) map[s
 
 	clusterTemplateName := fmt.Sprintf("%s.%s",
 		prBuilder.Definition.Spec.TemplateName, prBuilder.Definition.Spec.TemplateVersion)
-	clusterTemplateNamespace := prBuilder.Definition.Spec.TemplateName + "-" + RANConfig.ClusterTemplateAffix
+	clusterTemplateNamespace := helper.GetClusterTemplateNamespace(prBuilder.Definition.Spec.TemplateName)
 
 	clusterTemplate, err := oran.PullClusterTemplate(HubAPIClient, clusterTemplateName, clusterTemplateNamespace)
 	Expect(err).ToNot(HaveOccurred(), "Failed to pull ClusterTemplate %s", clusterTemplateName)
