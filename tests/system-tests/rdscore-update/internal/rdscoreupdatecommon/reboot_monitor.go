@@ -24,12 +24,15 @@ type rebootMonitor struct {
 	spoke     *clients.Settings
 	nodes     []corev1.Node
 	baselines map[string]nodeBootSnapshot
+	gaps      map[string]bool
 	events    chan policyTransition
 	done      chan struct{}
 	cancel    context.CancelFunc
 	results   []RebootObservation
 	mutex     sync.Mutex
 	notices   []string
+	watchGaps []time.Time
+	dropped   []policyTransition
 }
 
 // startRebootMonitor captures boot baselines for all spoke nodes and starts a background observation worker.
@@ -59,7 +62,7 @@ func startRebootMonitor(ctx context.Context, spoke *clients.Settings, cluster st
 
 	monitorCtx, monitorCancel := context.WithCancel(ctx)
 	monitor := &rebootMonitor{
-		cluster: cluster, spoke: spoke, nodes: nodes, baselines: baselines,
+		cluster: cluster, spoke: spoke, nodes: nodes, baselines: baselines, gaps: make(map[string]bool),
 		events: make(chan policyTransition, 4096), done: make(chan struct{}), cancel: monitorCancel,
 	}
 
@@ -70,12 +73,31 @@ func startRebootMonitor(ctx context.Context, spoke *clients.Settings, cluster st
 	return monitor, nil
 }
 
-// enqueue submits a policy transition for observation, recording a notice if the queue is full.
+// enqueue submits a policy transition and preserves dropped events as unknown if the queue is full.
 func (monitor *rebootMonitor) enqueue(event policyTransition) {
+	monitor.mutex.Lock()
+	if event.Status == "gap" {
+		monitor.watchGaps = append(monitor.watchGaps, event.ObservedAt)
+	}
+
 	select {
 	case monitor.events <- event:
+		monitor.mutex.Unlock()
 		klog.Infof("Queued reboot observation for CGU %q policy %q (%s)", event.CGU, event.Policy, event.Status)
 	default:
+		if event.Status != "gap" {
+			monitor.watchGaps = append(monitor.watchGaps, event.ObservedAt)
+		}
+
+		event.Status = "unknown"
+		if event.Reason == "" {
+			event.Reason = "reboot observation queue was full"
+		} else {
+			event.Reason += "; reboot observation queue was full"
+		}
+
+		monitor.dropped = append(monitor.dropped, event)
+		monitor.mutex.Unlock()
 		monitor.notice(fmt.Sprintf("reboot observation queue is full for CGU %s policy %s", event.CGU, event.Policy))
 	}
 }
@@ -90,14 +112,14 @@ func (monitor *rebootMonitor) notice(message string) {
 }
 
 // collect processes queued transitions until the event channel closes, capturing spoke node histories as needed.
-// It records skipped or unknown transitions without taking snapshots and signals completion when it exits.
+// It records skipped, unknown, or gap transitions without taking snapshots and signals completion when it exits.
 func (monitor *rebootMonitor) collect(ctx context.Context) {
 	defer close(monitor.done)
 
 	for event := range monitor.events {
 		klog.Infof("Collecting reboot observation for CGU %q policy %q (%s)", event.CGU, event.Policy, event.Status)
 
-		if event.Status == "skipped" || event.Status == "unknown" {
+		if event.Status == "skipped" || event.Status == "unknown" || event.Status == "gap" {
 			monitor.recordUnobserved(event)
 
 			continue
@@ -107,8 +129,16 @@ func (monitor *rebootMonitor) collect(ctx context.Context) {
 	}
 }
 
-// recordUnobserved records a skipped or unknown policy transition for every monitored node.
+// recordUnobserved records a skipped or unknown policy transition and marks affected baselines as incomplete.
 func (monitor *rebootMonitor) recordUnobserved(event policyTransition) {
+	if event.Status == "gap" {
+		event.Status = "unknown"
+	}
+
+	if event.Status == "unknown" && monitor.gaps == nil {
+		monitor.gaps = make(map[string]bool)
+	}
+
 	klog.Infof("Recording %s reboot observations for %d nodes for CGU %q policy %q: %s",
 		event.Status, len(monitor.nodes), event.CGU, event.Policy, event.Reason)
 
@@ -117,6 +147,10 @@ func (monitor *rebootMonitor) recordUnobserved(event policyTransition) {
 			Cluster: monitor.cluster, CGU: event.CGU, Policy: event.Policy, Node: node.Name,
 			Status: event.Status, Confidence: "unknown", PolicyObserved: event.ObservedAt, Error: event.Reason,
 		})
+
+		if event.Status == "unknown" {
+			monitor.gaps[node.Name] = true
+		}
 	}
 
 	if event.Status == "unknown" {
@@ -138,19 +172,43 @@ func (monitor *rebootMonitor) recordSnapshots(event policyTransition, snapshots 
 			Status: "ok", Confidence: "approximate", From: before.CapturedAt, PolicyObserved: event.ObservedAt,
 		}
 
-		if result.err != nil {
+		switch {
+		case result.err != nil:
 			observation.Status = "unknown"
 			observation.Confidence = "unknown"
 			observation.Error = result.err.Error()
 			monitor.notice(fmt.Sprintf("Reboot count for node %s, CGU %s, policy %s is unknown: %v",
 				node.Name, event.CGU, event.Policy, result.err))
-		} else {
+		case monitor.gaps[node.Name] || monitor.crossesWatchGap(before.CapturedAt, result.snapshot.CapturedAt):
+			observation.To = result.snapshot.CapturedAt
+			observation.Status = "unknown"
+			observation.Confidence = "unknown"
+			observation.Error = "a policy transition may have been missed between reboot snapshots"
+			monitor.notice(fmt.Sprintf("Reboot observation for node %s, CGU %s, policy %s is unknown: %s",
+				node.Name, event.CGU, event.Policy, observation.Error))
+			monitor.baselines[node.Name] = result.snapshot
+			delete(monitor.gaps, node.Name)
+		default:
 			monitor.applySnapshot(&observation, before, result.snapshot)
 			monitor.baselines[node.Name] = result.snapshot
 		}
 
 		monitor.results = append(monitor.results, observation)
 	}
+}
+
+// crossesWatchGap reports whether a watch or queue gap occurred between two node snapshots.
+func (monitor *rebootMonitor) crossesWatchGap(from, to time.Time) bool {
+	monitor.mutex.Lock()
+	defer monitor.mutex.Unlock()
+
+	for _, gap := range monitor.watchGaps {
+		if !gap.Before(from) && !gap.After(to) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // applySnapshot populates observation with the reboot count between before and after snapshots.
@@ -201,6 +259,14 @@ func (monitor *rebootMonitor) finish(ctx context.Context) ([]RebootObservation, 
 		monitor.notice(fmt.Sprintf("Timed out waiting for reboot observations: %v", ctx.Err()))
 		monitor.cancel()
 		<-monitor.done
+	}
+
+	monitor.mutex.Lock()
+	dropped := append([]policyTransition(nil), monitor.dropped...)
+	monitor.mutex.Unlock()
+
+	for _, event := range dropped {
+		monitor.recordUnobserved(event)
 	}
 
 	monitor.mutex.Lock()
