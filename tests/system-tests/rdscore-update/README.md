@@ -48,13 +48,16 @@ pre-caching may already have started before the suite inspects a reused CGU.
 Configured CGUs must be in execution order: a CGU listed as a blocker must appear earlier in the list. All staged CGUs
 must select only the configured spoke. Each CGU has its own remediation timeout plus a three-minute observation grace
 period; the grace period does not change TALM's timeout.
-The workflow validates proposed targets before staging, then checks them again after waiting for blockers, immediately
-before enablement, and after the enable write. It revalidates targets and blockers if the CGU identity or spec changes.
-If the post-enable check fails, remediation may already have started; the check detects changes but cannot prevent or
-roll back them. Cluster selectors use ManagedCluster labels, which can change between checks. Use explicit cluster
-names when selectors are not needed.
+The workflow validates proposed targets before staging, then checks them again after waiting for blockers and immediately
+before enablement. After enablement, it checks TALM's recorded targets when available and otherwise checks the live
+selector. If the live selector no longer matches the spoke and a configured CGU action may have changed it, the workflow
+waits for recorded targets and checks them during the watch; if targets remain unverifiable at completion, the workflow
+fails. It revalidates targets and blockers if the CGU identity or spec changes. Post-enable checks detect changes but
+cannot prevent or roll back remediation that may already have started. Cluster selectors use ManagedCluster labels,
+which can change between checks. Use explicit cluster names when selectors are not needed.
 
-The suite preserves fields omitted from an existing CGU. When either target selection field is supplied, it replaces
+The suite preserves fields omitted from an existing CGU. An omitted `managed_policies` inherits a nonempty existing
+list; an explicit empty list is rejected. When either target selection field is supplied, it replaces
 the entire cluster selection, including any legacy `clusterSelector`, with the configured clusters and selectors.
 It does not change the spec of an enabled CGU; use a disabled CGU for changes. Duplicate names in the same namespace
 are rejected. For example:

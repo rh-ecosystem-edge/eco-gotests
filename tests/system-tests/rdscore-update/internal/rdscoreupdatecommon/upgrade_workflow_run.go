@@ -249,7 +249,7 @@ func runConfiguredCGUAttempt(
 	klog.Infof("Enabling CGU %s; waiting up to %s (including %s grace)", key, timeout, cguTimeoutGrace)
 
 	if err := enableValidatedCGU(watchCtx, hub, current, clusterName); err != nil {
-		if errors.Is(err, errCGURequiresRevalidation) {
+		if errors.Is(err, errCGURequiresRevalidation) || errors.Is(err, errCGUEnableNotApplied) {
 			pending.discard()
 		} else {
 			pending.commit()
@@ -263,12 +263,14 @@ func runConfiguredCGUAttempt(
 		return result, err
 	}
 
-	if err := validateEnabledCGU(watchCtx, hub, current, clusterName); err != nil {
+	validationErr := validateEnabledCGU(watchCtx, hub, current, clusterName)
+	if validationErr != nil && !errors.Is(validationErr, errCGUTargetEvidencePending) {
 		pending.commit()
 		cancel()
 		<-resultChannel
 
-		err = fmt.Errorf("CGU %s was enabled, but post-enable validation failed; remediation may have started: %w", key, err)
+		err = fmt.Errorf("CGU %s was enabled, but post-enable validation failed; remediation may have started: %w",
+			key, validationErr)
 		result.Error = err.Error()
 		klog.Error(err)
 
@@ -280,6 +282,16 @@ func runConfiguredCGUAttempt(
 	result = <-resultChannel
 	if result.Status != "succeeded" {
 		return result, fmt.Errorf("CGU %s did not succeed: %s (%s): %s", key, result.Error, result.Reason, result.Message)
+	}
+
+	if errors.Is(validationErr, errCGUTargetEvidencePending) && !result.targetsVerified {
+		if err := validateEnabledCGU(watchCtx, hub, current, clusterName); err != nil {
+			err = fmt.Errorf("CGU %s succeeded, but its targets could not be verified: %w", key, err)
+			result.Status = "failed"
+			result.Error = err.Error()
+
+			return result, err
+		}
 	}
 
 	klog.Infof("CGU %s completed successfully for spoke %q", key, clusterName)
@@ -332,7 +344,7 @@ func prepareConfiguredCGU(
 	return current, timeout, nil
 }
 
-// validateEnabledCGU checks the enabled object's identity, spec, and freshly resolved targets after the enable write.
+// validateEnabledCGU checks the enabled object's identity, spec, and available target evidence after the enable write.
 // It reports an error when the object or targets changed; the check cannot prevent remediation already started.
 func validateEnabledCGU(
 	ctx context.Context, hub *clients.Settings, validated *cguv1alpha1.ClusterGroupUpgrade, clusterName string) error {
@@ -340,10 +352,6 @@ func validateEnabledCGU(
 
 	current, err := getWorkflowCGU(ctx, hub, key)
 	if err != nil {
-		return err
-	}
-
-	if err := validateCGUTargetsOnHub(ctx, hub, current, clusterName); err != nil {
 		return err
 	}
 
@@ -360,7 +368,7 @@ func validateEnabledCGU(
 		return fmt.Errorf("enabled CGU %s no longer matches its validated identity or spec", key)
 	}
 
-	return nil
+	return validateEnabledCGUTargets(ctx, hub, current, clusterName)
 }
 
 // getWorkflowCGU reads the CGU identified by key from the hub, retrying transient errors.

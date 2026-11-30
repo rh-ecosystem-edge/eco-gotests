@@ -790,6 +790,46 @@ func TestEnableValidatedCGURecoversUncertainPatch(t *testing.T) {
 	require.Equal(t, 1, patches)
 }
 
+// TestCGUForbiddenEnableObservations retains observations only when an earlier enable result was uncertain.
+func TestCGUForbiddenEnableObservations(t *testing.T) {
+	for _, uncertainFirst := range []bool{false, true} {
+		t.Run(map[bool]string{false: "forbidden", true: "uncertain then forbidden"}[uncertainFirst], func(t *testing.T) {
+			current := testValidatedCGU()
+			patches := 0
+			hub := testCGUHub(current.DeepCopy(), interceptor.Funcs{Patch: func(
+				_ context.Context, _ client.WithWatch, _ client.Object, _ client.Patch, _ ...client.PatchOption) error {
+				patches++
+				if uncertainFirst && patches == 1 {
+					return apierrors.NewTimeoutError("response lost", 1)
+				}
+
+				return apierrors.NewForbidden(schema.GroupResource{Group: "ran.openshift.io", Resource: "clustergroupupgrades"},
+					current.Name, errors.New("patch denied"))
+			}})
+			scheme := runtime.NewScheme()
+			require.NoError(t, cguv1alpha1.AddToScheme(scheme))
+			hub.Interface = dynamicfake.NewSimpleDynamicClient(scheme, current.DeepCopy())
+			monitor := &rebootMonitor{events: make(chan policyTransition, 8)}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+
+			_, err := runConfiguredCGUAttempt(ctx, hub,
+				rdscoreupdateconfig.Upgrade{Name: current.Name, Namespace: current.Namespace}, "spoke",
+				&policyObservationMonitors{reboots: monitor})
+			require.True(t, apierrors.IsForbidden(err))
+
+			if uncertainFirst {
+				require.Equal(t, 2, patches)
+				require.NotEmpty(t, monitor.events, "unknown write outcome must preserve observations")
+			} else {
+				require.Equal(t, 1, patches)
+				require.Empty(t, monitor.events, "rejected enable must discard observations")
+			}
+		})
+	}
+}
+
 // TestEnableValidatedCGUConflictRevalidates checks a spec change between the enable read and patch.
 func TestEnableValidatedCGUConflictRevalidates(t *testing.T) {
 	validated := testValidatedCGU()
@@ -894,6 +934,56 @@ func TestStageCGURejectsUnsafeCandidates(t *testing.T) {
 
 			require.ErrorContains(t, stageCGU(t.Context(), hub, upgrade, "spoke"), test.errorText)
 			require.Zero(t, writes)
+		})
+	}
+}
+
+// TestStageCGUManagedPolicies rejects empty policies while preserving or replacing nonempty inherited policies.
+func TestStageCGUManagedPolicies(t *testing.T) {
+	tests := map[string]struct {
+		existing   []string
+		configured []string
+		want       []string
+		wantError  bool
+	}{
+		"explicit empty":  {existing: []string{"policy-a"}, configured: []string{}, wantError: true},
+		"empty inherited": {wantError: true},
+		"inherit":         {existing: []string{"policy-a"}, want: []string{"policy-a"}},
+		"replace":         {existing: []string{"policy-a"}, configured: []string{"policy-b"}, want: []string{"policy-b"}},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			current := testValidatedCGU()
+			current.Spec.ManagedPolicies = test.existing
+			patches := 0
+			hub := testCGUHub(current.DeepCopy(), interceptor.Funcs{Patch: func(
+				ctx context.Context, fakeClient client.WithWatch, object client.Object, patch client.Patch,
+				opts ...client.PatchOption) error {
+				patches++
+
+				return fakeClient.Patch(ctx, object, patch, opts...)
+			}})
+			upgrade := rdscoreupdateconfig.Upgrade{Name: current.Name, Namespace: current.Namespace,
+				ManagedPolicies: test.configured, TimeoutMinutes: 11}
+
+			err := stageCGU(t.Context(), hub, upgrade, "spoke")
+			if test.wantError {
+				require.ErrorContains(t, err, "must have at least one managed policy")
+				require.Zero(t, patches)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, 1, patches)
+			}
+
+			actual, err := getWorkflowCGU(t.Context(), hub, client.ObjectKeyFromObject(current))
+			require.NoError(t, err)
+
+			if test.wantError {
+				require.Equal(t, current.Spec.ManagedPolicies, actual.Spec.ManagedPolicies)
+			} else {
+				require.Equal(t, test.want, actual.Spec.ManagedPolicies)
+			}
 		})
 	}
 }
@@ -1004,6 +1094,256 @@ func TestCGUTargetsRecheckedAroundEnable(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestEnabledCGUTargetEvidence checks target validation after CGU label actions change the live selector.
+func TestEnabledCGUTargetEvidence(t *testing.T) {
+	tests := map[string]struct {
+		plan        [][]string
+		clusters    []cguv1alpha1.ClusterState
+		started     bool
+		labelAction bool
+		afterAction bool
+		otherTarget bool
+		wantError   string
+		pending     bool
+	}{
+		"recorded plan":     {plan: [][]string{{"spoke"}}, started: true, labelAction: true},
+		"already compliant": {clusters: []cguv1alpha1.ClusterState{{Name: "spoke"}}, started: true, labelAction: true},
+		"plan includes another cluster": {
+			plan: [][]string{{"spoke", "other"}}, started: true, labelAction: true, wantError: "other",
+		},
+		"awaiting target status":                  {labelAction: true, pending: true},
+		"awaiting after-completion status":        {afterAction: true, pending: true},
+		"other live target after action":          {labelAction: true, otherTarget: true, pending: true},
+		"no matching target without label action": {started: true, wantError: "requires only spoke"},
+		"disabled plan is stale":                  {plan: [][]string{{"spoke"}}, wantError: "requires only spoke"},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			validated := testValidatedCGU()
+			validated.Spec.Clusters = nil
+
+			validated.Spec.ClusterLabelSelectors = []metav1.LabelSelector{{MatchLabels: map[string]string{"upgrade": "yes"}}}
+			if test.labelAction {
+				validated.Spec.Actions.BeforeEnable = &cguv1alpha1.BeforeEnable{RemoveClusterLabels: []string{"upgrade"}}
+			}
+
+			if test.afterAction {
+				validated.Spec.Actions.AfterCompletion = &cguv1alpha1.AfterCompletion{AddClusterLabels: map[string]string{
+					"upgrade": "complete",
+				}}
+			}
+
+			current := validated.DeepCopy()
+			enabled := true
+			current.Spec.Enable = &enabled
+			current.Status.RemediationPlan = test.plan
+
+			current.Status.Clusters = test.clusters
+			if test.started {
+				current.Status.Status.StartedAt = metav1.Now()
+			}
+
+			hub := testCGUHub(current, interceptor.Funcs{})
+
+			if test.otherTarget {
+				other := &clusterv1.ManagedCluster{ObjectMeta: metav1.ObjectMeta{
+					Name: "other", Labels: map[string]string{"upgrade": "yes"},
+				}}
+				require.NoError(t, hub.Client.Create(t.Context(), other))
+			}
+
+			err := validateEnabledCGU(t.Context(), hub, validated, "spoke")
+
+			switch {
+			case test.pending:
+				require.ErrorIs(t, err, errCGUTargetEvidencePending)
+			case test.wantError != "":
+				require.ErrorContains(t, err, test.wantError)
+			default:
+				require.NoError(t, err)
+			}
+
+			if test.pending || test.wantError == "" {
+				uncertain := true
+				require.NoError(t, enableValidatedCGUOnce(t.Context(), hub, validated, &uncertain, "spoke"))
+			}
+		})
+	}
+}
+
+// TestCGUSelectorCheckedBeforeEnable ensures actions cannot bypass the pre-enable target check.
+func TestCGUSelectorCheckedBeforeEnable(t *testing.T) {
+	current := testValidatedCGU()
+	current.Spec.Clusters = nil
+	current.Spec.ClusterLabelSelectors = []metav1.LabelSelector{{MatchLabels: map[string]string{"upgrade": "yes"}}}
+	current.Spec.Actions.BeforeEnable = &cguv1alpha1.BeforeEnable{RemoveClusterLabels: []string{"upgrade"}}
+	hub := testCGUHub(current.DeepCopy(), interceptor.Funcs{})
+	uncertain := false
+
+	err := enableValidatedCGUOnce(t.Context(), hub, current, &uncertain, "spoke")
+	require.ErrorContains(t, err, "requires only spoke")
+	actual, err := getWorkflowCGU(t.Context(), hub, client.ObjectKeyFromObject(current))
+	require.NoError(t, err)
+	require.False(t, *actual.Spec.Enable)
+}
+
+// TestEnabledCGURecordedTargetsInWatch catches extra targets that appear after the post-enable check.
+func TestEnabledCGURecordedTargetsInWatch(t *testing.T) {
+	current := testValidatedCGU()
+	enabled := true
+	current.Spec.Enable = &enabled
+	current.Status.Status.StartedAt = metav1.Now()
+	current.Status.RemediationPlan = [][]string{{"spoke", "other"}}
+	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(current)
+	require.NoError(t, err)
+
+	monitor := &rebootMonitor{events: make(chan policyTransition, 8)}
+	tracker := &policyTracker{key: "default/upgrade", cluster: "spoke", uid: current.UID,
+		policies: []string{"policy-a"}, reported: make(map[string]bool), monitor: monitor}
+	result, done := tracker.observeObject(object)
+	require.True(t, done)
+	require.Equal(t, "failed", result.Status)
+	require.Contains(t, result.Error, "other")
+}
+
+// TestCGURemembersObservedTargets preserves target evidence even if a later status omits the plan.
+func TestCGURemembersObservedTargets(t *testing.T) {
+	current := testValidatedCGU()
+	enabled := true
+	current.Spec.Enable = &enabled
+	current.Status.Status.StartedAt = metav1.Now()
+	current.Status.RemediationPlan = [][]string{{"spoke"}}
+	monitor := &rebootMonitor{events: make(chan policyTransition, 8)}
+	tracker := &policyTracker{key: "default/upgrade", cluster: "spoke", uid: current.UID,
+		policies: []string{"policy-a"}, reported: make(map[string]bool), monitor: monitor}
+	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(current)
+	require.NoError(t, err)
+
+	_, done := tracker.observeObject(object)
+	require.False(t, done)
+
+	current.Status.RemediationPlan = nil
+	current.Status.Status.CompletedAt = metav1.Now()
+	current.Status.Conditions = []metav1.Condition{{Type: "Succeeded", Status: metav1.ConditionTrue}}
+	object, err = runtime.DefaultUnstructuredConverter.ToUnstructured(current)
+	require.NoError(t, err)
+
+	result, done := tracker.observeObject(object)
+	require.True(t, done)
+	require.Equal(t, "succeeded", result.Status)
+	require.True(t, result.targetsVerified)
+}
+
+// TestCGUWaitsForTargetEvidence checks that deferred target verification resolves or fails at completion.
+func TestCGUWaitsForTargetEvidence(t *testing.T) {
+	tests := map[string]struct{ watchEvidence, readEvidence bool }{
+		"missing at completion":    {},
+		"recorded during watch":    {watchEvidence: true},
+		"recorded after the watch": {readEvidence: true},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			current, hub := testCGUDeferredTargetHub(t, test.watchEvidence, test.readEvidence)
+			monitor := &rebootMonitor{events: make(chan policyTransition, 8)}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+
+			result, err := runConfiguredCGUAttempt(ctx, hub,
+				rdscoreupdateconfig.Upgrade{Name: current.Name, Namespace: current.Namespace}, "spoke",
+				&policyObservationMonitors{reboots: monitor})
+			if test.watchEvidence || test.readEvidence {
+				require.NoError(t, err)
+				require.Equal(t, "succeeded", result.Status)
+			} else {
+				require.ErrorContains(t, err, "targets could not be verified")
+				require.Equal(t, "failed", result.Status)
+			}
+		})
+	}
+}
+
+// testCGUDeferredTargetHub simulates TALM removing a selector label before publishing its terminal status.
+func testCGUDeferredTargetHub(
+	t *testing.T, watchEvidence, readEvidence bool) (*cguv1alpha1.ClusterGroupUpgrade, *clients.Settings) {
+	t.Helper()
+
+	current := testValidatedCGU()
+	current.Spec.Clusters = nil
+	current.Spec.ClusterLabelSelectors = []metav1.LabelSelector{{MatchLabels: map[string]string{"upgrade": "yes"}}}
+	current.Spec.Actions.BeforeEnable = &cguv1alpha1.BeforeEnable{RemoveClusterLabels: []string{"upgrade"}}
+	cguReads := 0
+
+	var hub *clients.Settings
+
+	hub = testCGUHub(current.DeepCopy(), interceptor.Funcs{
+		Get: func(ctx context.Context, fakeClient client.WithWatch, key client.ObjectKey, object client.Object,
+			opts ...client.GetOption) error {
+			if err := fakeClient.Get(ctx, key, object, opts...); err != nil {
+				return err
+			}
+
+			if cgu, ok := object.(*cguv1alpha1.ClusterGroupUpgrade); ok {
+				cguReads++
+				if readEvidence && cguReads >= 4 {
+					cgu.Status.Status.StartedAt = metav1.Now()
+					cgu.Status.RemediationPlan = [][]string{{"spoke"}}
+				}
+			}
+
+			return nil
+		},
+		Patch: func(ctx context.Context, fakeClient client.WithWatch, object client.Object, patch client.Patch,
+			opts ...client.PatchOption) error {
+			if err := fakeClient.Patch(ctx, object, patch, opts...); err != nil {
+				return err
+			}
+
+			spoke := &clusterv1.ManagedCluster{}
+			if err := fakeClient.Get(ctx, client.ObjectKey{Name: "spoke"}, spoke); err != nil {
+				return err
+			}
+
+			spoke.Labels = nil
+			if err := fakeClient.Update(ctx, spoke); err != nil {
+				return err
+			}
+
+			finished := current.DeepCopy()
+			enabled := true
+			finished.Spec.Enable = &enabled
+			finished.Status.Status.StartedAt = metav1.Now()
+			finished.Status.Status.CompletedAt = metav1.Now()
+
+			finished.Status.Conditions = []metav1.Condition{{Type: "Succeeded", Status: metav1.ConditionTrue}}
+			if watchEvidence {
+				finished.Status.RemediationPlan = [][]string{{"spoke"}}
+			}
+
+			contents, err := runtime.DefaultUnstructuredConverter.ToUnstructured(finished)
+			if err != nil {
+				return err
+			}
+
+			_, err = hub.Interface.Resource(cguv1alpha1.SchemeGroupVersion.WithResource("clustergroupupgrades")).
+				Namespace(current.Namespace).Update(ctx, &unstructured.Unstructured{Object: contents}, metav1.UpdateOptions{})
+
+			return err
+		},
+	})
+	scheme := runtime.NewScheme()
+	require.NoError(t, cguv1alpha1.AddToScheme(scheme))
+	hub.Interface = dynamicfake.NewSimpleDynamicClient(scheme, current.DeepCopy())
+	spoke := &clusterv1.ManagedCluster{}
+	require.NoError(t, hub.Client.Get(t.Context(), client.ObjectKey{Name: "spoke"}, spoke))
+	spoke.Labels = map[string]string{"upgrade": "yes"}
+	require.NoError(t, hub.Client.Update(t.Context(), spoke))
+
+	return current, hub
 }
 
 // testTargetCheckHub changes another ManagedCluster's labels at the selected phase of enablement.

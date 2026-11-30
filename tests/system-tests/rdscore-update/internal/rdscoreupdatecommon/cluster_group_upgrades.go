@@ -23,7 +23,10 @@ const (
 	cguRetryTimeout  = 2 * time.Minute
 )
 
-var errCGURequiresRevalidation = errors.New("CGU identity or spec changed after validation")
+var (
+	errCGURequiresRevalidation = errors.New("CGU identity or spec changed after validation")
+	errCGUEnableNotApplied     = errors.New("CGU enable patch was rejected")
+)
 
 type cguCandidateValidator func(
 	context.Context, *cguv1alpha1.ClusterGroupUpgrade, *cguv1alpha1.ClusterGroupUpgrade) error
@@ -300,18 +303,23 @@ func enableValidatedCGUOnce(
 		return changedValidatedCGU(key, *uncertainAttempt)
 	}
 
+	if enabled {
+		if err := validateEnabledCGUTargets(ctx, hub, current, clusterName); err != nil &&
+			!errors.Is(err, errCGUTargetEvidencePending) {
+			return fmt.Errorf("target validation failed after an enable request with an uncertain outcome: %w", err)
+		}
+
+		klog.Infof("Confirmed an earlier enable attempt succeeded for CGU %s", key)
+
+		return nil
+	}
+
 	if err := validateCGUTargetsOnHub(ctx, hub, current, clusterName); err != nil {
 		if *uncertainAttempt {
 			return fmt.Errorf("target validation failed after an enable request with an uncertain outcome: %w", err)
 		}
 
-		return fmt.Errorf("checking CGU targets immediately before or after enablement: %w", err)
-	}
-
-	if enabled {
-		klog.Infof("Confirmed an earlier enable attempt succeeded for CGU %s", key)
-
-		return nil
+		return fmt.Errorf("checking CGU targets immediately before enablement: %w", err)
 	}
 
 	if err := validateCGUNotStarted(current); err != nil {
@@ -326,6 +334,10 @@ func enableValidatedCGUOnce(
 	klog.V(90).Infof("Enabling validated CGU %s at resource version %q", key, current.ResourceVersion)
 
 	if err := hub.Client.Patch(ctx, updated, patch); err != nil {
+		if apierrors.IsForbidden(err) && !*uncertainAttempt {
+			return fmt.Errorf("%w for %s: %w", errCGUEnableNotApplied, key, err)
+		}
+
 		if isRetryableAPIError(err) && !apierrors.IsConflict(err) {
 			*uncertainAttempt = true
 		}
