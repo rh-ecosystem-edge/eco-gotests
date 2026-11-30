@@ -25,12 +25,15 @@ const (
 
 // ApplyClusterGroupUpgrade creates a CGU or updates configured fields on an existing disabled CGU.
 // Unspecified fields are preserved, except that configured cluster targeting replaces all existing selectors.
-// Conflicts and transient errors are retried until ctx or the timeout ends.
+// It requires a context, hub client, and valid upgrade configuration; it retries transient errors and returns
+// the final error if validation, an API operation, or the retry deadline fails.
 func ApplyClusterGroupUpgrade(
 	ctx context.Context, hubClient *clients.Settings, upgrade rdscoreupdateconfig.Upgrade) error {
 	return applyClusterGroupUpgrade(ctx, hubClient, upgrade, cguRetryInterval, cguRetryTimeout)
 }
 
+// applyClusterGroupUpgrade validates and applies an upgrade through hubClient using the supplied retry settings.
+// It returns the operation error, including the last retryable error when retries expire or the context ends.
 func applyClusterGroupUpgrade(
 	ctx context.Context, hubClient *clients.Settings, upgrade rdscoreupdateconfig.Upgrade,
 	interval, timeout time.Duration) error {
@@ -107,6 +110,8 @@ func applyClusterGroupUpgrade(
 	return nil
 }
 
+// newConfiguredCGUBuilder builds a CGU definition from upgrade using hubClient.
+// It returns the configured builder or an error if the builder or upgrade fields are invalid.
 func newConfiguredCGUBuilder(
 	hubClient *clients.Settings, upgrade rdscoreupdateconfig.Upgrade) (*cgu.CguBuilder, error) {
 	maxConcurrency := upgrade.MaxConcurrency
@@ -134,6 +139,8 @@ func newConfiguredCGUBuilder(
 	return builder, nil
 }
 
+// applyCGUOnce creates the configured CGU or patches its disabled existing definition through builder.
+// It returns a description of the operation or an error; a new CGU requires targets and managed policies.
 func applyCGUOnce(
 	ctx context.Context, builder *cgu.CguBuilder, upgrade rdscoreupdateconfig.Upgrade) (string, error) {
 	key := client.ObjectKey{Name: upgrade.Name, Namespace: upgrade.Namespace}
@@ -191,6 +198,7 @@ func applyCGUOnce(
 	return "updated", nil
 }
 
+// cguSpecChanged compares the serialized specs of two CGUs and returns whether they differ or a serialization error.
 func cguSpecChanged(current, updated *cguv1alpha1.ClusterGroupUpgrade) (bool, error) {
 	currentSpec, err := json.Marshal(current.Spec)
 	if err != nil {

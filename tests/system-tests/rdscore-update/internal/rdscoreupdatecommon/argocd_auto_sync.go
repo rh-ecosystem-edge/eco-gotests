@@ -23,7 +23,8 @@ type ArgoCDAutoSyncState struct {
 	restoreRequired   bool
 }
 
-// DisableArgoCDAutoSync disables auto-sync and records whether it needs to be restored.
+// DisableArgoCDAutoSync disables auto-sync for the configured application and records its original state.
+// It requires a Ginkgo context and non-nil state, and fails the spec if the application cannot be updated.
 func DisableArgoCDAutoSync(ctx SpecContext, syncState *ArgoCDAutoSyncState) {
 	Expect(syncState).NotTo(BeNil(), "Auto-sync state must be provided")
 	Expect(RDSCoreUpdateConfig).NotTo(BeNil())
@@ -63,6 +64,7 @@ func DisableArgoCDAutoSync(ctx SpecContext, syncState *ArgoCDAutoSyncState) {
 }
 
 // EnableArgoCDAutoSync restores auto-sync when the disable step changed it.
+// It requires the state initialized by DisableArgoCDAutoSync and fails the spec on an update error.
 func EnableArgoCDAutoSync(ctx SpecContext, syncState *ArgoCDAutoSyncState) {
 	Expect(syncState).NotTo(BeNil(), "Auto-sync state must be provided")
 	Expect(syncState.initialized).To(BeTrue(), "Run the auto-sync disable step first")
@@ -76,7 +78,8 @@ func EnableArgoCDAutoSync(ctx SpecContext, syncState *ArgoCDAutoSyncState) {
 	RestoreArgoCDAutoSync(ctx, syncState)
 }
 
-// RestoreArgoCDAutoSync restores auto-sync if it was disabled by the workflow.
+// RestoreArgoCDAutoSync restores auto-sync using the saved state, if the workflow disabled it.
+// It accepts nil or uninitialized state as a no-op and fails the spec if restoration fails.
 func RestoreArgoCDAutoSync(ctx SpecContext, syncState *ArgoCDAutoSyncState) {
 	klog.Infof("Restoring auto-sync for the clusters application")
 
@@ -88,6 +91,8 @@ func RestoreArgoCDAutoSync(ctx SpecContext, syncState *ArgoCDAutoSyncState) {
 	syncState.restoreRequired = false
 }
 
+// ensureApplicationAutoSync retries setting the requested state using an initialized application builder.
+// It fails the current Ginkgo spec if the update does not succeed within the context or retry timeout.
 func ensureApplicationAutoSync(ctx context.Context, syncState *ArgoCDAutoSyncState, enabled bool) {
 	GinkgoHelper()
 
@@ -107,6 +112,8 @@ func ensureApplicationAutoSync(ctx context.Context, syncState *ArgoCDAutoSyncSta
 			enabled, application.Namespace, application.Name)
 }
 
+// updateApplicationAutoSync reads, patches, and verifies the requested state using the initialized syncState.
+// It returns an error if the application cannot be read, patched, or verified.
 func updateApplicationAutoSync(ctx context.Context, syncState *ArgoCDAutoSyncState, enabled bool) error {
 	application, err := getApplication(ctx, syncState.builder)
 	if err != nil {
@@ -177,6 +184,7 @@ func updateApplicationAutoSync(ctx context.Context, syncState *ArgoCDAutoSyncSta
 	return nil
 }
 
+// getApplication reads the application identified by builder from the hub and returns it or an error.
 func getApplication(ctx context.Context, builder *argocd.ApplicationBuilder) (*unstructured.Unstructured, error) {
 	application := &unstructured.Unstructured{}
 	application.SetGroupVersionKind(builder.GetGVK())
@@ -193,6 +201,8 @@ func getApplication(ctx context.Context, builder *argocd.ApplicationBuilder) (*u
 	return application, nil
 }
 
+// applicationAutoSync reads an application's automated sync policy and returns its settings and enabled state.
+// It returns an error if the policy or its enabled field has an unexpected type.
 func applicationAutoSync(application *unstructured.Unstructured) (map[string]interface{}, bool, error) {
 	value, exists, err := unstructured.NestedFieldCopy(application.Object, "spec", "syncPolicy", "automated")
 	if err != nil {

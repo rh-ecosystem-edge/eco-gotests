@@ -33,13 +33,15 @@ type LabelChanges struct {
 	Remove []string
 }
 
-// SetManagedClusterLabels adds or updates labels on a ManagedCluster.
+// SetManagedClusterLabels adds or updates labels on the named ManagedCluster through hubClient.
+// It returns an error if validation or the update fails.
 func SetManagedClusterLabels(
 	ctx context.Context, hubClient *clients.Settings, clusterName string, labels map[string]string) error {
 	return UpdateManagedClusterLabels(ctx, hubClient, clusterName, LabelChanges{Set: labels})
 }
 
-// RemoveManagedClusterLabels removes label keys from a ManagedCluster. Missing keys are ignored.
+// RemoveManagedClusterLabels removes label keys from the named ManagedCluster through hubClient.
+// Missing keys are ignored; validation or update failures are returned as errors.
 func RemoveManagedClusterLabels(
 	ctx context.Context, hubClient *clients.Settings, clusterName string, keys []string) error {
 	return UpdateManagedClusterLabels(ctx, hubClient, clusterName, LabelChanges{Remove: keys})
@@ -48,12 +50,15 @@ func RemoveManagedClusterLabels(
 // UpdateManagedClusterLabels applies label additions, updates, and removals in a single optimistic-locking patch.
 // Transient errors and conflicts are retried for up to two minutes or until ctx is canceled, whichever occurs first.
 // Empty changes succeed without querying the cluster. Label values may be empty, but keys may not appear in both lists.
+// It requires a valid context, hub client, and cluster name, and returns a validation or update error if unsuccessful.
 func UpdateManagedClusterLabels(
 	ctx context.Context, hubClient *clients.Settings, clusterName string, changes LabelChanges) error {
 	return updateManagedClusterLabels(
 		ctx, hubClient, clusterName, changes, managedClusterLabelRetryInterval, managedClusterLabelRetryTimeout)
 }
 
+// updateManagedClusterLabels validates and applies changes to clusterName through hubClient with retries.
+// It returns an error when validation, an API operation, or the retry deadline fails.
 func updateManagedClusterLabels(
 	ctx context.Context, hubClient *clients.Settings, clusterName string, changes LabelChanges,
 	interval, timeout time.Duration) error {
@@ -135,6 +140,8 @@ func updateManagedClusterLabels(
 	return nil
 }
 
+// validateManagedClusterLabelUpdate checks the context, hub client, cluster name, and requested label changes.
+// It returns an error if an input is invalid or the context has already ended.
 func validateManagedClusterLabelUpdate(
 	ctx context.Context, hubClient *clients.Settings, clusterName string, changes LabelChanges) error {
 	if ctx == nil {
@@ -160,6 +167,8 @@ func validateManagedClusterLabelUpdate(
 	return nil
 }
 
+// validateLabelChanges checks Kubernetes label keys and values and rejects keys requested for both setting and removal.
+// It returns the first validation error, or nil for valid changes.
 func validateLabelChanges(changes LabelChanges) error {
 	for _, key := range sortedLabelKeys(changes.Set) {
 		if problems := content.IsLabelKey(key); len(problems) > 0 {
@@ -184,6 +193,7 @@ func validateLabelChanges(changes LabelChanges) error {
 	return nil
 }
 
+// sortedLabelKeys returns the keys of labels in alphabetical order.
 func sortedLabelKeys(labels map[string]string) []string {
 	keys := make([]string, 0, len(labels))
 	for key := range labels {
@@ -195,6 +205,8 @@ func sortedLabelKeys(labels map[string]string) []string {
 	return keys
 }
 
+// patchManagedClusterLabels reads the ManagedCluster identified by builder and applies changes with optimistic locking.
+// It returns whether a patch was applied and any read or patch error.
 func patchManagedClusterLabels(
 	ctx context.Context, builder *ocm.ManagedClusterBuilder, changes LabelChanges) (bool, error) {
 	cluster := builder.GetDefinition().DeepCopy()
@@ -248,6 +260,7 @@ func patchManagedClusterLabels(
 	return true, nil
 }
 
+// isRetryableAPIError reports whether err represents a conflict, temporary API failure, or transient network error.
 func isRetryableAPIError(err error) bool {
 	if apierrors.IsConflict(err) || apierrors.IsTooManyRequests(err) ||
 		apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) {

@@ -32,6 +32,8 @@ type rebootMonitor struct {
 	notices   []string
 }
 
+// startRebootMonitor captures boot baselines for all spoke nodes and starts a background observation worker.
+// It returns the monitor or an error if nodes cannot be listed or any baseline cannot be captured.
 func startRebootMonitor(ctx context.Context, spoke *clients.Settings, cluster string) (*rebootMonitor, error) {
 	requestCtx, cancel := context.WithTimeout(ctx, bootRequestTimeout)
 	nodes, err := listSpokeNodes(requestCtx, spoke)
@@ -68,6 +70,7 @@ func startRebootMonitor(ctx context.Context, spoke *clients.Settings, cluster st
 	return monitor, nil
 }
 
+// enqueue submits a policy transition for observation, recording a notice if the queue is full.
 func (monitor *rebootMonitor) enqueue(event policyTransition) {
 	select {
 	case monitor.events <- event:
@@ -77,6 +80,7 @@ func (monitor *rebootMonitor) enqueue(event policyTransition) {
 	}
 }
 
+// notice logs message as a warning and records it for the workflow report.
 func (monitor *rebootMonitor) notice(message string) {
 	klog.Warning(message)
 	monitor.mutex.Lock()
@@ -85,6 +89,8 @@ func (monitor *rebootMonitor) notice(message string) {
 	monitor.notices = append(monitor.notices, message)
 }
 
+// collect processes queued transitions until the event channel closes, capturing spoke node histories as needed.
+// It records skipped or unknown transitions without taking snapshots and signals completion when it exits.
 func (monitor *rebootMonitor) collect(ctx context.Context) {
 	defer close(monitor.done)
 
@@ -99,6 +105,7 @@ func (monitor *rebootMonitor) collect(ctx context.Context) {
 	}
 }
 
+// recordUnobserved records a skipped or unknown policy transition for every monitored node.
 func (monitor *rebootMonitor) recordUnobserved(event policyTransition) {
 	for _, node := range monitor.nodes {
 		monitor.results = append(monitor.results, RebootObservation{
@@ -112,6 +119,8 @@ func (monitor *rebootMonitor) recordUnobserved(event policyTransition) {
 	}
 }
 
+// recordSnapshots compares per-node snapshots with monitor baselines for event and records the observations.
+// It updates baselines for successful captures and marks failed captures as unknown.
 func (monitor *rebootMonitor) recordSnapshots(event policyTransition, snapshots map[string]nodeBootResult) {
 	for _, node := range monitor.nodes {
 		before := monitor.baselines[node.Name]
@@ -136,6 +145,8 @@ func (monitor *rebootMonitor) recordSnapshots(event policyTransition, snapshots 
 	}
 }
 
+// applySnapshot populates observation with the reboot count between before and after snapshots.
+// It marks missing history as unknown and more than one observed reboot as a warning.
 func (monitor *rebootMonitor) applySnapshot(
 	observation *RebootObservation, before, after nodeBootSnapshot) {
 	observation.To = after.CapturedAt
@@ -168,6 +179,8 @@ func (monitor *rebootMonitor) applySnapshot(
 		observation.Node, count, observation.Policy, observation.CGU)
 }
 
+// finish closes the observation queue after its producers stop and waits for the worker, bounded by ctx.
+// It returns the collected observations and notices, including a notice if the wait times out.
 func (monitor *rebootMonitor) finish(ctx context.Context) ([]RebootObservation, []string) {
 	close(monitor.events)
 	defer monitor.cancel()

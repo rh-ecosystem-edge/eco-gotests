@@ -33,7 +33,8 @@ type upgradeWorkflowReport struct {
 	Notices      []string            `json:"notices,omitempty"`
 }
 
-// RunConfiguredClusterGroupUpgrades monitors reboots and enables CGUs in the configured order.
+// RunConfiguredClusterGroupUpgrades monitors spoke reboots and enables the configured CGUs in order.
+// It writes a report and fails the current Ginkgo spec on workflow errors or unknown reboot observations.
 func RunConfiguredClusterGroupUpgrades(ctx SpecContext) {
 	if len(RDSCoreUpdateConfig.Upgrades) == 0 {
 		Skip("No ClusterGroupUpgrades configured")
@@ -50,6 +51,9 @@ func RunConfiguredClusterGroupUpgrades(ctx SpecContext) {
 	var runErr error
 
 	for index, upgrade := range RDSCoreUpdateConfig.Upgrades {
+		By(fmt.Sprintf("Processing ClusterGroupUpgrade %s/%s (%d of %d)",
+			upgrade.Namespace, upgrade.Name, index+1, len(RDSCoreUpdateConfig.Upgrades)))
+
 		var result cguWatchResult
 
 		result, runErr = runOneConfiguredCGU(ctx, HubAPIClient, upgrade, clusterName, monitor)
@@ -95,6 +99,8 @@ func RunConfiguredClusterGroupUpgrades(ctx SpecContext) {
 	}
 }
 
+// runOneConfiguredCGU validates and enables an unstarted CGU, then watches its progress and records policy transitions.
+// It requires hub and monitor clients and returns the CGU result and any validation, enablement, or monitoring error.
 func runOneConfiguredCGU(
 	ctx context.Context, hub *clients.Settings, upgrade rdscoreupdateconfig.Upgrade,
 	clusterName string, monitor *rebootMonitor) (cguWatchResult, error) {
@@ -137,7 +143,9 @@ func runOneConfiguredCGU(
 	watchCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	resultChannel := startCGUWatch(watchCtx, hub, current, clusterName, monitor)
+	resultChannel := startCGUWatch(watchCtx, hub, current, clusterName, monitor, func(policy string) {
+		By(fmt.Sprintf("Processing policy %q for ClusterGroupUpgrade %s on cluster %q", policy, key, clusterName))
+	})
 	enabled := true
 	enableOnly := rdscoreupdateconfig.Upgrade{Name: upgrade.Name, Namespace: upgrade.Namespace, Enable: &enabled}
 
@@ -160,6 +168,8 @@ func runOneConfiguredCGU(
 	return result, nil
 }
 
+// getWorkflowCGU reads the CGU identified by namespace and name in key using the hub client.
+// It returns the CGU or an error if the builder cannot be initialized or the resource cannot be read.
 func getWorkflowCGU(
 	ctx context.Context, hub *clients.Settings, key client.ObjectKey) (*cguv1alpha1.ClusterGroupUpgrade, error) {
 	builder := cgu.NewCguBuilder(hub, key.Name, key.Namespace, 1)
@@ -175,6 +185,8 @@ func getWorkflowCGU(
 	return current, nil
 }
 
+// waitForCGUBlockers waits for every blocker referenced by current to succeed and complete on the hub.
+// It applies timeout to each blocker and returns an error for a failed blocker, API error, or expired context.
 func waitForCGUBlockers(
 	ctx context.Context, hub *clients.Settings, current *cguv1alpha1.ClusterGroupUpgrade, timeout time.Duration) error {
 	for _, blocker := range current.Spec.BlockingCRs {
@@ -213,6 +225,8 @@ func waitForCGUBlockers(
 	return nil
 }
 
+// writeUpgradeReport saves report as a uniquely named JSON file in the configured report directory.
+// It returns the file path or an error if the directory is not configured or the file cannot be written.
 func writeUpgradeReport(report upgradeWorkflowReport) (string, error) {
 	if inittools.GeneralConfig == nil || inittools.GeneralConfig.ReportsDirAbsPath == "" {
 		return "", fmt.Errorf("report directory is not configured")
