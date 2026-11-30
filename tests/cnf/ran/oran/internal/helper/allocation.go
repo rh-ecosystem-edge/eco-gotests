@@ -255,6 +255,12 @@ func NodeGroupRolesByName(prBuilder *oran.ProvisioningRequestBuilder) (map[strin
 			prBuilder.Object.Spec.TemplateName, prBuilder.Object.Spec.TemplateVersion)
 	}
 
+	for name, role := range roles {
+		if role != "master" && role != "worker" {
+			return nil, fmt.Errorf("ClusterTemplate node group %q has no valid installer role", name)
+		}
+	}
+
 	return roles, nil
 }
 
@@ -269,7 +275,7 @@ func nodeGroupRolesForTemplate(templateName, templateVersion string) (map[string
 
 	for _, group := range nodeGroupData {
 		role := group.Role
-		if role == "" {
+		if role == "" && (group.Name == "master" || group.Name == "worker") {
 			role = group.Name
 		}
 

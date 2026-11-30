@@ -57,6 +57,11 @@ func TestExtractSpokeNodes(t *testing.T) {
 			want:       []SpokeNode{{HostName: "worker-0", Role: "worker"}},
 		},
 		{
+			name:       "explicit node role needs no group default",
+			parameters: `nodeGroups: [{name: custom, nodes: [{hostName: worker-0, role: worker}]}]`,
+			want:       []SpokeNode{{HostName: "worker-0", Role: "worker"}},
+		},
+		{
 			name:       "legacy role-named groups",
 			parameters: `nodeGroups: [{name: worker, nodes: [{hostName: worker-0}]}]`,
 			want:       []SpokeNode{{HostName: "worker-0", Role: "worker"}},
