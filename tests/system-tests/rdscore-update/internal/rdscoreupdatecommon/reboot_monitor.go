@@ -37,11 +37,7 @@ type rebootMonitor struct {
 func startRebootMonitor(ctx context.Context, spoke *clients.Settings, cluster string) (*rebootMonitor, error) {
 	klog.Infof("Listing nodes on spoke %q before capturing reboot baselines", cluster)
 
-	requestCtx, cancel := context.WithTimeout(ctx, bootRequestTimeout)
-	nodes, err := listSpokeNodes(requestCtx, spoke)
-
-	cancel()
-
+	nodes, err := listSpokeNodes(ctx, spoke)
 	if err != nil {
 		return nil, err
 	}

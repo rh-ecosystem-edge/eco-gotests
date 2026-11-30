@@ -8,7 +8,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/cgu"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clients"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/ocm"
 	cguv1alpha1 "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/cgu/clustergroupupgrades/v1alpha1"
@@ -81,17 +80,26 @@ func configuredSpokeName(cfg *rdscoreupdateconfig.Config) (string, error) {
 func validateSpokeIdentity(ctx context.Context, hub, spoke *clients.Settings, clusterName string) error {
 	klog.Infof("Checking hub and spoke identity for ManagedCluster %q", clusterName)
 
-	requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
 	builder := ocm.NewManagedClusterBuilder(hub, clusterName)
 	if err := builder.GetError(); err != nil {
 		return fmt.Errorf("initializing ManagedCluster %q: %w", clusterName, err)
 	}
 
-	managed := &clusterv1.ManagedCluster{}
-	if err := builder.GetClient().Get(requestCtx, client.ObjectKey{Name: clusterName}, managed); err != nil {
-		return fmt.Errorf("reading ManagedCluster %q on the hub: %w", clusterName, err)
+	var managed *clusterv1.ManagedCluster
+
+	err := retryAPIRead(ctx, fmt.Sprintf("reading ManagedCluster %q on the hub", clusterName),
+		func(requestCtx context.Context) error {
+			current := &clusterv1.ManagedCluster{}
+			if readErr := builder.GetClient().Get(requestCtx, client.ObjectKey{Name: clusterName}, current); readErr != nil {
+				return readErr
+			}
+
+			managed = current
+
+			return nil
+		})
+	if err != nil {
+		return err
 	}
 
 	var clusterID string
@@ -110,26 +118,31 @@ func validateSpokeIdentity(ctx context.Context, hub, spoke *clients.Settings, cl
 
 	klog.V(90).Infof("Read hub cluster ID claim for ManagedCluster %q; checking spoke ClusterVersion", clusterName)
 
-	version, err := spoke.ConfigV1Interface.ClusterVersions().Get(requestCtx, "version", metav1.GetOptions{})
+	var spokeClusterID string
+
+	err = retryAPIRead(ctx, "reading ClusterVersion on the spoke", func(requestCtx context.Context) error {
+		version, readErr := spoke.ConfigV1Interface.ClusterVersions().Get(requestCtx, "version", metav1.GetOptions{})
+		if readErr == nil {
+			spokeClusterID = string(version.Spec.ClusterID)
+		}
+
+		return readErr
+	})
 	if err != nil {
-		return fmt.Errorf("reading ClusterVersion on the spoke: %w", err)
+		return err
 	}
 
-	if string(version.Spec.ClusterID) != clusterID {
+	if spokeClusterID != clusterID {
 		return fmt.Errorf("spoke cluster ID %q does not match ManagedCluster %q ID %q",
-			version.Spec.ClusterID, clusterName, clusterID)
+			spokeClusterID, clusterName, clusterID)
 	}
 
-	nodes, err := spoke.K8sClient.CoreV1().Nodes().List(requestCtx, metav1.ListOptions{})
+	nodes, err := listSpokeNodes(ctx, spoke)
 	if err != nil {
-		return fmt.Errorf("listing spoke nodes: %w", err)
+		return fmt.Errorf("checking nodes on spoke %q: %w", clusterName, err)
 	}
 
-	if len(nodes.Items) == 0 {
-		return fmt.Errorf("spoke %q has no nodes", clusterName)
-	}
-
-	klog.Infof("Verified spoke ManagedCluster %q (cluster ID %s), with %d nodes", clusterName, clusterID, len(nodes.Items))
+	klog.Infof("Verified spoke ManagedCluster %q (cluster ID %s), with %d nodes", clusterName, clusterID, len(nodes))
 
 	return nil
 }
@@ -254,10 +267,9 @@ func stageCGU(ctx context.Context, hub *clients.Settings, upgrade rdscoreupdatec
 		return err
 	}
 
-	current := &cguv1alpha1.ClusterGroupUpgrade{}
 	key := client.ObjectKey{Namespace: upgrade.Namespace, Name: upgrade.Name}
 
-	err = builder.GetClient().Get(ctx, key, current)
+	current, err := getWorkflowCGU(ctx, hub, key)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("reading existing CGU %s: %w", key, err)
 	}
@@ -322,23 +334,29 @@ func validateCGUTargets(
 		return err
 	}
 
-	managed := &clusterv1.ManagedClusterList{}
-	if err := managedBuilder.GetClient().List(ctx, managed); err != nil {
-		return fmt.Errorf("listing managed clusters for CGU target validation: %w", err)
+	var managed *clusterv1.ManagedClusterList
+
+	err := retryAPIRead(ctx, "listing managed clusters for CGU target validation", func(requestCtx context.Context) error {
+		current := &clusterv1.ManagedClusterList{}
+		if readErr := managedBuilder.GetClient().List(requestCtx, current); readErr != nil {
+			return readErr
+		}
+
+		managed = current
+
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 
 	klog.V(90).Infof("Read %d ManagedClusters for CGU target selection", len(managed.Items))
 
 	for _, upgrade := range upgrades {
-		builder := cgu.NewCguBuilder(hub, upgrade.Name, upgrade.Namespace, 1)
-		if err := builder.GetError(); err != nil {
-			return err
-		}
-
-		current := &cguv1alpha1.ClusterGroupUpgrade{}
-
 		key := client.ObjectKey{Namespace: upgrade.Namespace, Name: upgrade.Name}
-		if err := builder.GetClient().Get(ctx, key, current); err != nil {
+
+		current, err := getWorkflowCGU(ctx, hub, key)
+		if err != nil {
 			return fmt.Errorf("reading staged CGU %s: %w", key, err)
 		}
 

@@ -60,13 +60,22 @@ type nodeBootResult struct {
 	err      error
 }
 
-// listSpokeNodes returns all nodes from the spoke client or an error if the list fails or contains no nodes.
+// listSpokeNodes returns all nodes from the spoke client, retrying transient errors.
+// It returns an error if the list fails or contains no nodes.
 func listSpokeNodes(ctx context.Context, spoke *clients.Settings) ([]corev1.Node, error) {
 	klog.V(90).Infof("Listing nodes on the spoke cluster")
 
-	nodes, err := spoke.K8sClient.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	var nodes *corev1.NodeList
+
+	err := retryAPIRead(ctx, "listing spoke nodes", func(requestCtx context.Context) error {
+		var readErr error
+
+		nodes, readErr = spoke.K8sClient.CoreV1().Nodes().List(requestCtx, metav1.ListOptions{})
+
+		return readErr
+	})
 	if err != nil {
-		return nil, fmt.Errorf("listing spoke nodes: %w", err)
+		return nil, err
 	}
 
 	if len(nodes.Items) == 0 {

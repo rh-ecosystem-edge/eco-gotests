@@ -107,6 +107,11 @@ To run only the currently enabled Argo CD step, set `ECO_TEST_LABELS=argocd-auto
 Selecting only `managed-cluster-labels` skips both Argo CD steps, so the suite does not disable auto-sync for that run.
 Selecting only `cluster-group-upgrade` stages **and runs** the configured CGUs without running the Argo CD or label steps.
 
+Hub ManagedCluster and CGU reads used during preflight, staging, and target validation, and spoke ClusterVersion and
+node-list reads, retry transient API and network errors every five seconds for up to two minutes, with a 30-second limit
+per request. A canceled context or permanent error ends the retry; a missing CGU is handled immediately so it can be
+created during staging.
+
 Before enabling the first CGU, the suite captures each node's retained journal boot IDs through the existing
 machine-config-daemon pod. It watches CGU policy progress on the hub and collects node boot histories after observed
 policy transitions. The spoke credentials need node and machine-config-daemon pod read access and `pods/exec` access.
@@ -124,4 +129,5 @@ suite. The scaffold can be checked without a cluster using `ECO_DRY_RUN=true` an
 On test failure, the suite dumps hub CGUs and policies separately for each of `ztp-common`, `ztp-core-policies`,
 `ztp-install`, `ztp-site`, `ztp-group`, and `ztp-update`. The failure report also includes cluster-wide resources when
 the hub credentials permit listing them. Files are saved under `ECO_REPORTS_DUMP_DIR/failed_rdscore-update_suite_test`
-(`/tmp/reports` by default). Set `ECO_DUMP_FAILED_TESTS=false` to disable failure dumps.
+(`/tmp/reports` by default). Set `ECO_DUMP_FAILED_TESTS=false` to disable failure dumps. The shared failure reporter
+does not retry its own resource-list requests.

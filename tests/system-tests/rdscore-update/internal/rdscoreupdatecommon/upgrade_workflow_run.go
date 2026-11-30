@@ -206,9 +206,29 @@ func runOneConfiguredCGU(
 	return result, nil
 }
 
-// getWorkflowCGU reads the CGU identified by namespace and name in key using the hub client.
-// It returns the CGU or an error if the builder cannot be initialized or the resource cannot be read.
+// getWorkflowCGU reads the CGU identified by key from the hub, retrying transient errors.
+// It returns the CGU or a contextual error if the read fails or the retry budget expires.
 func getWorkflowCGU(
+	ctx context.Context, hub *clients.Settings, key client.ObjectKey) (*cguv1alpha1.ClusterGroupUpgrade, error) {
+	var current *cguv1alpha1.ClusterGroupUpgrade
+
+	err := retryAPIRead(ctx, fmt.Sprintf("reading CGU %s", key), func(requestCtx context.Context) error {
+		var readErr error
+
+		current, readErr = getWorkflowCGUOnce(requestCtx, hub, key)
+
+		return readErr
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return current, nil
+}
+
+// getWorkflowCGUOnce reads the CGU identified by key from the hub without an outer retry loop.
+// It returns the CGU or the underlying builder or API error.
+func getWorkflowCGUOnce(
 	ctx context.Context, hub *clients.Settings, key client.ObjectKey) (*cguv1alpha1.ClusterGroupUpgrade, error) {
 	klog.V(90).Infof("Reading workflow CGU %s from the hub", key)
 
@@ -219,7 +239,7 @@ func getWorkflowCGU(
 
 	current := &cguv1alpha1.ClusterGroupUpgrade{}
 	if err := builder.GetClient().Get(ctx, key, current); err != nil {
-		return nil, fmt.Errorf("reading CGU %s: %w", key, err)
+		return nil, err
 	}
 
 	klog.V(90).Infof("Read workflow CGU %s at resource version %q", key, current.ResourceVersion)
@@ -237,7 +257,7 @@ func waitForCGUBlockers(
 
 		err := wait.PollUntilContextTimeout(ctx, 5*time.Second, timeout, true,
 			func(requestCtx context.Context) (bool, error) {
-				blocking, err := getWorkflowCGU(requestCtx, hub, key)
+				blocking, err := getWorkflowCGUOnce(requestCtx, hub, key)
 				if err != nil {
 					if isRetryableAPIError(err) {
 						klog.Warningf("Could not read blocking CGU %s; retrying: %v", key, err)
