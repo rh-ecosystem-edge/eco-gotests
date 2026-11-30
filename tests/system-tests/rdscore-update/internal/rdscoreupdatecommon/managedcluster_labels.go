@@ -144,6 +144,9 @@ func updateManagedClusterLabels(
 // It returns an error if an input is invalid or the context has already ended.
 func validateManagedClusterLabelUpdate(
 	ctx context.Context, hubClient *clients.Settings, clusterName string, changes LabelChanges) error {
+	klog.V(90).Infof("Checking label update inputs for ManagedCluster %q: %d keys to set, %d to remove",
+		clusterName, len(changes.Set), len(changes.Remove))
+
 	if ctx == nil {
 		return fmt.Errorf("cannot update ManagedCluster labels: context is nil")
 	}
@@ -170,6 +173,8 @@ func validateManagedClusterLabelUpdate(
 // validateLabelChanges checks Kubernetes label keys and values and rejects keys requested for both setting and removal.
 // It returns the first validation error, or nil for valid changes.
 func validateLabelChanges(changes LabelChanges) error {
+	klog.V(90).Infof("Validating %d label keys to set and %d label keys to remove", len(changes.Set), len(changes.Remove))
+
 	for _, key := range sortedLabelKeys(changes.Set) {
 		if problems := content.IsLabelKey(key); len(problems) > 0 {
 			return fmt.Errorf("invalid label key %q: %s", key, strings.Join(problems, "; "))

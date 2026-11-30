@@ -7,11 +7,16 @@ import (
 	cguv1alpha1 "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/cgu/clustergroupupgrades/v1alpha1"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore-update/internal/rdscoreupdateconfig"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/klog/v2"
 )
 
 // applyCGUFields copies the supplied upgrade fields into target, preserving unspecified fields.
 // It replaces existing cluster selectors when targeting is supplied and returns an error for an invalid timeout.
 func applyCGUFields(target *cguv1alpha1.ClusterGroupUpgrade, upgrade rdscoreupdateconfig.Upgrade) error {
+	klog.V(90).Infof("Applying CGU fields to %s/%s: %d clusters, %d selectors, %d policies, %d blockers",
+		target.Namespace, target.Name, len(upgrade.Clusters), len(upgrade.ClusterLabelSelectors),
+		len(upgrade.ManagedPolicies), len(upgrade.BlockingCRs))
+
 	if upgrade.Enable != nil {
 		enabled := *upgrade.Enable
 		target.Spec.Enable = &enabled
@@ -72,6 +77,9 @@ func applyCGUFields(target *cguv1alpha1.ClusterGroupUpgrade, upgrade rdscoreupda
 // applyCGUActions copies the supplied before-enable and after-completion actions into target.
 // Unspecified action fields are left unchanged.
 func applyCGUActions(target *cguv1alpha1.ClusterGroupUpgrade, actions rdscoreupdateconfig.Actions) {
+	klog.V(90).Infof("Applying actions to CGU %s/%s: before-enable configured=%t, after-completion configured=%t",
+		target.Namespace, target.Name, actions.BeforeEnable != nil, actions.AfterCompletion != nil)
+
 	if actions.BeforeEnable != nil {
 		if target.Spec.Actions.BeforeEnable == nil {
 			target.Spec.Actions.BeforeEnable = &cguv1alpha1.BeforeEnable{}
