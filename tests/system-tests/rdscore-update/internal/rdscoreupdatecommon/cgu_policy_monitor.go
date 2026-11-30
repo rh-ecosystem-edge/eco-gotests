@@ -27,6 +27,8 @@ type cguWatchResult struct {
 	Reason  string `json:"reason,omitempty"`
 	Message string `json:"message,omitempty"`
 	Error   string `json:"error,omitempty"`
+
+	targetsVerified bool
 }
 
 type policyTracker struct {
@@ -39,6 +41,7 @@ type policyTracker struct {
 	monitor         policyTransitionMonitor
 	lastMessage     string
 	onPolicyStarted func(string)
+	targetsVerified bool
 }
 
 // startCGUWatch starts monitoring initial on the hub for clusterName and queues policy transitions on monitor.
@@ -203,6 +206,12 @@ func (tracker *policyTracker) observeObject(object map[string]interface{}) (cguW
 		return tracker.fail(fmt.Errorf("CGU was replaced while being monitored")), true
 	}
 
+	available, err := validateRecordedCGUTargets(current, tracker.cluster)
+	if err != nil {
+		return tracker.fail(err), true
+	}
+
+	tracker.targetsVerified = tracker.targetsVerified || available
 	tracker.logProgress(current)
 	tracker.observePolicy(current)
 
@@ -217,7 +226,8 @@ func (tracker *policyTracker) observeObject(object map[string]interface{}) (cguW
 
 	tracker.finishPolicies(current)
 
-	result := cguWatchResult{CGU: tracker.key, Reason: condition.Reason, Message: condition.Message}
+	result := cguWatchResult{CGU: tracker.key, Reason: condition.Reason, Message: condition.Message,
+		targetsVerified: tracker.targetsVerified}
 	if condition.Status == metav1.ConditionTrue {
 		result.Status = "succeeded"
 	} else {

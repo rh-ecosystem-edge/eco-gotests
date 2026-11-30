@@ -2,6 +2,7 @@ package rdscoreupdatecommon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -309,6 +310,10 @@ func validateStagedCGUCandidate(
 		return err
 	}
 
+	if len(proposed.Spec.ManagedPolicies) == 0 {
+		return fmt.Errorf("CGU %s/%s must have at least one managed policy", proposed.Namespace, proposed.Name)
+	}
+
 	if current != nil {
 		if err := validateCGUNotStarted(current); err != nil {
 			return err
@@ -385,6 +390,139 @@ func validateCGUTargetsOnHub(
 	}
 
 	return validateCGUSelectedTargets(current, managed.Items, clusterName)
+}
+
+var errCGUTargetEvidencePending = errors.New("CGU target evidence is not yet available")
+
+// validateEnabledCGUTargets checks TALM's recorded targets, or the live selector while they are unavailable.
+// It returns errCGUTargetEvidencePending when label actions may have changed a selector before status was updated.
+func validateEnabledCGUTargets(
+	ctx context.Context, hub *clients.Settings, current *cguv1alpha1.ClusterGroupUpgrade, clusterName string) error {
+	available, err := validateRecordedCGUTargets(current, clusterName)
+	if available || err != nil {
+		return err
+	}
+
+	managed, err := listManagedClustersForCGU(ctx, hub, clusterName)
+	if err != nil {
+		return err
+	}
+
+	targets, err := selectedCGUClusters(current, managed.Items)
+	if err != nil {
+		return err
+	}
+
+	if !targets[clusterName] && labelActionsAffectSelectors(current) {
+		klog.Warningf("CGU %s/%s may have changed its selector labels; live targets are %v; awaiting TALM's recorded targets",
+			current.Namespace, current.Name, targets)
+
+		return fmt.Errorf("%w for CGU %s/%s", errCGUTargetEvidencePending, current.Namespace, current.Name)
+	}
+
+	return validateCGUSelectedTargets(current, managed.Items, clusterName)
+}
+
+// validateRecordedCGUTargets checks the controller's plan and recorded cluster states after the CGU has started.
+// It returns false when no post-start target evidence exists and an error if evidence identifies another cluster.
+func validateRecordedCGUTargets(current *cguv1alpha1.ClusterGroupUpgrade, clusterName string) (bool, error) {
+	condition := meta.FindStatusCondition(current.Status.Conditions, "Succeeded")
+	if current.Spec.Enable == nil || !*current.Spec.Enable ||
+		(current.Status.Status.StartedAt.IsZero() && (condition == nil || condition.Status == metav1.ConditionUnknown)) {
+		return false, nil
+	}
+
+	targets := make(map[string]bool)
+
+	for _, batch := range current.Status.RemediationPlan {
+		for _, name := range batch {
+			targets[name] = true
+		}
+	}
+
+	for _, cluster := range current.Status.Clusters {
+		targets[cluster.Name] = true
+	}
+
+	for name := range current.Status.Status.CurrentBatchRemediationProgress {
+		targets[name] = true
+	}
+
+	if len(targets) == 0 {
+		return false, nil
+	}
+
+	if len(targets) != 1 || !targets[clusterName] {
+		return true, fmt.Errorf("CGU %s/%s recorded targets %v; this workflow requires only spoke %q",
+			current.Namespace, current.Name, targets, clusterName)
+	}
+
+	klog.V(90).Infof("CGU %s/%s recorded only the configured spoke %q", current.Namespace, current.Name, clusterName)
+
+	return true, nil
+}
+
+// labelActionsAffectSelectors reports whether CGU label actions can change the configured selector's result.
+func labelActionsAffectSelectors(current *cguv1alpha1.ClusterGroupUpgrade) bool {
+	keys := make(map[string]bool)
+
+	for _, selector := range current.Spec.ClusterLabelSelectors {
+		for key := range selector.MatchLabels {
+			keys[key] = true
+		}
+
+		for _, expression := range selector.MatchExpressions {
+			keys[expression.Key] = true
+		}
+	}
+
+	//nolint:staticcheck // Existing CGUs may still use the legacy cluster selector.
+	for _, expression := range current.Spec.ClusterSelector {
+		key, _, _ := strings.Cut(expression, "=")
+		keys[key] = true
+	}
+
+	before := current.Spec.Actions.BeforeEnable
+	if before != nil {
+		//nolint:staticcheck // Existing CGUs may still use deprecated label removal.
+		if labelChangesTouchKeys(keys, before.AddClusterLabels, before.RemoveClusterLabels, before.DeleteClusterLabels) {
+			return true
+		}
+	}
+
+	after := current.Spec.Actions.AfterCompletion
+	if after != nil {
+		//nolint:staticcheck // Existing CGUs may still use deprecated label removal.
+		if labelChangesTouchKeys(keys, after.AddClusterLabels, after.RemoveClusterLabels, after.DeleteClusterLabels) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// labelChangesTouchKeys checks whether any configured label change affects a selector key.
+func labelChangesTouchKeys(
+	keys map[string]bool, add map[string]string, remove []string, deleted map[string]string) bool {
+	for key := range add {
+		if keys[key] {
+			return true
+		}
+	}
+
+	for _, key := range remove {
+		if keys[key] {
+			return true
+		}
+	}
+
+	for key := range deleted {
+		if keys[key] {
+			return true
+		}
+	}
+
+	return false
 }
 
 // listManagedClustersForCGU returns the managed clusters used to resolve a CGU's target selectors.
