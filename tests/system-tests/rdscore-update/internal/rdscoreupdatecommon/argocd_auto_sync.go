@@ -15,6 +15,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+const (
+	argoCDAutoSyncDisabled = false
+	argoCDAutoSyncEnabled  = true
+)
+
 // ArgoCDAutoSyncState keeps the application's auto-sync settings for restoration after the workflow.
 type ArgoCDAutoSyncState struct {
 	builder           *argocd.ApplicationBuilder
@@ -26,23 +31,33 @@ type ArgoCDAutoSyncState struct {
 // DisableArgoCDAutoSync disables auto-sync for the configured application and records its original state.
 // It requires a Ginkgo context and non-nil state, and fails the spec if the application cannot be updated.
 func DisableArgoCDAutoSync(ctx SpecContext, syncState *ArgoCDAutoSyncState) {
+	initializeArgoCDAutoSync(ctx, syncState)
+	ensureApplicationAutoSync(ctx, syncState, argoCDAutoSyncDisabled)
+}
+
+// EnableArgoCDAutoSync enables auto-sync for the configured application.
+// It accepts a non-nil state and fails the spec if the application cannot be updated.
+func EnableArgoCDAutoSync(ctx SpecContext, syncState *ArgoCDAutoSyncState) {
+	initializeArgoCDAutoSync(ctx, syncState)
+	ensureApplicationAutoSync(ctx, syncState, argoCDAutoSyncEnabled)
+	syncState.restoreRequired = false
+}
+
+// initializeArgoCDAutoSync prepares the application builder and saves the original auto-sync policy.
+// It reuses initialized state and fails the spec if the configuration or application cannot be read.
+func initializeArgoCDAutoSync(ctx SpecContext, syncState *ArgoCDAutoSyncState) {
 	By("Checking that the Argo CD auto-sync state and update configuration are available")
 	Expect(syncState).NotTo(BeNil(), "Auto-sync state must be provided")
+
+	if syncState.initialized {
+		return
+	}
+
 	Expect(RDSCoreUpdateConfig).NotTo(BeNil(), "RDS Core update configuration must be available")
 	Expect(RDSCoreUpdateConfig.ClustersAppName).NotTo(BeEmpty(), "Configure the clusters application name")
 	Expect(RDSCoreUpdateConfig.ClustersAppNamespace).NotTo(BeEmpty(), "Configure the clusters application namespace")
 
-	By("Checking the configured Argo CD auto-sync states")
-
-	states := RDSCoreUpdateConfig.ClustersAppAutoSyncStates
-	Expect(len(states)).To(BeNumerically(">=", 2), "Configure disable and enable states")
-	Expect(states[len(states)-1]).To(BeTrue(), "The final state must enable auto-sync")
-
-	for index, enabled := range states[:len(states)-1] {
-		Expect(enabled).To(BeFalse(), "Auto-sync state at index %d must be disabled before the final step", index)
-	}
-
-	klog.Infof("Preparing to disable auto-sync for Argo CD Application %s/%s",
+	klog.Infof("Preparing to manage auto-sync for Argo CD Application %s/%s",
 		RDSCoreUpdateConfig.ClustersAppNamespace, RDSCoreUpdateConfig.ClustersAppName)
 
 	builder := argocd.NewApplicationBuilder(HubAPIClient,
@@ -73,24 +88,6 @@ func DisableArgoCDAutoSync(ctx SpecContext, syncState *ArgoCDAutoSyncState) {
 
 	klog.Infof("Argo CD Application %s/%s auto-sync initially enabled: %t",
 		RDSCoreUpdateConfig.ClustersAppNamespace, RDSCoreUpdateConfig.ClustersAppName, syncState.restoreRequired)
-
-	ensureApplicationAutoSync(ctx, syncState, false)
-}
-
-// EnableArgoCDAutoSync restores auto-sync when the disable step changed it.
-// It requires the state initialized by DisableArgoCDAutoSync and fails the spec on an update error.
-func EnableArgoCDAutoSync(ctx SpecContext, syncState *ArgoCDAutoSyncState) {
-	By("Checking that the Argo CD auto-sync state was saved by the disable step")
-	Expect(syncState).NotTo(BeNil(), "Auto-sync state must be provided")
-	Expect(syncState.initialized).To(BeTrue(), "Run the auto-sync disable step first")
-
-	if !syncState.restoreRequired {
-		klog.Infof("No auto-sync restoration is needed for the clusters application")
-
-		return
-	}
-
-	RestoreArgoCDAutoSync(ctx, syncState)
 }
 
 // RestoreArgoCDAutoSync restores auto-sync using the saved state, if the workflow disabled it.
@@ -104,8 +101,7 @@ func RestoreArgoCDAutoSync(ctx SpecContext, syncState *ArgoCDAutoSyncState) {
 
 	klog.Infof("Restoring auto-sync for the clusters application")
 
-	ensureApplicationAutoSync(ctx, syncState, true)
-	syncState.restoreRequired = false
+	EnableArgoCDAutoSync(ctx, syncState)
 }
 
 // ensureApplicationAutoSync retries setting the requested state using an initialized application builder.

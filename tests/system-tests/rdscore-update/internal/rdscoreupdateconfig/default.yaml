@@ -2,7 +2,6 @@
 rdscoreupdate_clusters_app_name: clusters
 rdscoreupdate_clusters_app_namespace: openshift-gitops
 rdscoreupdate_spoke_managed_cluster: ""
-rdscoreupdate_clusters_app_auto_sync_states: [false, true]
 rdscoreupdate_managed_clusters: []
 rdscoreupdate_labels_to_add: {}
 rdscoreupdate_labels_to_remove: []
