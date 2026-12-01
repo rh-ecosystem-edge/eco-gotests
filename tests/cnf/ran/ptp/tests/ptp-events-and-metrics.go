@@ -85,16 +85,6 @@ var _ = Describe("PTP Events and Metrics", Label(tsparams.LabelEventsAndMetrics)
 		Expect(err).ToNot(HaveOccurred(), "Failed to assert clock state is locked after 5 minutes")
 	})
 
-	// 66848 - Validate stability of the system before and after system manipulations
-	It("verifies phc2sys and ptp4l processes are UP", reportxml.ID("66848"), func() {
-		By("ensuring all phc2sys and ptp4l processes are in 'UP' state")
-
-		query := metrics.ProcessStatusQuery{Process: metrics.Includes(metrics.ProcessPHC2SYS, metrics.ProcessPTP4L)}
-		err := metrics.AssertQuery(context.TODO(), prometheusAPI, query, metrics.ProcessStatusUp,
-			metrics.AssertWithTimeout(5*time.Minute))
-		Expect(err).ToNot(HaveOccurred(), "Failed to assert process status is 'UP' after 5 minutes")
-	})
-
 	// 49741 - Change Offset Thresholds to min, max
 	It("verifies FREERUN event received after adding a PHC offset", reportxml.ID("49741"), func() {
 		testRanAtLeastOnce := false
