@@ -86,7 +86,7 @@ var _ = Describe("PTP Events and Metrics", Label(tsparams.LabelEventsAndMetrics)
 	})
 
 	// 66848 - Validate stability of the system before and after system manipulations
-	It("verifies phc2sys and ptp4l processes are UP", reportxml.ID("66848"), func() {
+	It("validate stability of the system before and after system manipulations", reportxml.ID("66848"), func() {
 		By("ensuring all phc2sys and ptp4l processes are in 'UP' state")
 
 		query := metrics.ProcessStatusQuery{Process: metrics.Includes(metrics.ProcessPHC2SYS, metrics.ProcessPTP4L)}
