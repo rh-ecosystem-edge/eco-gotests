@@ -86,6 +86,68 @@ func TestWorkflowReportFormatting(t *testing.T) {
 	require.Equal(t, report, structured)
 }
 
+// TestImageCacheReportFormatting checks node counts, pinned changes and Ginkgo's structured report data.
+func TestImageCacheReportFormatting(t *testing.T) {
+	zero, one, two := 0, 1, 2
+	pinned := true
+	transition := time.Date(2026, 12, 2, 16, 24, 21, 790611474, time.UTC)
+	baselineTime := transition.Add(-time.Minute)
+	captureTime := transition.Add(time.Second)
+	observations := []ImageCacheObservation{
+		{Cluster: "ecore", CGU: "workflow", Policy: "baseline", Node: "node-a", Status: "baseline",
+			Confidence: "approximate", PolicyObserved: baselineTime, To: &baselineTime,
+			TotalAfter: &two, PinnedAfter: &zero, SnapshotFile: "/tmp/baseline.json"},
+		{Cluster: "ecore", CGU: "ztp/upgrade", Policy: "policy-a", Node: "node-a", Status: "warning",
+			Confidence: "approximate", PolicyObserved: transition, From: &baselineTime, To: &captureTime,
+			TotalBefore: &two, TotalAfter: &two, PinnedBefore: &zero, PinnedAfter: &one,
+			Added: []cachedImage{{ID: "image-new", Pinned: &pinned,
+				RepoTags: []string{"repo:new"}, RepoDigests: []string{"repo@sha256:new"}}},
+			Removed: []cachedImage{{ID: "image-old"}}, AddedDigests: []string{"sha256:new"},
+			RemovedDigests: []string{"sha256:old"}, PinnedAddedDigests: []string{"sha256:new"},
+			PinnedRemovedDigests: []string{"sha256:old"},
+			PinChanges:           []imagePinChange{{ID: "image-changed", Before: false, After: true}}},
+		{Cluster: "ecore", CGU: "ztp/upgrade", Policy: "policy-a", Node: "node-b", Status: "unknown",
+			Confidence: "unknown", PolicyObserved: transition, Error: "capture failed"},
+		{Cluster: "ecore", CGU: "ztp/upgrade", Policy: "policy-a", Node: "node-c", Status: "skipped",
+			Confidence: "unknown", PolicyObserved: transition, Error: "policy was already compliant"},
+	}
+
+	entry := types.WrapEntryValue(imageCacheReport(observations))
+	formatted := entry.String()
+	require.Contains(t, formatted, "Cluster: ecore")
+	require.Equal(t, 1, strings.Count(formatted, "CGU: ztp/upgrade"))
+	require.Contains(t, formatted, "Transition observed: 2026-12-02T16:24:21.790611474Z")
+	require.Regexp(t, `node-a\s+BASELINE\s+approximate\s+-\s+2\s+-\s+0`, formatted)
+	require.Regexp(t, `node-a\s+WARNING\s+approximate\s+2\s+2\s+0\s+1`, formatted)
+	require.Regexp(t, `node-b\s+UNKNOWN\s+unknown\s+-\s+-\s+-\s+-`, formatted)
+	require.Regexp(t, `node-c\s+SKIPPED\s+unknown\s+-\s+-\s+-\s+-`, formatted)
+	require.Contains(t, formatted, "Capture: - -> 2026-12-02T16:23:21.790611474Z")
+	require.Contains(t, formatted, "Snapshot: /tmp/baseline.json")
+	require.Contains(t, formatted, "Explanation: capture failed")
+	require.Contains(t, formatted, "Explanation: policy was already compliant")
+	require.Contains(t, formatted, "Pinned digests added (1):\n      sha256:new")
+	require.Contains(t, formatted, "Pinned digests removed (1):\n      sha256:old")
+	require.Contains(t, formatted, "image-changed: false -> true")
+	require.Contains(t, formatted, "image-new (pinned: true)")
+	require.Contains(t, formatted, "image-old (pinned: unknown)")
+	require.Contains(t, formatted, "repo:new")
+	require.Contains(t, formatted, "repo@sha256:new")
+	require.Contains(t, formatted, "Image digests added (1)")
+	require.Contains(t, formatted, "Image digests removed (1)")
+	require.Equal(t, "No image cache observations", imageCacheReport(nil).String())
+
+	encoded, err := json.Marshal(entry)
+	require.NoError(t, err)
+
+	var decoded types.ReportEntryValue
+	require.NoError(t, json.Unmarshal(encoded, &decoded))
+	require.Equal(t, formatted, decoded.String())
+
+	var structured []ImageCacheObservation
+	require.NoError(t, json.Unmarshal([]byte(decoded.AsJSON), &structured))
+	require.Equal(t, observations, structured)
+}
+
 // TestApplicationAutoSyncTransitions checks disabling, restoring settings, and explicitly enabling an application.
 func TestApplicationAutoSyncTransitions(t *testing.T) {
 	t.Run("disable and enable preserves policy", func(t *testing.T) {

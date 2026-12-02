@@ -192,7 +192,7 @@ func reportAndVerifyUpgradeWorkflow(report upgradeWorkflowReport, runErr error, 
 	AddReportEntry("RDS Core update reboot observations", report)
 
 	if report.ImageCacheEnabled {
-		AddReportEntry("RDS Core update image cache observations", report.ImageCacheObservations)
+		AddReportEntry("RDS Core update image cache observations", imageCacheReport(report.ImageCacheObservations))
 	}
 
 	By("Saving the CGU and node observation report")
