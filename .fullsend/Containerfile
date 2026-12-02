@@ -4,9 +4,9 @@
 
 FROM docker.io/library/golang:1.27.4-trixie@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee AS go-toolchain
 FROM docker.io/golangci/golangci-lint:v2.15.0@sha256:fbfcfd12a6f8d7f1b97b3362ca80fc2a244d46863148c73cb88e7793af96c481 AS golangci
-# Pinned Fullsend code image; update deliberately when the upstream image is
-# refreshed and verify its published digest first.
-FROM ghcr.io/fullsend-ai/fullsend-code@sha256:3055d4f52136a7c89fb8aa1976b468a5f9dd929c6be55fd6cd958e222c6e18ca
+# Pinned Fullsend v0.58.0 code image; update deliberately when the upstream
+# image is refreshed and verify its published digest first.
+FROM ghcr.io/fullsend-ai/fullsend-code@sha256:a3d6539db473ba205a6e752b8fc6347d5c02df6742d83ce226b95c6c12d7277c
 
 USER root
 
