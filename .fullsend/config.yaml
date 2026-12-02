@@ -19,11 +19,11 @@ roles:
 agents:
     - name: triage
       runtime: codex
-      model: openai/gpt-5.6-luna
-      effort: medium
+      model: openai/gpt-6-luna
+      effort: high
     - name: code
       runtime: codex
-      model: openai/gpt-5.6-luna
+      model: openai/gpt-6.2-sol
       effort: medium
       harness:
           image: ghcr.io/rh-ecosystem-edge/eco-gotests-fullsend-code@sha256:a5979bab94b60fcbeafe8a5eebcce0555b24c6ddbef665abcb48d3ed9ed3da3e
@@ -31,14 +31,14 @@ agents:
               - skills/eco-gotests-validation
     - name: review
       runtime: codex
-      model: openai/gpt-5.6-luna
+      model: openai/gpt-6.1-terra
       effort: medium
       harness:
           skills:
               - skills/eco-gotests-validation
     - name: fix
       runtime: codex
-      model: openai/gpt-5.6-luna
+      model: openai/gpt-6.1-terra
       effort: medium
       harness:
           image: ghcr.io/rh-ecosystem-edge/eco-gotests-fullsend-code@sha256:a5979bab94b60fcbeafe8a5eebcce0555b24c6ddbef665abcb48d3ed9ed3da3e
