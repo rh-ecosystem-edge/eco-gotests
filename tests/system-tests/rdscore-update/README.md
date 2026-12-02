@@ -166,7 +166,8 @@ enabling CGUs when the baseline is incomplete, or fail the test after the workfl
 Pinned-image changes themselves do not fail the test.
 
 Image results are included in the workflow JSON and a separate Ginkgo report entry. The report groups observations by
-CGU and policy, showing counts before and after, pinned-image changes, capture times, explanations, and snapshot paths.
+CGU and policy, showing counts before and after, pin/unpin counts, capture times, explanations, and snapshot paths.
+It lists digests only for pinned images added to or removed from the node; complete comparison details remain in JSON.
 A dash indicates that a count or timestamp is unavailable. When `save_snapshots` is true, full inventories are saved in
 a unique `rdscore-update-images-*` directory under `ECO_REPORTS_DUMP_DIR`. Set it to `false` to keep only the
 comparison results.
