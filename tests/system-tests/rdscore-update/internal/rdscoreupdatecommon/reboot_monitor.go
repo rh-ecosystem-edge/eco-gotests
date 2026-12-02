@@ -19,13 +19,18 @@ type policyTransition struct {
 	Reason     string
 }
 
+type rebootEvent struct {
+	transition policyTransition
+	barrier    chan struct{}
+}
+
 type rebootMonitor struct {
 	cluster     string
 	spoke       *clients.Settings
 	nodes       []corev1.Node
 	baselines   map[string]nodeBootSnapshot
 	gaps        map[string]bool
-	events      chan policyTransition
+	events      chan rebootEvent
 	done        chan struct{}
 	cancel      context.CancelFunc
 	results     []RebootObservation
@@ -64,10 +69,10 @@ func startRebootMonitor(ctx context.Context, spoke *clients.Settings, cluster st
 	monitorCtx, monitorCancel := context.WithCancel(ctx)
 	monitor := &rebootMonitor{
 		cluster: cluster, spoke: spoke, nodes: nodes, baselines: baselines, gaps: make(map[string]bool),
-		events: make(chan policyTransition, 4096), done: make(chan struct{}), cancel: monitorCancel,
+		events: make(chan rebootEvent, 4096), done: make(chan struct{}), cancel: monitorCancel,
 	}
 
-	go monitor.collect(monitorCtx)
+	go monitor.collect(monitorCtx, captureNodeBoots)
 
 	klog.Infof("Started reboot monitor for spoke %q", cluster)
 
@@ -86,7 +91,7 @@ func (monitor *rebootMonitor) enqueue(event policyTransition) {
 	}
 
 	select {
-	case monitor.events <- event:
+	case monitor.events <- rebootEvent{transition: event}:
 		monitor.mutex.Unlock()
 		klog.Infof("Queued reboot observation for CGU %q policy %q (%s)", event.CGU, event.Policy, event.Status)
 	default:
@@ -107,6 +112,31 @@ func (monitor *rebootMonitor) enqueue(event policyTransition) {
 	}
 }
 
+// flush waits for all previously queued reboot observations to finish or for ctx to expire.
+func (monitor *rebootMonitor) flush(ctx context.Context) error {
+	klog.Infof("Waiting for queued reboot observations for spoke %q", monitor.cluster)
+
+	barrier := make(chan struct{})
+	select {
+	case monitor.events <- rebootEvent{barrier: barrier}:
+	case <-monitor.done:
+		return fmt.Errorf("reboot monitor stopped before the observation barrier was queued")
+	case <-ctx.Done():
+		return fmt.Errorf("queueing reboot observation barrier: %w", ctx.Err())
+	}
+
+	select {
+	case <-barrier:
+		klog.Infof("Completed queued reboot observations for spoke %q", monitor.cluster)
+
+		return nil
+	case <-monitor.done:
+		return fmt.Errorf("reboot monitor stopped before the observation barrier completed")
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for reboot observations: %w", ctx.Err())
+	}
+}
+
 // notice logs message as a warning and records it for the workflow report.
 func (monitor *rebootMonitor) notice(message string) {
 	klog.Warning(message)
@@ -116,21 +146,30 @@ func (monitor *rebootMonitor) notice(message string) {
 	monitor.notices = append(monitor.notices, message)
 }
 
-// collect processes queued transitions until the event channel closes, capturing spoke node histories as needed.
+// collect processes queued transitions and barriers until the event channel closes.
 // It records skipped, unknown, or gap transitions without taking snapshots and signals completion when it exits.
-func (monitor *rebootMonitor) collect(ctx context.Context) {
+func (monitor *rebootMonitor) collect(
+	ctx context.Context, capture func(context.Context, *clients.Settings, []corev1.Node) map[string]nodeBootResult) {
 	defer close(monitor.done)
 
 	for event := range monitor.events {
-		klog.Infof("Collecting reboot observation for CGU %q policy %q (%s)", event.CGU, event.Policy, event.Status)
-
-		if event.Status == "skipped" || event.Status == "unknown" || event.Status == "gap" {
-			monitor.recordUnobserved(event)
+		if event.barrier != nil {
+			close(event.barrier)
 
 			continue
 		}
 
-		monitor.recordSnapshots(event, captureNodeBoots(ctx, monitor.spoke, monitor.nodes))
+		transition := event.transition
+		klog.Infof("Collecting reboot observation for CGU %q policy %q (%s)",
+			transition.CGU, transition.Policy, transition.Status)
+
+		if transition.Status == "skipped" || transition.Status == "unknown" || transition.Status == "gap" {
+			monitor.recordUnobserved(transition)
+
+			continue
+		}
+
+		monitor.recordSnapshots(transition, capture(ctx, monitor.spoke, monitor.nodes))
 	}
 }
 
