@@ -140,6 +140,8 @@ or rotated boot history, replaced nodes, and unobserved policy transitions are r
 Watch gaps also mark affected reboot observations unknown. The test fails after the workflow if reboot observations
 are incomplete. Failed node captures and captures overlapping a later policy transition mark affected comparisons
 unknown until a fresh baseline is established; already-compliant skipped policies do not invalidate the baseline.
+Before the final post-upgrade observation, the suite waits up to three minutes for queued reboot observations to finish.
+If that wait times out, the final observation is skipped and the test reports the collection failure.
 
 The results are logged, attached to the Ginkgo JUnit report, and saved in a unique
 `rdscore-update-reboots-*.json` file under `ECO_REPORTS_DUMP_DIR`. The suite reports incomplete observations after the

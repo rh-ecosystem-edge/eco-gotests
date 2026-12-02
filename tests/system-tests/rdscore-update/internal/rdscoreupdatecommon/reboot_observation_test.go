@@ -177,18 +177,18 @@ func TestImageCaptureRetryClassification(t *testing.T) {
 
 // TestPolicyMonitorFanout checks transition and watch-gap delivery with and without image monitoring.
 func TestPolicyMonitorFanout(t *testing.T) {
-	reboots := &rebootMonitor{events: make(chan policyTransition, 1)}
+	reboots := &rebootMonitor{events: make(chan rebootEvent, 1)}
 	images := &imageCacheMonitor{events: make(chan imageCacheEvent, 2)}
 	monitors := &policyObservationMonitors{reboots: reboots, images: images}
 	event := policyTransition{CGU: "default/upgrade", Policy: "policy-a", Status: "observed"}
 
 	monitors.enqueue(event)
-	require.Equal(t, event, <-reboots.events)
+	require.Equal(t, event, (<-reboots.events).transition)
 	require.Equal(t, event, (<-images.events).transition)
 
 	markPolicyObservationGap(monitors, event.CGU, "watch interrupted")
 
-	rebootGap := <-reboots.events
+	rebootGap := (<-reboots.events).transition
 	gap := (<-images.events).transition
 	require.Equal(t, "gap", gap.Status)
 	require.Equal(t, event.CGU, gap.CGU)
@@ -196,12 +196,12 @@ func TestPolicyMonitorFanout(t *testing.T) {
 
 	monitors.images = nil
 	markPolicyObservationGap(monitors, event.CGU, "watch interrupted again")
-	require.Equal(t, "gap", (<-reboots.events).Status)
+	require.Equal(t, "gap", (<-reboots.events).transition.Status)
 }
 
 // TestPendingPolicyMonitor checks that events from stale watches are discarded and committed events retain order.
 func TestPendingPolicyMonitor(t *testing.T) {
-	reboots := &rebootMonitor{events: make(chan policyTransition, 3)}
+	reboots := &rebootMonitor{events: make(chan rebootEvent, 3)}
 	target := &policyObservationMonitors{reboots: reboots}
 	discarded := &pendingPolicyMonitor{target: target}
 	discarded.enqueue(policyTransition{Policy: "stale", Status: "observed"})
@@ -215,9 +215,9 @@ func TestPendingPolicyMonitor(t *testing.T) {
 	committed.watchGap("default/upgrade", "watch interrupted")
 	committed.commit()
 	committed.enqueue(policyTransition{Policy: "second", Status: "observed"})
-	require.Equal(t, "first", (<-reboots.events).Policy)
-	require.Equal(t, "gap", (<-reboots.events).Status)
-	require.Equal(t, "second", (<-reboots.events).Policy)
+	require.Equal(t, "first", (<-reboots.events).transition.Policy)
+	require.Equal(t, "gap", (<-reboots.events).transition.Status)
+	require.Equal(t, "second", (<-reboots.events).transition.Policy)
 }
 
 // TestRebootWatchGap checks unknown intervals and baseline recovery after a missed watch transition.
@@ -226,7 +226,7 @@ func TestRebootWatchGap(t *testing.T) {
 	baseline := nodeBootSnapshot{Node: "node-a", UID: "node-uid", BootID: "boot-a",
 		BootIDs: []string{"boot-a"}, CapturedAt: start}
 	monitor := &rebootMonitor{cluster: "spoke", nodes: []corev1.Node{{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}}},
-		baselines: map[string]nodeBootSnapshot{"node-a": baseline}, events: make(chan policyTransition, 1)}
+		baselines: map[string]nodeBootSnapshot{"node-a": baseline}, events: make(chan rebootEvent, 1)}
 	gap := policyTransition{CGU: "default/upgrade", Policy: "watch-gap", Status: "gap",
 		ObservedAt: start.Add(time.Second), Reason: "watch interrupted"}
 	monitor.enqueue(gap)
@@ -238,7 +238,7 @@ func TestRebootWatchGap(t *testing.T) {
 	require.Equal(t, "unknown", monitor.results[0].Status)
 	require.Nil(t, monitor.results[0].Count)
 
-	monitor.recordUnobserved(<-monitor.events)
+	monitor.recordUnobserved((<-monitor.events).transition)
 
 	transition.Policy = "policy-b"
 	transition.ObservedAt = start.Add(2500 * time.Millisecond)
@@ -258,16 +258,123 @@ func TestRebootWatchGap(t *testing.T) {
 // TestRebootWatchGapQueueOverflow checks that a dropped gap is still reported as unknown.
 func TestRebootWatchGapQueueOverflow(t *testing.T) {
 	monitor := &rebootMonitor{cluster: "spoke", nodes: []corev1.Node{{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}}},
-		events: make(chan policyTransition, 1), done: make(chan struct{}), cancel: func() {}}
+		events: make(chan rebootEvent, 1), done: make(chan struct{}), cancel: func() {}}
 	monitor.enqueue(policyTransition{CGU: "default/upgrade", Policy: "skipped", Status: "skipped"})
 	monitor.enqueue(policyTransition{CGU: "default/upgrade", Policy: "watch-gap", Status: "gap", ObservedAt: time.Now()})
 
-	go monitor.collect(t.Context())
+	go monitor.collect(t.Context(), captureNodeBoots)
 
 	results, _ := monitor.finish(t.Context())
 	require.Len(t, results, 2)
 	require.Equal(t, "unknown", results[1].Status)
 	require.Equal(t, "watch-gap", results[1].Policy)
+}
+
+// TestFinalRebootObservationWaitsForPolicy verifies that the final checkpoint cannot overlap the last policy capture.
+func TestFinalRebootObservationWaitsForPolicy(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "node-uid"}}
+	baseline := nodeBootSnapshot{Node: node.Name, UID: node.UID, BootID: "boot-a",
+		BootIDs: []string{"boot-a"}, CapturedAt: time.Now().UTC()}
+	monitor := &rebootMonitor{cluster: "spoke", nodes: []corev1.Node{node},
+		baselines: map[string]nodeBootSnapshot{node.Name: baseline}, gaps: make(map[string]bool),
+		events: make(chan rebootEvent, 4), done: make(chan struct{}), cancel: cancel}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	captures := 0
+
+	capture := func(ctx context.Context, _ *clients.Settings, _ []corev1.Node) map[string]nodeBootResult {
+		captures++
+		if captures == 1 {
+			close(started)
+
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return map[string]nodeBootResult{node.Name: {err: ctx.Err()}}
+			}
+		}
+
+		snapshot := baseline
+		snapshot.CapturedAt = time.Now().UTC()
+
+		return map[string]nodeBootResult{node.Name: {snapshot: snapshot}}
+	}
+
+	go monitor.collect(ctx, capture)
+
+	monitors := &policyObservationMonitors{reboots: monitor}
+	monitors.enqueue(policyTransition{
+		CGU: "default/upgrade", Policy: "validator", Status: "observed", ObservedAt: time.Now().UTC(),
+	})
+	<-started
+
+	queued := make(chan error, 1)
+	go func() { queued <- enqueueFinalObservations(ctx, monitors, nil) }()
+
+	require.Eventually(t, func() bool { return len(monitor.events) == 1 }, time.Second, time.Millisecond)
+
+	monitor.mutex.Lock()
+	transitions := len(monitor.transitions)
+	monitor.mutex.Unlock()
+	require.Equal(t, 1, transitions, "final observation must wait for the policy capture")
+
+	close(release)
+	require.NoError(t, <-queued)
+
+	results, notices := monitor.finish(ctx)
+	require.Empty(t, notices)
+	require.Len(t, results, 2)
+	require.Equal(t, []string{"validator", "post-upgrade"}, []string{results[0].Policy, results[1].Policy})
+	require.Equal(t, "ok", results[0].Status)
+	require.Equal(t, 0, *results[0].Count)
+	require.Equal(t, "ok", results[1].Status)
+	require.False(t, results[1].PolicyObserved.Before(results[0].To))
+}
+
+// TestFinalRebootObservationTimeout verifies that an unfinished capture does not queue the final checkpoint.
+func TestFinalRebootObservationTimeout(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "node-uid"}}
+	monitor := &rebootMonitor{cluster: "spoke", nodes: []corev1.Node{node},
+		events: make(chan rebootEvent, 4), done: make(chan struct{}), cancel: cancel}
+	started := make(chan struct{})
+	capture := func(ctx context.Context, _ *clients.Settings, _ []corev1.Node) map[string]nodeBootResult {
+		close(started)
+		<-ctx.Done()
+
+		return map[string]nodeBootResult{node.Name: {err: ctx.Err()}}
+	}
+
+	go monitor.collect(ctx, capture)
+
+	monitors := &policyObservationMonitors{reboots: monitor}
+	monitors.enqueue(policyTransition{
+		CGU: "default/upgrade", Policy: "validator", Status: "observed", ObservedAt: time.Now().UTC(),
+	})
+	<-started
+
+	flushCtx, cancelFlush := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancelFlush()
+
+	workflowErr := errors.New("CGU failed")
+	err := enqueueFinalObservations(flushCtx, monitors, workflowErr)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorIs(t, err, workflowErr)
+
+	monitor.mutex.Lock()
+	transitions := len(monitor.transitions)
+	monitor.mutex.Unlock()
+	require.Equal(t, 1, transitions, "timed-out final observation must not be queued")
+
+	results, _ := monitor.finish(t.Context())
+	require.Len(t, results, 1)
+	require.Equal(t, "validator", results[0].Policy)
+	require.Equal(t, "unknown", results[0].Status)
 }
 
 // TestRebootCaptureFailureRecovery checks per-node recovery without penalizing healthy nodes or skipped policies.
@@ -322,7 +429,7 @@ func TestRebootCaptureTransitionOverlap(t *testing.T) {
 	}
 
 	monitor := &rebootMonitor{cluster: "spoke", nodes: nodes, baselines: make(map[string]nodeBootSnapshot),
-		events: make(chan policyTransition, 3)}
+		events: make(chan rebootEvent, 3)}
 	for _, node := range nodes {
 		monitor.baselines[node.Name] = nodeBootSnapshot{Node: node.Name, UID: "uid", BootID: "boot-a",
 			BootIDs: []string{"boot-a"}, CapturedAt: start}
@@ -557,7 +664,7 @@ func TestMoreThanOneRebootIsReportedAsWarning(t *testing.T) {
 
 // TestPolicyIndexTracksManagedPoliciesForUpgrade checks policy transitions against CGU remediation progress.
 func TestPolicyIndexTracksManagedPoliciesForUpgrade(t *testing.T) {
-	monitor := &rebootMonitor{events: make(chan policyTransition, 4)}
+	monitor := &rebootMonitor{events: make(chan rebootEvent, 4)}
 	tracker := &policyTracker{
 		key: "default/upgrade", cluster: "spoke", uid: "cgu-uid", policies: []string{"policy-a", "policy-b"},
 		reported: make(map[string]bool), monitor: monitor,
@@ -587,7 +694,7 @@ func TestPolicyIndexTracksManagedPoliciesForUpgrade(t *testing.T) {
 
 	_, done = tracker.observeObject(object)
 	require.False(t, done)
-	require.Equal(t, "policy-a", (<-monitor.events).Policy)
+	require.Equal(t, "policy-a", (<-monitor.events).transition.Policy)
 
 	cguObj.Status.Status.CurrentBatchRemediationProgress["spoke"].State = cguv1alpha1.Completed
 	cguObj.Status.Status.CompletedAt = metav1.Now()
@@ -598,7 +705,7 @@ func TestPolicyIndexTracksManagedPoliciesForUpgrade(t *testing.T) {
 	result, done := tracker.observeObject(object)
 	require.True(t, done)
 	require.Equal(t, "succeeded", result.Status)
-	require.Equal(t, "policy-b", (<-monitor.events).Policy)
+	require.Equal(t, "policy-b", (<-monitor.events).transition.Policy)
 }
 
 // TestCGUWatchWaitsForCompletionAndTracksPolicies checks policy tracking and completed-at handling with a fake hub.
@@ -617,7 +724,7 @@ func TestCGUWatchWaitsForCompletionAndTracksPolicies(t *testing.T) {
 
 	dynamicClient := dynamicfake.NewSimpleDynamicClient(scheme, initial)
 	hub := &clients.Settings{Interface: dynamicClient}
-	monitor := &rebootMonitor{events: make(chan policyTransition, 4)}
+	monitor := &rebootMonitor{events: make(chan rebootEvent, 4)}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -659,8 +766,8 @@ func TestCGUWatchWaitsForCompletionAndTracksPolicies(t *testing.T) {
 		t.Fatal("CGU watch did not report completion")
 	}
 
-	require.Equal(t, "policy-a", (<-monitor.events).Policy)
-	require.Equal(t, "policy-b", (<-monitor.events).Policy)
+	require.Equal(t, "policy-a", (<-monitor.events).transition.Policy)
+	require.Equal(t, "policy-b", (<-monitor.events).transition.Policy)
 }
 
 // updateFakeCGU updates cguObj through a fake dynamic resource and fails t if conversion or update fails.
@@ -809,7 +916,7 @@ func TestCGUForbiddenEnableObservations(t *testing.T) {
 			scheme := runtime.NewScheme()
 			require.NoError(t, cguv1alpha1.AddToScheme(scheme))
 			hub.Interface = dynamicfake.NewSimpleDynamicClient(scheme, current.DeepCopy())
-			monitor := &rebootMonitor{events: make(chan policyTransition, 8)}
+			monitor := &rebootMonitor{events: make(chan rebootEvent, 8)}
 
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
@@ -1044,7 +1151,7 @@ func TestCGURevalidatesChanges(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			current := testValidatedCGU()
 			hub := testChangingCGUHub(t, current, test.change)
-			monitor := &rebootMonitor{events: make(chan policyTransition, 8)}
+			monitor := &rebootMonitor{events: make(chan rebootEvent, 8)}
 
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
@@ -1066,7 +1173,7 @@ func TestCGUTargetsRecheckedAroundEnable(t *testing.T) {
 	for _, timing := range []string{"after blocker", "before enable", "after enable"} {
 		t.Run(timing, func(t *testing.T) {
 			current, hub, patches := testTargetCheckHub(t, timing)
-			monitor := &rebootMonitor{events: make(chan policyTransition, 8)}
+			monitor := &rebootMonitor{events: make(chan rebootEvent, 8)}
 
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
@@ -1200,7 +1307,7 @@ func TestEnabledCGURecordedTargetsInWatch(t *testing.T) {
 	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(current)
 	require.NoError(t, err)
 
-	monitor := &rebootMonitor{events: make(chan policyTransition, 8)}
+	monitor := &rebootMonitor{events: make(chan rebootEvent, 8)}
 	tracker := &policyTracker{key: "default/upgrade", cluster: "spoke", uid: current.UID,
 		policies: []string{"policy-a"}, reported: make(map[string]bool), monitor: monitor}
 	result, done := tracker.observeObject(object)
@@ -1216,7 +1323,7 @@ func TestCGURemembersObservedTargets(t *testing.T) {
 	current.Spec.Enable = &enabled
 	current.Status.Status.StartedAt = metav1.Now()
 	current.Status.RemediationPlan = [][]string{{"spoke"}}
-	monitor := &rebootMonitor{events: make(chan policyTransition, 8)}
+	monitor := &rebootMonitor{events: make(chan rebootEvent, 8)}
 	tracker := &policyTracker{key: "default/upgrade", cluster: "spoke", uid: current.UID,
 		policies: []string{"policy-a"}, reported: make(map[string]bool), monitor: monitor}
 	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(current)
@@ -1248,7 +1355,7 @@ func TestCGUWaitsForTargetEvidence(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			current, hub := testCGUDeferredTargetHub(t, test.watchEvidence, test.readEvidence)
-			monitor := &rebootMonitor{events: make(chan policyTransition, 8)}
+			monitor := &rebootMonitor{events: make(chan rebootEvent, 8)}
 
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()

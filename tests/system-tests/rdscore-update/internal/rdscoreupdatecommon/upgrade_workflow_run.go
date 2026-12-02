@@ -88,9 +88,11 @@ func RunConfiguredClusterGroupUpgrades(ctx SpecContext) {
 	report.CGUs, err = runConfiguredCGUs(ctx, clusterName, monitors, RDSCoreUpdateConfig.Upgrades, baselineErr)
 	if baselineErr == nil {
 		By("Collecting final node observations")
-		monitors.enqueue(policyTransition{
-			CGU: "workflow", Policy: "post-upgrade", ObservedAt: time.Now().UTC(), Status: "observed",
-		})
+
+		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cguTimeoutGrace)
+		err = enqueueFinalObservations(flushCtx, monitors, err)
+
+		cancel()
 	}
 
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cguTimeoutGrace)
@@ -112,6 +114,24 @@ func RunConfiguredClusterGroupUpgrades(ctx SpecContext) {
 		len(report.Observations), len(report.Notices), clusterName)
 
 	reportAndVerifyUpgradeWorkflow(report, err, RDSCoreUpdateConfig.ImageCacheMonitoring.FailOnIncomplete)
+}
+
+// enqueueFinalObservations waits for reboot captures before queuing the final node observation.
+// It preserves workflowErr and returns an additional error without queuing the final event if waiting fails.
+func enqueueFinalObservations(ctx context.Context, monitors *policyObservationMonitors, workflowErr error) error {
+	if err := monitors.reboots.flush(ctx); err != nil {
+		err = fmt.Errorf("waiting to collect final node observations: %w", err)
+		monitors.reboots.notice(fmt.Sprintf("Final node observation was not queued: %v", err))
+		monitors.reboots.cancel()
+
+		return errors.Join(workflowErr, err)
+	}
+
+	monitors.enqueue(policyTransition{
+		CGU: "workflow", Policy: "post-upgrade", ObservedAt: time.Now().UTC(), Status: "observed",
+	})
+
+	return workflowErr
 }
 
 // runConfiguredCGUs runs upgrades in order and drains image observations between CGUs.
