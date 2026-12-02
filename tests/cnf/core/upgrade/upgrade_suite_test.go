@@ -7,9 +7,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/reportxml"
-	_ "github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/upgrade/tests"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/upgrade/internal/coreinittools"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/upgrade/internal/tsparams"
+	_ "github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/upgrade/tests"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/internal/reporter"
 )
 
