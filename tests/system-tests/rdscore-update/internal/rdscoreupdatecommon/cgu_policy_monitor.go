@@ -19,7 +19,10 @@ import (
 	"k8s.io/klog/v2"
 )
 
-const cguWatchRetryInterval = 5 * time.Second
+const (
+	cguWatchRetryInterval       = 5 * time.Second
+	allClustersAlreadyCompliant = "All clusters already compliant with the specified managed policies"
+)
 
 type cguWatchResult struct {
 	CGU     string `json:"cgu"`
@@ -42,6 +45,8 @@ type policyTracker struct {
 	lastMessage     string
 	onPolicyStarted func(string)
 	targetsVerified bool
+	observationGap  bool
+	remediationSeen bool
 }
 
 // startCGUWatch starts monitoring initial on the hub for clusterName and queues policy transitions on monitor.
@@ -70,7 +75,7 @@ func startCGUWatch(
 	watcher, err := resource.Watch(ctx, options)
 	if err != nil {
 		monitor.notice(fmt.Sprintf("Could not watch CGU %s; polling instead: %v", tracker.key, err))
-		markPolicyObservationGap(monitor, tracker.key, "CGU watch could not be started")
+		tracker.recordObservationGap("CGU watch could not be started")
 	} else {
 		klog.V(90).Infof("Started watch for CGU %s", tracker.key)
 	}
@@ -120,7 +125,7 @@ func followCGU(
 
 				tracker.monitor.notice(fmt.Sprintf(
 					"CGU %s watch was interrupted; policy transitions may have been missed", tracker.key))
-				markPolicyObservationGap(tracker.monitor, tracker.key, "CGU watch was interrupted")
+				tracker.recordObservationGap("CGU watch was interrupted")
 
 				continue
 			}
@@ -213,6 +218,7 @@ func (tracker *policyTracker) observeObject(object map[string]interface{}) (cguW
 
 	tracker.targetsVerified = tracker.targetsVerified || available
 	tracker.logProgress(current)
+	tracker.recordRemediationProgress(current)
 	tracker.observePolicy(current)
 
 	condition := meta.FindStatusCondition(current.Status.Conditions, "Succeeded")
@@ -238,6 +244,34 @@ func (tracker *policyTracker) observeObject(object map[string]interface{}) (cguW
 	klog.Infof("CGU %s finished: %s (%s): %s", tracker.key, result.Status, result.Reason, result.Message)
 
 	return result, true
+}
+
+// recordObservationGap marks policy history incomplete and forwards the gap to the observation monitors.
+func (tracker *policyTracker) recordObservationGap(reason string) {
+	tracker.observationGap = true
+	markPolicyObservationGap(tracker.monitor, tracker.key, reason)
+}
+
+// recordRemediationProgress remembers evidence of remediation even if TALM later clears its batch status.
+func (tracker *policyTracker) recordRemediationProgress(current *cguv1alpha1.ClusterGroupUpgrade) {
+	progress := meta.FindStatusCondition(current.Status.Conditions, "Progressing")
+	if (progress != nil && progress.Status == metav1.ConditionTrue) ||
+		current.Status.Status.CurrentBatch > 0 || !current.Status.Status.CurrentBatchStartedAt.IsZero() ||
+		len(current.Status.Status.CurrentBatchRemediationProgress) > 0 ||
+		(!current.Status.Status.StartedAt.IsZero() && len(current.Status.RemediationPlan) > 0) {
+		tracker.remediationSeen = true
+	}
+}
+
+// allPoliciesAlreadyCompliant reports whether TALM explicitly completed the CGU without observed remediation or gaps.
+// It accepts the known TALM completion message and requires completed status and an empty remediation plan.
+func (tracker *policyTracker) allPoliciesAlreadyCompliant(current *cguv1alpha1.ClusterGroupUpgrade) bool {
+	condition := meta.FindStatusCondition(current.Status.Conditions, "Succeeded")
+
+	return current.Spec.Enable != nil && *current.Spec.Enable && condition != nil &&
+		condition.Status == metav1.ConditionTrue && condition.Reason == "Completed" &&
+		condition.Message == allClustersAlreadyCompliant && !current.Status.Status.CompletedAt.IsZero() &&
+		len(current.Status.RemediationPlan) == 0 && !tracker.remediationSeen && !tracker.observationGap
 }
 
 // logProgress logs changes to the Validated and Progressing conditions of current and remembers the last message.
@@ -276,7 +310,7 @@ func (tracker *policyTracker) observePolicy(current *cguv1alpha1.ClusterGroupUpg
 		} else {
 			tracker.monitor.notice(fmt.Sprintf("CGU %s has an invalid policy index %d for cluster %s",
 				tracker.key, index, tracker.cluster))
-			markPolicyObservationGap(tracker.monitor, tracker.key, fmt.Sprintf("invalid policy index %d", index))
+			tracker.recordObservationGap(fmt.Sprintf("invalid policy index %d", index))
 		}
 	}
 
@@ -324,6 +358,8 @@ func (tracker *policyTracker) finishPolicies(current *cguv1alpha1.ClusterGroupUp
 		compliant[name] = true
 	}
 
+	allCompliant := tracker.allPoliciesAlreadyCompliant(current)
+
 	for _, name := range tracker.policies {
 		if tracker.reported[name] {
 			continue
@@ -332,9 +368,17 @@ func (tracker *policyTracker) finishPolicies(current *cguv1alpha1.ClusterGroupUp
 		status, reason := "unknown", "policy transition was not observed"
 		if compliant[name] {
 			status, reason = "skipped", "policy was already compliant before the upgrade"
+		} else if allCompliant {
+			status, reason = "skipped", "TALM reports all clusters were already compliant before remediation"
 		}
 
-		klog.Infof("CGU %s policy %q observation is %s: %s", tracker.key, name, status, reason)
+		if status == "skipped" {
+			klog.Infof("Skipping already-compliant policy %q for CGU %s on spoke %q: %s",
+				name, tracker.key, tracker.cluster, reason)
+		} else {
+			klog.Warningf("CGU %s policy %q observation on spoke %q is unknown: %s",
+				tracker.key, name, tracker.cluster, reason)
+		}
 
 		tracker.monitor.enqueue(policyTransition{
 			CGU: tracker.key, Policy: name, ObservedAt: time.Now().UTC(), Status: status, Reason: reason,

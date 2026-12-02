@@ -26,8 +26,10 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	clienttesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
@@ -706,6 +708,179 @@ func TestPolicyIndexTracksManagedPoliciesForUpgrade(t *testing.T) {
 	require.True(t, done)
 	require.Equal(t, "succeeded", result.Status)
 	require.Equal(t, "policy-b", (<-monitor.events).transition.Policy)
+}
+
+// TestCGUAlreadyCompliantPolicies checks TALM's all-compliant result for policies omitted from its compliant list.
+func TestCGUAlreadyCompliantPolicies(t *testing.T) {
+	current := testAlreadyCompliantCGU()
+	reboots := &rebootMonitor{events: make(chan rebootEvent, 3)}
+	images := &imageCacheMonitor{events: make(chan imageCacheEvent, 3)}
+	tracker := &policyTracker{key: "default/upgrade", cluster: "spoke", uid: current.UID,
+		policies: current.Spec.ManagedPolicies, reported: make(map[string]bool),
+		monitor: &policyObservationMonitors{reboots: reboots, images: images}}
+
+	// A disabled CGU can have a speculative plan that must not count as started remediation.
+	disabled := current.DeepCopy()
+	enabled := false
+	disabled.Spec.Enable = &enabled
+	disabled.Status.Status = cguv1alpha1.UpgradeStatus{}
+	disabled.Status.Conditions = nil
+	disabled.Status.RemediationPlan = [][]string{{"spoke"}}
+	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(disabled)
+	require.NoError(t, err)
+
+	_, done := tracker.observeObject(object)
+	require.False(t, done)
+
+	pending := current.DeepCopy()
+	pending.Status.Status.CompletedAt = metav1.Time{}
+	object, err = runtime.DefaultUnstructuredConverter.ToUnstructured(pending)
+	require.NoError(t, err)
+
+	_, done = tracker.observeObject(object)
+	require.False(t, done)
+	require.Empty(t, reboots.events)
+
+	object, err = runtime.DefaultUnstructuredConverter.ToUnstructured(current)
+	require.NoError(t, err)
+
+	result, done := tracker.observeObject(object)
+	require.True(t, done)
+	require.Equal(t, "succeeded", result.Status)
+
+	for _, policy := range current.Spec.ManagedPolicies {
+		reboot := (<-reboots.events).transition
+		image := (<-images.events).transition
+
+		require.Equal(t, policy, reboot.Policy)
+		require.Equal(t, "skipped", reboot.Status)
+		require.Contains(t, reboot.Reason, "already compliant")
+		require.Equal(t, reboot, image)
+	}
+}
+
+// TestCGUAlreadyCompliantNeedsEvidence preserves unknown results when completion evidence is insufficient.
+func TestCGUAlreadyCompliantNeedsEvidence(t *testing.T) {
+	tests := map[string]func(*cguv1alpha1.ClusterGroupUpgrade){
+		"different success message": func(cgu *cguv1alpha1.ClusterGroupUpgrade) {
+			cgu.Status.Conditions[0].Message = "All clusters are compliant with all the managed policies"
+		},
+		"different completion reason": func(cgu *cguv1alpha1.ClusterGroupUpgrade) {
+			cgu.Status.Conditions[0].Reason = "Other"
+		},
+		"failed CGU": func(cgu *cguv1alpha1.ClusterGroupUpgrade) {
+			cgu.Status.Conditions[0].Status = metav1.ConditionFalse
+		},
+		"disabled CGU": func(cgu *cguv1alpha1.ClusterGroupUpgrade) {
+			enabled := false
+			cgu.Spec.Enable = &enabled
+		},
+		"remediation plan": func(cgu *cguv1alpha1.ClusterGroupUpgrade) {
+			cgu.Status.RemediationPlan = [][]string{{"spoke"}}
+		},
+	}
+
+	for name, change := range tests {
+		t.Run(name, func(t *testing.T) {
+			current := testAlreadyCompliantCGU()
+			current.Spec.ManagedPolicies = []string{"validator"}
+			change(current)
+
+			monitor := &rebootMonitor{events: make(chan rebootEvent, 1)}
+			tracker := &policyTracker{key: "default/upgrade", cluster: "spoke", uid: current.UID,
+				policies: current.Spec.ManagedPolicies, reported: make(map[string]bool), monitor: monitor}
+			object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(current)
+			require.NoError(t, err)
+
+			_, done := tracker.observeObject(object)
+			require.True(t, done)
+			require.Equal(t, "unknown", (<-monitor.events).transition.Status)
+		})
+	}
+}
+
+// TestCGUAlreadyCompliantAfterRemediation keeps unobserved policies unknown after an earlier active batch.
+func TestCGUAlreadyCompliantAfterRemediation(t *testing.T) {
+	current := testAlreadyCompliantCGU()
+	current.Spec.ManagedPolicies = []string{"validator"}
+	monitor := &rebootMonitor{events: make(chan rebootEvent, 1)}
+	tracker := &policyTracker{key: "default/upgrade", cluster: "spoke", uid: current.UID,
+		policies: current.Spec.ManagedPolicies, reported: make(map[string]bool), monitor: monitor}
+	progress := current.DeepCopy()
+	progress.Status.Conditions = []metav1.Condition{{Type: "Progressing", Status: metav1.ConditionTrue}}
+	progress.Status.Status.CompletedAt = metav1.Time{}
+	progress.Status.RemediationPlan = [][]string{{"spoke"}}
+	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(progress)
+	require.NoError(t, err)
+
+	_, done := tracker.observeObject(object)
+	require.False(t, done)
+
+	object, err = runtime.DefaultUnstructuredConverter.ToUnstructured(current)
+	require.NoError(t, err)
+
+	_, done = tracker.observeObject(object)
+	require.True(t, done)
+	require.Equal(t, "unknown", (<-monitor.events).transition.Status)
+}
+
+// TestCGUAlreadyCompliantAfterWatchGap keeps unobserved policies unknown after a watch interruption.
+func TestCGUAlreadyCompliantAfterWatchGap(t *testing.T) {
+	current := testAlreadyCompliantCGU()
+	current.Spec.ManagedPolicies = []string{"validator"}
+	scheme := runtime.NewScheme()
+	require.NoError(t, cguv1alpha1.AddToScheme(scheme))
+	dynamicClient := dynamicfake.NewSimpleDynamicClient(scheme, current)
+	resource := dynamicClient.Resource(cguv1alpha1.SchemeGroupVersion.WithResource("clustergroupupgrades")).
+		Namespace(current.Namespace)
+	monitor := &rebootMonitor{events: make(chan rebootEvent, 2)}
+	tracker := &policyTracker{key: "default/upgrade", cluster: "spoke", uid: current.UID,
+		policies: current.Spec.ManagedPolicies, reported: make(map[string]bool),
+		monitor: &policyObservationMonitors{reboots: monitor}}
+	watcher := watch.NewRaceFreeFake()
+	watcher.Stop()
+
+	result := followCGU(t.Context(), resource, current.Name, metav1.ListOptions{}, watcher, tracker)
+	require.Equal(t, "succeeded", result.Status)
+	require.Equal(t, "gap", (<-monitor.events).transition.Status)
+	require.Equal(t, "unknown", (<-monitor.events).transition.Status)
+}
+
+// TestCGUAlreadyCompliantAfterWatchStartFailure preserves an unknown policy when the watch cannot start.
+func TestCGUAlreadyCompliantAfterWatchStartFailure(t *testing.T) {
+	current := testAlreadyCompliantCGU()
+	current.Spec.ManagedPolicies = []string{"validator"}
+	scheme := runtime.NewScheme()
+	require.NoError(t, cguv1alpha1.AddToScheme(scheme))
+	dynamicClient := dynamicfake.NewSimpleDynamicClient(scheme, current)
+	dynamicClient.PrependWatchReactor("clustergroupupgrades", func(clienttesting.Action) (bool, watch.Interface, error) {
+		return true, nil, errors.New("watch unavailable")
+	})
+
+	monitor := &rebootMonitor{events: make(chan rebootEvent, 2)}
+	resultChannel := startCGUWatch(t.Context(), &clients.Settings{Interface: dynamicClient},
+		current, "spoke", &policyObservationMonitors{reboots: monitor}, nil)
+	result := <-resultChannel
+	require.Equal(t, "succeeded", result.Status)
+	require.Equal(t, "gap", (<-monitor.events).transition.Status)
+	require.Equal(t, "unknown", (<-monitor.events).transition.Status)
+}
+
+// testAlreadyCompliantCGU returns a CGU whose status matches the all-compliant result from TALM.
+func testAlreadyCompliantCGU() *cguv1alpha1.ClusterGroupUpgrade {
+	current := testValidatedCGU()
+	enabled := true
+	current.Spec.Enable = &enabled
+	current.Spec.ManagedPolicies = []string{"controlplane", "worker", "validator"}
+	current.Status.ManagedPoliciesCompliantBeforeUpgrade = []string{"controlplane", "worker"}
+	current.Status.ManagedPoliciesForUpgrade = []cguv1alpha1.ManagedPolicyForUpgrade{{Name: "validator"}}
+	current.Status.Clusters = []cguv1alpha1.ClusterState{{Name: "spoke", State: "complete"}}
+	current.Status.Status.StartedAt = metav1.Now()
+	current.Status.Status.CompletedAt = metav1.Now()
+	current.Status.Conditions = []metav1.Condition{{Type: "Succeeded", Status: metav1.ConditionTrue,
+		Reason: "Completed", Message: allClustersAlreadyCompliant}}
+
+	return current
 }
 
 // TestCGUWatchWaitsForCompletionAndTracksPolicies checks policy tracking and completed-at handling with a fake hub.
