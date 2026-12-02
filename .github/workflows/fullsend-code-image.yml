@@ -7,10 +7,15 @@ on:
     paths:
       - .fullsend/Containerfile
       - .github/workflows/fullsend-code-image.yml
+  workflow_dispatch:
 
 jobs:
   publish:
-    if: github.repository == 'rh-ecosystem-edge/eco-gotests' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected
+    if: >-
+      github.repository == 'rh-ecosystem-edge/eco-gotests'
+      && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && github.ref == 'refs/heads/main'
+      && github.ref_protected
     runs-on: ubuntu-24.04
     permissions:
       contents: read
