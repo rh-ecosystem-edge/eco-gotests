@@ -59,7 +59,7 @@ var _ = Describe(
 					})
 			})
 
-		It("Validates automated upgrade from OCP 4.22 to 5.0", reportxml.ID("CNF-24966"), func() {
+		It("Validates automated upgrade from OCP 4.22 to 5.0", reportxml.ID("CNF-24965"), func() {
 			By("Upgrading the control plane")
 			runUpgradePhase(managedClusterName,
 				tsparams.UpgradeCguName,

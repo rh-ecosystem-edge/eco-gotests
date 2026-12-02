@@ -91,8 +91,8 @@ nodes rebooted onto the new image.
 upgrade_suite_test.go                 Suite bootstrap and reporting.
 
 tests/
-  core-upgrade-422-to-50.go           The two It blocks: pre-cache (CNF-24965) and the
-                                      upgrade itself (CNF-24966).
+  core-upgrade-422-to-50.go           The two It blocks, both CNF-24965: pre-cache and the
+                                      upgrade itself.
                                         runUpgradePhase()            label -> create -> validate -> enable -> wait
                                         verifyControlPlaneUpgraded() target version reached, workers still paused
                                         verifyWorkersUpgraded()      pool unpaused and updated, cluster settled
