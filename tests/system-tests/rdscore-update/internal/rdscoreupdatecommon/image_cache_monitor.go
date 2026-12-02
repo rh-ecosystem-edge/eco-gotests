@@ -376,29 +376,17 @@ func (monitor *imageCacheMonitor) logImageChanges(observation *ImageCacheObserva
 		*observation.PinnedBefore, *observation.PinnedAfter, len(observation.Added), len(observation.Removed),
 		observation.Confidence)
 
-	for _, image := range observation.Added {
-		klog.Infof("Node %q added image %s, digests %v, tags %v, pinned %t",
-			observation.Node, image.ID, image.RepoDigests, image.RepoTags, image.Pinned != nil && *image.Pinned)
-	}
-
-	for _, image := range observation.Removed {
-		klog.Infof("Node %q removed image %s, digests %v, tags %v, pinned %t",
-			observation.Node, image.ID, image.RepoDigests, image.RepoTags, image.Pinned != nil && *image.Pinned)
-	}
-
-	if len(observation.AddedDigests) > 0 || len(observation.RemovedDigests) > 0 {
-		klog.Infof("Node %q image digests added %v; removed %v", observation.Node,
-			observation.AddedDigests, observation.RemovedDigests)
-	}
-
 	if hasPinnedImageChanges(*observation) {
 		if observation.Status != "unknown" {
 			observation.Status = "warning"
 		}
 
-		klog.Warningf("PINNED IMAGE CHANGES: node %q, CGU %q policy %q; pin-state changes: %v; digests added %v, removed %v",
-			observation.Node, observation.CGU, observation.Policy, observation.PinChanges,
-			observation.PinnedAddedDigests, observation.PinnedRemovedDigests)
+		pinned, unpinned := countPinChanges(observation.PinChanges)
+		klog.Warningf("PINNED IMAGE CHANGES: node %q, CGU %q policy %q; pin state changes: %d pinned, %d unpinned; "+
+			"pinned images added %d, removed %d; pinned digest set changes: %d added, %d removed",
+			observation.Node, observation.CGU, observation.Policy, pinned, unpinned,
+			len(pinnedImages(observation.Added)), len(pinnedImages(observation.Removed)),
+			len(observation.PinnedAddedDigests), len(observation.PinnedRemovedDigests))
 	}
 }
 

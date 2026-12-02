@@ -199,3 +199,18 @@ func hasPinnedImageChanges(observation ImageCacheObservation) bool {
 
 	return false
 }
+
+// countPinChanges returns the number of existing images newly pinned and newly unpinned.
+func countPinChanges(changes []imagePinChange) (int, int) {
+	var pinned, unpinned int
+
+	for _, change := range changes {
+		if change.After {
+			pinned++
+		} else {
+			unpinned++
+		}
+	}
+
+	return pinned, unpinned
+}

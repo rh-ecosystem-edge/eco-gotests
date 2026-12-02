@@ -72,41 +72,26 @@ func writeImageCacheDetails(output *strings.Builder, observation ImageCacheObser
 		fmt.Fprintf(output, "    Explanation: %s\n", observation.Error)
 	}
 
-	writeImageReportList(output, "    ", "Pinned digests added", observation.PinnedAddedDigests)
-	writeImageReportList(output, "    ", "Pinned digests removed", observation.PinnedRemovedDigests)
-
-	if len(observation.PinChanges) > 0 {
-		fmt.Fprintf(output, "    Pin state changes (%d):\n", len(observation.PinChanges))
-
-		for _, change := range observation.PinChanges {
-			fmt.Fprintf(output, "      %s: %t -> %t\n", change.ID, change.Before, change.After)
-		}
+	if observation.From != nil && observation.To != nil {
+		writePinnedImageChanges(output, observation)
 	}
-
-	writeImageReportImages(output, "Images added", observation.Added)
-	writeImageReportImages(output, "Images removed", observation.Removed)
-	writeImageReportList(output, "    ", "Image digests added", observation.AddedDigests)
-	writeImageReportList(output, "    ", "Image digests removed", observation.RemovedDigests)
 }
 
-// writeImageReportImages appends image IDs, pin states and available repository references.
-func writeImageReportImages(output *strings.Builder, label string, images []cachedImage) {
-	if len(images) == 0 {
-		return
-	}
+// writePinnedImageChanges summarizes pin operations and lists digests of pinned images added or removed.
+// observation must represent a comparison between two snapshots.
+func writePinnedImageChanges(output *strings.Builder, observation ImageCacheObservation) {
+	added, removed := pinnedImages(observation.Added), pinnedImages(observation.Removed)
+	pinned, unpinned := countPinChanges(observation.PinChanges)
+	fmt.Fprintf(output, "    Pin state changes: %d pinned, %d unpinned\n", pinned, unpinned)
+	fmt.Fprintf(output, "    Pinned images added: %d, removed: %d\n", len(added), len(removed))
+	fmt.Fprintf(output, "    Pinned digest set changes: %d added, %d removed\n",
+		len(observation.PinnedAddedDigests), len(observation.PinnedRemovedDigests))
 
-	fmt.Fprintf(output, "    %s (%d):\n", label, len(images))
+	addedDigests, _ := compareImageDigests(nil, added)
+	removedDigests, _ := compareImageDigests(nil, removed)
 
-	for _, image := range images {
-		pinned := "unknown"
-		if image.Pinned != nil {
-			pinned = strconv.FormatBool(*image.Pinned)
-		}
-
-		fmt.Fprintf(output, "      %s (pinned: %s)\n", image.ID, pinned)
-		writeImageReportList(output, "        ", "Repository tags", image.RepoTags)
-		writeImageReportList(output, "        ", "Repository digests", image.RepoDigests)
-	}
+	writeImageReportList(output, "    ", "Digests of pinned images added", addedDigests)
+	writeImageReportList(output, "    ", "Digests of pinned images removed", removedDigests)
 }
 
 // writeImageReportList appends nonempty values one per line under the supplied label and indentation.
