@@ -13,28 +13,27 @@ func TestPtp4lConfigSupport(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name        string
-		ptpVersion  string
-		wantSupport bool
-		wantConfig  string
+		name       string
+		ptpVersion string
+		wantError  bool
 	}{
-		{name: "version before config labels", ptpVersion: "4.20.0-0", wantSupport: false, wantConfig: ""},
-		{name: "version with config labels", ptpVersion: "4.21.0-0", wantSupport: true},
+		{name: "version before config labels", ptpVersion: "4.20.0-0"},
+		{name: "version with config labels", ptpVersion: "4.21.0-0", wantError: true},
+		{name: "version after config labels", ptpVersion: "4.22.0-0", wantError: true},
 	}
 
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			gotSupport, err := isPtp4lConfigSupported(testCase.ptpVersion)
-			require.NoError(t, err)
-			assert.Equal(t, testCase.wantSupport, gotSupport)
-
-			if !gotSupport {
-				gotConfig, err := GetPtp4lConfigByRelatedProcessIfSupported(nil, "node", testCase.ptpVersion, Ts2phc)
+			gotConfig, err := GetPtp4lConfigByRelatedProcessIfSupported(nil, "node", testCase.ptpVersion, Ptp4l)
+			if testCase.wantError {
+				require.ErrorContains(t, err, "cannot get ptp4l config related to ptp4l itself")
+			} else {
 				require.NoError(t, err)
-				assert.Equal(t, testCase.wantConfig, gotConfig)
 			}
+
+			assert.Empty(t, gotConfig)
 		})
 	}
 }

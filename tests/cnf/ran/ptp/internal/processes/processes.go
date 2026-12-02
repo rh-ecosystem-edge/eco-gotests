@@ -60,9 +60,9 @@ func GetPtp4lConfigByRelatedProcess(
 // when the PTP operator version supports config labels. It returns an empty string for older versions.
 func GetPtp4lConfigByRelatedProcessIfSupported(
 	client *clients.Settings, nodeName, ptpVersion string, relatedProcess PtpProcess) (string, error) {
-	configSupported, err := isPtp4lConfigSupported(ptpVersion)
+	configSupported, err := version.IsVersionStringInRange(ptpVersion, "4.21.0-0", "")
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("failed to check PTP config label version range: %w", err)
 	}
 
 	if !configSupported {
@@ -70,15 +70,6 @@ func GetPtp4lConfigByRelatedProcessIfSupported(
 	}
 
 	return GetPtp4lConfigByRelatedProcess(client, nodeName, relatedProcess)
-}
-
-func isPtp4lConfigSupported(ptpVersion string) (bool, error) {
-	configSupported, err := version.IsVersionStringInRange(ptpVersion, "4.21.0-0", "")
-	if err != nil {
-		return false, fmt.Errorf("failed to check PTP config label version range: %w", err)
-	}
-
-	return configSupported, nil
 }
 
 // GetPID returns the PID of a PTP process on a node by executing a pgrep command in the ptp daemon pod. This function
