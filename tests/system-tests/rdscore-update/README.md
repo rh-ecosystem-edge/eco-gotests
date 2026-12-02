@@ -146,7 +146,9 @@ Before the final post-upgrade observation, the suite waits up to three minutes f
 If that wait times out, the final observation is skipped and the test reports the collection failure.
 
 The results are logged, attached to the Ginkgo JUnit report, and saved in a unique
-`rdscore-update-reboots-*.json` file under `ECO_REPORTS_DUMP_DIR`. The suite reports incomplete observations after the
+`rdscore-update-reboots-*.json` file under `ECO_REPORTS_DUMP_DIR`. The log and Ginkgo report group reboot observations
+by CGU and policy, showing each node's count, status, confidence, capture times, and any explanation. A dash means the
+count or timestamp is unavailable. The suite reports incomplete observations after the
 configured CGUs finish. The custom reportxml output does not include the structured reboot observations.
 
 Image cache monitoring is disabled by default. When enabled, the suite collects `crictl images -o json` from each spoke

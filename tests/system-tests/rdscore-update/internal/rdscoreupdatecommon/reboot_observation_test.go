@@ -4,12 +4,15 @@ package rdscoreupdatecommon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/onsi/ginkgo/v2/types"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/argocd"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clients"
 	argocdtypes "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/argocd/argocdtypes/v1alpha1"
@@ -33,6 +36,55 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
+
+// TestWorkflowReportFormatting checks readable reboot counts and preserves structured Ginkgo report data.
+func TestWorkflowReportFormatting(t *testing.T) {
+	zero, two := 0, 2
+	transition := time.Date(2026, 12, 2, 16, 0, 52, 778303990, time.UTC)
+	report := upgradeWorkflowReport{
+		Cluster: "ecore", StartedAt: transition.Add(-time.Minute), FinishedAt: transition.Add(time.Minute),
+		CGUs: []cguWatchResult{{CGU: "ztp/upgrade", Status: "succeeded", Reason: "Completed"}},
+		Observations: []RebootObservation{
+			{CGU: "ztp/upgrade", Policy: "policy-a", Node: "node-a", Count: &zero, Status: "ok",
+				Confidence: "approximate", PolicyObserved: transition, From: transition.Add(-time.Minute),
+				To: transition.Add(time.Second)},
+			{CGU: "ztp/upgrade", Policy: "policy-a", Node: "node-b", Count: &two, Status: "warning",
+				Confidence: "approximate", PolicyObserved: transition, BootIDs: []string{"boot-a", "boot-b"}},
+			{CGU: "ztp/upgrade", Policy: "policy-b", Node: "node-a", Status: "skipped",
+				Confidence: "unknown", PolicyObserved: transition, Error: "policy was already compliant"},
+			{CGU: "ztp/upgrade", Policy: "policy-c", Node: "node-b", Status: "unknown",
+				Confidence: "unknown", PolicyObserved: transition, Error: "capture failed"},
+		},
+		Notices: []string{"capture incomplete"}, ImageCacheEnabled: true,
+	}
+
+	entry := types.WrapEntryValue(report)
+	formatted := entry.String()
+	require.Contains(t, formatted, "Cluster: ecore")
+	require.Contains(t, formatted, "ztp/upgrade: succeeded")
+	require.Contains(t, formatted, "Reason: Completed")
+	require.Equal(t, 1, strings.Count(formatted, "Policy: policy-a"))
+	require.Contains(t, formatted, "Transition observed: 2026-12-02T16:00:52.77830399Z")
+	require.Regexp(t, `node-a\s+0\s+OK\s+approximate`, formatted)
+	require.Regexp(t, `node-b\s+2\s+WARNING\s+approximate`, formatted)
+	require.Regexp(t, `node-a\s+-\s+SKIPPED\s+unknown`, formatted)
+	require.Regexp(t, `node-b\s+-\s+UNKNOWN\s+unknown`, formatted)
+	require.Contains(t, formatted, "Boot IDs: boot-a, boot-b")
+	require.Contains(t, formatted, "policy was already compliant")
+	require.Contains(t, formatted, "capture failed")
+	require.Contains(t, formatted, "capture incomplete")
+
+	encoded, err := json.Marshal(entry)
+	require.NoError(t, err)
+
+	var decoded types.ReportEntryValue
+	require.NoError(t, json.Unmarshal(encoded, &decoded))
+	require.Equal(t, formatted, decoded.String())
+
+	var structured upgradeWorkflowReport
+	require.NoError(t, json.Unmarshal([]byte(decoded.AsJSON), &structured))
+	require.Equal(t, report, structured)
+}
 
 // TestApplicationAutoSyncTransitions checks disabling, restoring settings, and explicitly enabling an application.
 func TestApplicationAutoSyncTransitions(t *testing.T) {
