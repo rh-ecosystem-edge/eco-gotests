@@ -26,7 +26,7 @@ agents:
       model: openai/gpt-6.2-sol
       effort: medium
       harness:
-          image: ghcr.io/rh-ecosystem-edge/eco-gotests-fullsend-code@sha256:a5979bab94b60fcbeafe8a5eebcce0555b24c6ddbef665abcb48d3ed9ed3da3e
+          image: ghcr.io/rh-ecosystem-edge/eco-gotests-fullsend-code@sha256:0bdb03c73675d8817e31238f8cb662cd90800ab751868d577a37587180c46d3e
           skills:
               - skills/eco-gotests-validation
     - name: review
@@ -41,7 +41,7 @@ agents:
       model: openai/gpt-6.1-terra
       effort: medium
       harness:
-          image: ghcr.io/rh-ecosystem-edge/eco-gotests-fullsend-code@sha256:a5979bab94b60fcbeafe8a5eebcce0555b24c6ddbef665abcb48d3ed9ed3da3e
+          image: ghcr.io/rh-ecosystem-edge/eco-gotests-fullsend-code@sha256:0bdb03c73675d8817e31238f8cb662cd90800ab751868d577a37587180c46d3e
           skills:
               - skills/eco-gotests-validation
 allowed_remote_resources:
