@@ -1,6 +1,8 @@
 package coreinittools
 
 import (
+	"os"
+
 	"github.com/onsi/ginkgo/v2"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clients"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/internal/coreconfig"
@@ -11,30 +13,30 @@ import (
 var (
 	// HubAPIClient provides API access to the ACM hub cluster.
 	HubAPIClient *clients.Settings
-	// SpokeAPIClient provides API access to the managed spoke cluster.
+	// SpokeAPIClient provides API access to the managed spoke cluster. Nil when
+	// ECO_CNF_CORE_SPOKE_KUBECONFIG is unset; the upgrade test then skips the
+	// spoke-side version assertions and relies on CGU completion alone.
 	SpokeAPIClient *clients.Settings
+	// ManagedClusterName is the ACM ManagedCluster to upgrade, from
+	// ECO_CNF_CORE_MANAGED_CLUSTER_NAME.
+	ManagedClusterName string
 	// CoreConfig provides access to core test configuration.
 	CoreConfig *coreconfig.CoreConfig
 )
 
 func init() {
-	// Configure klog to write to GinkgoWriter
 	klog.LogToStderr(false)
 	klog.SetOutput(ginkgo.GinkgoWriter)
 
-	// Initialize configuration
 	CoreConfig = coreconfig.NewCoreConfig()
-
-	// Hub cluster is the primary cluster for core tests
 	HubAPIClient = inittools.APIClient
+	ManagedClusterName = os.Getenv("ECO_CNF_CORE_MANAGED_CLUSTER_NAME")
 
-	// Spoke cluster client (if configured separately)
-	// This would need to be configured in coreconfig
-	if CoreConfig != nil && CoreConfig.SpokeKubeconfig != "" {
-		var err error
-		SpokeAPIClient, err = clients.New(CoreConfig.SpokeKubeconfig)
-		if err != nil {
-			klog.Warningf("Failed to initialize spoke API client: %v", err)
+	if spokeKubeconfig := os.Getenv("ECO_CNF_CORE_SPOKE_KUBECONFIG"); spokeKubeconfig != "" {
+		klog.V(90).Infof("Creating spoke api client from %s", spokeKubeconfig)
+
+		if SpokeAPIClient = clients.New(spokeKubeconfig); SpokeAPIClient == nil {
+			klog.V(90).Info("Failed to load the provided spoke kubeconfig")
 		}
 	}
 }
