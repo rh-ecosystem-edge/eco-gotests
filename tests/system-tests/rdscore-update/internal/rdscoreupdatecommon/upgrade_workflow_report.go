@@ -1,0 +1,120 @@
+package rdscoreupdatecommon
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+)
+
+// String formats the workflow report for Ginkgo while keeping its structured JSON representation unchanged.
+func (report upgradeWorkflowReport) String() string {
+	var output strings.Builder
+
+	fmt.Fprintf(&output, "Cluster: %s\nStarted: %s\nFinished: %s\n",
+		report.Cluster, reportTime(report.StartedAt), reportTime(report.FinishedAt))
+
+	writeCGUResults(&output, report.CGUs)
+	writeRebootObservations(&output, report.Observations)
+
+	if len(report.Notices) > 0 {
+		output.WriteString("\nReboot monitoring notices:\n")
+
+		for _, notice := range report.Notices {
+			fmt.Fprintf(&output, "  - %s\n", notice)
+		}
+	}
+
+	return strings.TrimSuffix(output.String(), "\n")
+}
+
+// writeCGUResults appends CGU statuses and any explanations to the human-readable report.
+func writeCGUResults(output *strings.Builder, results []cguWatchResult) {
+	output.WriteString("\nClusterGroupUpgrades:\n")
+
+	if len(results) == 0 {
+		output.WriteString("  None\n")
+	}
+
+	for _, result := range results {
+		fmt.Fprintf(output, "  %s: %s\n", result.CGU, result.Status)
+
+		if result.Reason != "" {
+			fmt.Fprintf(output, "    Reason: %s\n", result.Reason)
+		}
+
+		if result.Message != "" {
+			fmt.Fprintf(output, "    Message: %s\n", result.Message)
+		}
+
+		if result.Error != "" {
+			fmt.Fprintf(output, "    Error: %s\n", result.Error)
+		}
+	}
+}
+
+// writeRebootObservations groups consecutive observations by CGU, policy and transition time.
+func writeRebootObservations(output *strings.Builder, observations []RebootObservation) {
+	output.WriteString("\nReboot observations:\n")
+
+	if len(observations) == 0 {
+		output.WriteString("  None\n")
+	}
+
+	for start := 0; start < len(observations); {
+		end := start + 1
+		first := observations[start]
+
+		for end < len(observations) && observations[end].CGU == first.CGU &&
+			observations[end].Policy == first.Policy && observations[end].PolicyObserved.Equal(first.PolicyObserved) {
+			end++
+		}
+
+		writeRebootObservationGroup(output, observations[start:end])
+		start = end
+	}
+}
+
+// writeRebootObservationGroup appends the node results for one observed policy transition.
+// The supplied observations must be nonempty and share the same CGU, policy and transition time.
+func writeRebootObservationGroup(output *strings.Builder, observations []RebootObservation) {
+	first := observations[0]
+	fmt.Fprintf(output, "\n  CGU: %s\n  Policy: %s\n  Transition observed: %s\n",
+		first.CGU, first.Policy, reportTime(first.PolicyObserved))
+
+	writer := tabwriter.NewWriter(output, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(writer, "    NODE\tREBOOTS\tSTATUS\tCONFIDENCE\tSNAPSHOT FROM\tSNAPSHOT TO\tDETAILS")
+
+	for _, observation := range observations {
+		count := "-"
+		if observation.Count != nil {
+			count = strconv.Itoa(*observation.Count)
+		}
+
+		details := observation.Error
+		if len(observation.BootIDs) > 0 {
+			if details != "" {
+				details += "; "
+			}
+
+			details += "Boot IDs: " + strings.Join(observation.BootIDs, ", ")
+		}
+
+		fmt.Fprintf(writer, "    %s\t%s\t%s\t%s\t%s\t%s\t%s\n", observation.Node, count,
+			strings.ToUpper(observation.Status), observation.Confidence, reportTime(observation.From),
+			reportTime(observation.To), details)
+	}
+
+	// The underlying strings.Builder cannot return a write error.
+	_ = writer.Flush()
+}
+
+// reportTime formats a timestamp in UTC and returns a dash when no timestamp is available.
+func reportTime(timestamp time.Time) string {
+	if timestamp.IsZero() {
+		return "-"
+	}
+
+	return timestamp.UTC().Format(time.RFC3339Nano)
+}
