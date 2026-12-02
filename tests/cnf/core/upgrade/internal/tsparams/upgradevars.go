@@ -11,6 +11,11 @@ const (
 	LabelSuite = "core-upgrade"
 	// LabelCoreUpgrade422To50 represents upgrade test label.
 	LabelCoreUpgrade422To50 = "core-upgrade-4-22-to-5-0"
+	// LabelCoreUpgradePrecache marks the optional pre-caching spec. Pre-caching adds roughly
+	// 40 minutes and ~40GB per node, so it is selectable rather than always-on:
+	//   --label-filter='core-upgrade-precache'   to include it
+	//   --label-filter='!core-upgrade-precache'  to skip it
+	LabelCoreUpgradePrecache = "core-upgrade-precache"
 
 	// ZTPPoliciesNamespace is the namespace the upgrade policies are generated into. The
 	// telco-reference default is ztp-core-policies, but the oai-mano hub keeps its
