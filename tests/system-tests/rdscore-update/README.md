@@ -165,9 +165,11 @@ default these conditions produce warnings and the upgrade continues. Set `fail_o
 enabling CGUs when the baseline is incomplete, or fail the test after the workflow for later incomplete observations.
 Pinned-image changes themselves do not fail the test.
 
-Image results are included in the workflow JSON and a separate Ginkgo report entry. When `save_snapshots` is true,
-full inventories are saved in a unique `rdscore-update-images-*` directory under `ECO_REPORTS_DUMP_DIR`; each
-observation includes its snapshot path. Set it to `false` to keep only the comparison results.
+Image results are included in the workflow JSON and a separate Ginkgo report entry. The report groups observations by
+CGU and policy, showing counts before and after, pinned-image changes, capture times, explanations, and snapshot paths.
+A dash indicates that a count or timestamp is unavailable. When `save_snapshots` is true, full inventories are saved in
+a unique `rdscore-update-images-*` directory under `ECO_REPORTS_DUMP_DIR`. Set it to `false` to keep only the
+comparison results.
 
 The suite uses separate JUnit, reportxml and failure-dump names so its reports do not collide with the existing RDS Core
 suite. The scaffold can be checked without a cluster using `ECO_DRY_RUN=true` and the runner's `--dry-run` flag.
