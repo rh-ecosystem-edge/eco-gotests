@@ -18,6 +18,8 @@ func TestValidatePtpProcess(t *testing.T) {
 	assert.NoError(t, validatePtpProcess(Ts2phc))
 	assert.NoError(t, validatePtpProcess(Gpsd))
 	assert.NoError(t, validatePtpProcess(CloudEventProxy))
+	assert.NoError(t, validatePtpProcess(Chronyd))
+	assert.NoError(t, validatePtpProcess("chronyd"))
 	assert.Error(t, validatePtpProcess("ptp4l; rm -rf /"))
 	assert.Error(t, validatePtpProcess(""))
 	assert.Error(t, validatePtpProcess("unknown"))

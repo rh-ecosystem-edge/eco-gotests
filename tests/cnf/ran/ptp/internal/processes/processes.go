@@ -32,6 +32,8 @@ const (
 	Gpsd PtpProcess = "gpsd"
 	// CloudEventProxy represents the cloud-event-proxy process.
 	CloudEventProxy PtpProcess = "cloud-event-pro"
+	// Chronyd represents the chronyd process used for NTP fallback when PTP sync is unavailable.
+	Chronyd PtpProcess = "chronyd"
 )
 
 // knownPtpProcesses is the allowlist of process names that may be interpolated into daemon-pod shell commands.
@@ -41,6 +43,7 @@ var knownPtpProcesses = map[PtpProcess]struct{}{
 	Ts2phc:          {},
 	Gpsd:            {},
 	CloudEventProxy: {},
+	Chronyd:         {},
 }
 
 // ptpProcessRegex is a regular expression that matches the name of any socket or config file in the ptp daemon pod. It
