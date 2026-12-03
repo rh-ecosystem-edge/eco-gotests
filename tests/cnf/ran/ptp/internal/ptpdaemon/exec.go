@@ -3,6 +3,7 @@ package ptpdaemon
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clients"
@@ -116,9 +117,10 @@ func ExecuteCommandInPtpDaemonPod(
 			return "", fmt.Errorf("failed to execute command %q in PTP daemon pod on node %s: %w", command, nodeName, err)
 		}
 
-		// Empty output is only considered an error if retrying on empty output, so there is no else if for this
-		// check.
-		if execOptions.retryOnEmptyOutput && output.Len() == 0 {
+		// Normalize before the empty-output check so ANSI-only / prefix-only stdout is treated as empty when
+		// retrying on empty output.
+		normalized := execoutput.Normalize(output.String())
+		if execOptions.retryOnEmptyOutput && strings.TrimSpace(normalized) == "" {
 			klog.V(tsparams.LogLevel).Infof("Failed to execute command %q in PTP daemon pod on node %s: no output returned",
 				command, nodeName)
 
@@ -126,7 +128,7 @@ func ExecuteCommandInPtpDaemonPod(
 		}
 
 		// In the success case, we do not need to retry and we can return the output.
-		return execoutput.Normalize(output.String()), nil
+		return normalized, nil
 	}
 
 	return "", fmt.Errorf(
