@@ -141,7 +141,9 @@ Watch gaps also mark affected reboot observations unknown. The test fails after 
 are incomplete. Failed node captures and captures overlapping a later policy transition mark affected comparisons
 unknown until a fresh baseline is established; already-compliant skipped policies do not invalidate the baseline.
 When TALM explicitly reports that all clusters were already compliant and no remediation or watch gap was observed,
-the suite logs and skips unobserved policies even if TALM omitted them from its per-policy compliant list.
+the suite skips an unobserved policy in `status.managedPoliciesForUpgrade` even if it is absent from the prior-compliant
+list. Policies absent from both lists remain unknown. After a watch gap, a policy in both lists is unknown because its
+prior compliance conflicts with the upgrade status.
 Before the final post-upgrade observation, the suite waits up to three minutes for queued reboot observations to finish.
 If that wait times out, the final observation is skipped and the test reports the collection failure.
 

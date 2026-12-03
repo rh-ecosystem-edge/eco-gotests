@@ -345,6 +345,53 @@ func TestImageCaptureRetryClassification(t *testing.T) {
 	require.False(t, isRetryableImageCaptureError(errors.New("crictl: command not found")))
 }
 
+// requireTestEvent receives a synchronously produced event and fails if the channel is empty or closed.
+func requireTestEvent[T any](t *testing.T, events <-chan T) T {
+	t.Helper()
+
+	select {
+	case event, open := <-events:
+		require.True(t, open, "event channel closed unexpectedly")
+
+		return event
+	default:
+		t.Fatal("expected event was not produced")
+
+		var zero T
+
+		return zero
+	}
+}
+
+// awaitTestResult waits for an asynchronous result until ctx expires and fails if the channel closes early.
+func awaitTestResult[T any](t *testing.T, ctx context.Context, results <-chan T, description string) T {
+	t.Helper()
+
+	select {
+	case result, open := <-results:
+		require.True(t, open, "%s channel closed unexpectedly", description)
+
+		return result
+	case <-ctx.Done():
+		t.Fatalf("waiting for %s: %v", description, ctx.Err())
+
+		var zero T
+
+		return zero
+	}
+}
+
+// awaitTestSignal waits for a signal until ctx expires and fails if it does not arrive.
+func awaitTestSignal(t *testing.T, ctx context.Context, signal <-chan struct{}, description string) {
+	t.Helper()
+
+	select {
+	case <-signal:
+	case <-ctx.Done():
+		t.Fatalf("waiting for %s: %v", description, ctx.Err())
+	}
+}
+
 // TestPolicyMonitorFanout checks transition and watch-gap delivery with and without image monitoring.
 func TestPolicyMonitorFanout(t *testing.T) {
 	reboots := &rebootMonitor{events: make(chan rebootEvent, 1)}
@@ -353,20 +400,20 @@ func TestPolicyMonitorFanout(t *testing.T) {
 	event := policyTransition{CGU: "default/upgrade", Policy: "policy-a", Status: "observed"}
 
 	monitors.enqueue(event)
-	require.Equal(t, event, (<-reboots.events).transition)
-	require.Equal(t, event, (<-images.events).transition)
+	require.Equal(t, event, requireTestEvent(t, reboots.events).transition)
+	require.Equal(t, event, requireTestEvent(t, images.events).transition)
 
 	markPolicyObservationGap(monitors, event.CGU, "watch interrupted")
 
-	rebootGap := (<-reboots.events).transition
-	gap := (<-images.events).transition
+	rebootGap := requireTestEvent(t, reboots.events).transition
+	gap := requireTestEvent(t, images.events).transition
 	require.Equal(t, "gap", gap.Status)
 	require.Equal(t, event.CGU, gap.CGU)
 	require.Equal(t, gap, rebootGap)
 
 	monitors.images = nil
 	markPolicyObservationGap(monitors, event.CGU, "watch interrupted again")
-	require.Equal(t, "gap", (<-reboots.events).transition.Status)
+	require.Equal(t, "gap", requireTestEvent(t, reboots.events).transition.Status)
 }
 
 // TestPendingPolicyMonitor checks that events from stale watches are discarded and committed events retain order.
@@ -385,9 +432,9 @@ func TestPendingPolicyMonitor(t *testing.T) {
 	committed.watchGap("default/upgrade", "watch interrupted")
 	committed.commit()
 	committed.enqueue(policyTransition{Policy: "second", Status: "observed"})
-	require.Equal(t, "first", (<-reboots.events).transition.Policy)
-	require.Equal(t, "gap", (<-reboots.events).transition.Status)
-	require.Equal(t, "second", (<-reboots.events).transition.Policy)
+	require.Equal(t, "first", requireTestEvent(t, reboots.events).transition.Policy)
+	require.Equal(t, "gap", requireTestEvent(t, reboots.events).transition.Status)
+	require.Equal(t, "second", requireTestEvent(t, reboots.events).transition.Policy)
 }
 
 // TestRebootWatchGap checks unknown intervals and baseline recovery after a missed watch transition.
@@ -408,7 +455,7 @@ func TestRebootWatchGap(t *testing.T) {
 	require.Equal(t, "unknown", monitor.results[0].Status)
 	require.Nil(t, monitor.results[0].Count)
 
-	monitor.recordUnobserved((<-monitor.events).transition)
+	monitor.recordUnobserved(requireTestEvent(t, monitor.events).transition)
 
 	transition.Policy = "policy-b"
 	transition.ObservedAt = start.Add(2500 * time.Millisecond)
@@ -544,7 +591,8 @@ func TestFinalRebootObservationWaitsForPolicy(t *testing.T) {
 	monitors.enqueue(policyTransition{
 		CGU: "default/upgrade", Policy: "validator", Status: "observed", ObservedAt: time.Now().UTC(),
 	})
-	<-started
+
+	awaitTestSignal(t, ctx, started, "reboot capture start")
 
 	queued := make(chan error, 1)
 	go func() { queued <- enqueueFinalObservations(ctx, monitors, nil) }()
@@ -557,7 +605,7 @@ func TestFinalRebootObservationWaitsForPolicy(t *testing.T) {
 	require.Equal(t, 1, transitions, "final observation must wait for the policy capture")
 
 	close(release)
-	require.NoError(t, <-queued)
+	require.NoError(t, awaitTestResult(t, ctx, queued, "final reboot observation"))
 
 	results, notices := monitor.finish(ctx)
 	require.Empty(t, notices)
@@ -571,7 +619,7 @@ func TestFinalRebootObservationWaitsForPolicy(t *testing.T) {
 
 // TestFinalRebootObservationTimeout verifies that an unfinished capture does not queue the final checkpoint.
 func TestFinalRebootObservationTimeout(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "node-uid"}}
@@ -591,7 +639,8 @@ func TestFinalRebootObservationTimeout(t *testing.T) {
 	monitors.enqueue(policyTransition{
 		CGU: "default/upgrade", Policy: "validator", Status: "observed", ObservedAt: time.Now().UTC(),
 	})
-	<-started
+
+	awaitTestSignal(t, ctx, started, "reboot capture start")
 
 	flushCtx, cancelFlush := context.WithTimeout(ctx, 50*time.Millisecond)
 	defer cancelFlush()
@@ -606,7 +655,10 @@ func TestFinalRebootObservationTimeout(t *testing.T) {
 	monitor.mutex.Unlock()
 	require.Equal(t, 1, transitions, "timed-out final observation must not be queued")
 
-	results, _ := monitor.finish(t.Context())
+	finishCtx, cancelFinish := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelFinish()
+
+	results, _ := monitor.finish(finishCtx)
 	require.Len(t, results, 1)
 	require.Equal(t, "validator", results[0].Policy)
 	require.Equal(t, "unknown", results[0].Status)
@@ -929,7 +981,7 @@ func TestPolicyIndexTracksManagedPoliciesForUpgrade(t *testing.T) {
 
 	_, done = tracker.observeObject(object)
 	require.False(t, done)
-	require.Equal(t, "policy-a", (<-monitor.events).transition.Policy)
+	require.Equal(t, "policy-a", requireTestEvent(t, monitor.events).transition.Policy)
 
 	cguObj.Status.Status.CurrentBatchRemediationProgress["spoke"].State = cguv1alpha1.Completed
 	cguObj.Status.Status.CompletedAt = metav1.Now()
@@ -940,7 +992,7 @@ func TestPolicyIndexTracksManagedPoliciesForUpgrade(t *testing.T) {
 	result, done := tracker.observeObject(object)
 	require.True(t, done)
 	require.Equal(t, "succeeded", result.Status)
-	require.Equal(t, "policy-b", (<-monitor.events).transition.Policy)
+	require.Equal(t, "policy-b", requireTestEvent(t, monitor.events).transition.Policy)
 }
 
 // TestCGUAlreadyCompliantPolicies checks TALM's all-compliant result for policies omitted from its compliant list.
@@ -982,14 +1034,107 @@ func TestCGUAlreadyCompliantPolicies(t *testing.T) {
 	require.Equal(t, "succeeded", result.Status)
 
 	for _, policy := range current.Spec.ManagedPolicies {
-		reboot := (<-reboots.events).transition
-		image := (<-images.events).transition
+		reboot := requireTestEvent(t, reboots.events).transition
+		image := requireTestEvent(t, images.events).transition
 
 		require.Equal(t, policy, reboot.Policy)
 		require.Equal(t, "skipped", reboot.Status)
 		require.Contains(t, reboot.Reason, "already compliant")
 		require.Equal(t, reboot, image)
 	}
+}
+
+// TestCGUAllCompliantRequiresPolicyEvidence keeps policies absent from both status lists unknown.
+func TestCGUAllCompliantRequiresPolicyEvidence(t *testing.T) {
+	current := testAlreadyCompliantCGU()
+	current.Spec.ManagedPolicies = append(current.Spec.ManagedPolicies, "not-evaluated")
+	reboots := &rebootMonitor{events: make(chan rebootEvent, 4)}
+	images := &imageCacheMonitor{events: make(chan imageCacheEvent, 4)}
+	tracker := &policyTracker{key: "default/upgrade", cluster: "spoke", uid: current.UID,
+		policies: current.Spec.ManagedPolicies, reported: make(map[string]bool),
+		monitor: &policyObservationMonitors{reboots: reboots, images: images}}
+	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(current)
+	require.NoError(t, err)
+
+	result, done := tracker.observeObject(object)
+	require.True(t, done)
+	require.Equal(t, "succeeded", result.Status)
+
+	for _, policy := range current.Spec.ManagedPolicies {
+		reboot := requireTestEvent(t, reboots.events).transition
+		image := requireTestEvent(t, images.events).transition
+		require.Equal(t, policy, reboot.Policy)
+		require.Equal(t, reboot, image)
+
+		if policy == "not-evaluated" {
+			require.Equal(t, "unknown", reboot.Status)
+			require.Contains(t, reboot.Reason, "not observed")
+		} else {
+			require.Equal(t, "skipped", reboot.Status)
+		}
+	}
+}
+
+// TestCGUConflictingPolicyEvidenceAfterGap preserves unknown attribution for the affected policy only.
+func TestCGUConflictingPolicyEvidenceAfterGap(t *testing.T) {
+	current := testAlreadyCompliantCGU()
+	current.Spec.ManagedPolicies = []string{"conflicting", "prior-only", "upgrade-only", "unlisted", "observed"}
+	current.Status.ManagedPoliciesCompliantBeforeUpgrade = []string{"conflicting", "prior-only", "observed"}
+	current.Status.ManagedPoliciesForUpgrade = []cguv1alpha1.ManagedPolicyForUpgrade{
+		{Name: "conflicting"}, {Name: "upgrade-only"}, {Name: "observed"},
+	}
+	reboots := &rebootMonitor{events: make(chan rebootEvent, 5)}
+	images := &imageCacheMonitor{events: make(chan imageCacheEvent, 5)}
+	tracker := &policyTracker{key: "default/upgrade", cluster: "spoke", uid: current.UID,
+		policies: current.Spec.ManagedPolicies, reported: map[string]bool{"observed": true}, remediationSeen: true,
+		monitor: &policyObservationMonitors{reboots: reboots, images: images}}
+	tracker.recordObservationGap("watch interrupted")
+
+	gap := requireTestEvent(t, reboots.events).transition
+	require.Equal(t, "gap", gap.Status)
+	require.Equal(t, gap, requireTestEvent(t, images.events).transition)
+
+	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(current)
+	require.NoError(t, err)
+
+	result, done := tracker.observeObject(object)
+	require.True(t, done)
+	require.Equal(t, "succeeded", result.Status)
+
+	for _, expected := range []struct{ name, status string }{
+		{"conflicting", "unknown"}, {"prior-only", "skipped"}, {"upgrade-only", "unknown"}, {"unlisted", "unknown"},
+	} {
+		reboot := requireTestEvent(t, reboots.events).transition
+		image := requireTestEvent(t, images.events).transition
+		require.Equal(t, expected.name, reboot.Policy)
+		require.Equal(t, expected.status, reboot.Status)
+		require.Equal(t, reboot, image)
+
+		if expected.name == "conflicting" {
+			require.Contains(t, reboot.Reason, "conflicting")
+		}
+	}
+
+	require.Empty(t, reboots.events)
+	require.Empty(t, images.events)
+}
+
+// TestCGUExplicitComplianceWithoutWatchGap preserves the existing skip when the watch was continuous.
+func TestCGUExplicitComplianceWithoutWatchGap(t *testing.T) {
+	current := testAlreadyCompliantCGU()
+	current.Spec.ManagedPolicies = []string{"conflicting"}
+	current.Status.ManagedPoliciesCompliantBeforeUpgrade = []string{"conflicting"}
+	current.Status.ManagedPoliciesForUpgrade = []cguv1alpha1.ManagedPolicyForUpgrade{{Name: "conflicting"}}
+	monitor := &rebootMonitor{events: make(chan rebootEvent, 1)}
+	tracker := &policyTracker{key: "default/upgrade", cluster: "spoke", uid: current.UID,
+		policies: current.Spec.ManagedPolicies, reported: make(map[string]bool), monitor: monitor}
+	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(current)
+	require.NoError(t, err)
+
+	result, done := tracker.observeObject(object)
+	require.True(t, done)
+	require.Equal(t, "succeeded", result.Status)
+	require.Equal(t, "skipped", requireTestEvent(t, monitor.events).transition.Status)
 }
 
 // TestCGUAlreadyCompliantNeedsEvidence preserves unknown results when completion evidence is insufficient.
@@ -1027,7 +1172,7 @@ func TestCGUAlreadyCompliantNeedsEvidence(t *testing.T) {
 
 			_, done := tracker.observeObject(object)
 			require.True(t, done)
-			require.Equal(t, "unknown", (<-monitor.events).transition.Status)
+			require.Equal(t, "unknown", requireTestEvent(t, monitor.events).transition.Status)
 		})
 	}
 }
@@ -1054,7 +1199,7 @@ func TestCGUAlreadyCompliantAfterRemediation(t *testing.T) {
 
 	_, done = tracker.observeObject(object)
 	require.True(t, done)
-	require.Equal(t, "unknown", (<-monitor.events).transition.Status)
+	require.Equal(t, "unknown", requireTestEvent(t, monitor.events).transition.Status)
 }
 
 // TestCGUAlreadyCompliantAfterWatchGap keeps unobserved policies unknown after a watch interruption.
@@ -1073,10 +1218,18 @@ func TestCGUAlreadyCompliantAfterWatchGap(t *testing.T) {
 	watcher := watch.NewRaceFreeFake()
 	watcher.Stop()
 
-	result := followCGU(t.Context(), resource, current.Name, metav1.ListOptions{}, watcher, tracker)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	resultChannel := make(chan cguWatchResult, 1)
+	go func() {
+		resultChannel <- followCGU(ctx, resource, current.Name, metav1.ListOptions{}, watcher, tracker)
+	}()
+
+	result := awaitTestResult(t, ctx, resultChannel, "CGU watch result")
 	require.Equal(t, "succeeded", result.Status)
-	require.Equal(t, "gap", (<-monitor.events).transition.Status)
-	require.Equal(t, "unknown", (<-monitor.events).transition.Status)
+	require.Equal(t, "gap", requireTestEvent(t, monitor.events).transition.Status)
+	require.Equal(t, "unknown", requireTestEvent(t, monitor.events).transition.Status)
 }
 
 // TestCGUAlreadyCompliantAfterWatchStartFailure preserves an unknown policy when the watch cannot start.
@@ -1091,12 +1244,16 @@ func TestCGUAlreadyCompliantAfterWatchStartFailure(t *testing.T) {
 	})
 
 	monitor := &rebootMonitor{events: make(chan rebootEvent, 2)}
-	resultChannel := startCGUWatch(t.Context(), &clients.Settings{Interface: dynamicClient},
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	resultChannel := startCGUWatch(ctx, &clients.Settings{Interface: dynamicClient},
 		current, "spoke", &policyObservationMonitors{reboots: monitor}, nil)
-	result := <-resultChannel
+	result := awaitTestResult(t, ctx, resultChannel, "CGU watch result")
 	require.Equal(t, "succeeded", result.Status)
-	require.Equal(t, "gap", (<-monitor.events).transition.Status)
-	require.Equal(t, "unknown", (<-monitor.events).transition.Status)
+	require.Equal(t, "gap", requireTestEvent(t, monitor.events).transition.Status)
+	require.Equal(t, "unknown", requireTestEvent(t, monitor.events).transition.Status)
 }
 
 // testAlreadyCompliantCGU returns a CGU whose status matches the all-compliant result from TALM.
@@ -1167,15 +1324,11 @@ func TestCGUWatchWaitsForCompletionAndTracksPolicies(t *testing.T) {
 	initial.Status.Status.CompletedAt = metav1.Now()
 	updateFakeCGU(t, ctx, resource, initial)
 
-	select {
-	case result := <-resultChannel:
-		require.Equal(t, "succeeded", result.Status)
-	case <-ctx.Done():
-		t.Fatal("CGU watch did not report completion")
-	}
+	result := awaitTestResult(t, ctx, resultChannel, "CGU watch completion")
+	require.Equal(t, "succeeded", result.Status)
 
-	require.Equal(t, "policy-a", (<-monitor.events).transition.Policy)
-	require.Equal(t, "policy-b", (<-monitor.events).transition.Policy)
+	require.Equal(t, "policy-a", requireTestEvent(t, monitor.events).transition.Policy)
+	require.Equal(t, "policy-b", requireTestEvent(t, monitor.events).transition.Policy)
 }
 
 // updateFakeCGU updates cguObj through a fake dynamic resource and fails t if conversion or update fails.
