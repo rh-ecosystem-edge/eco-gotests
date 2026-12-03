@@ -315,12 +315,12 @@ func getRelatedIndices(client *clients.Settings, nodeName string, relatedProcess
 	if relatedProcess == Phc2sys {
 		indices, err := getPhc2sysRelatedPtp4lIndicesFromSockets(client, nodeName)
 
-		useIndices, fallBackToConfig, err := classifyPhc2sysSocketLookup(indices, err)
+		useIndices, fallbackToConfig, err := classifyPhc2sysSocketLookup(indices, err)
 		if err != nil {
 			return nil, err
 		}
 
-		if !fallBackToConfig {
+		if !fallbackToConfig {
 			return useIndices, nil
 		}
 
@@ -335,7 +335,7 @@ func getRelatedIndices(client *clients.Settings, nodeName string, relatedProcess
 // classifyPhc2sysSocketLookup distinguishes HA socket indices, confirmed non-HA (empty successful lookup), and hard
 // failures that must not fall back to same-index config.
 func classifyPhc2sysSocketLookup(
-	indices []string, err error) (useIndices []string, fallBackToConfig bool, outErr error) {
+	indices []string, err error) (useIndices []string, fallbackToConfig bool, outErr error) {
 	if err != nil {
 		return nil, false, err
 	}

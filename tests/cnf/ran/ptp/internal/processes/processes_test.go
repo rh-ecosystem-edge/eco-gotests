@@ -29,18 +29,18 @@ func TestClassifyPhc2sysSocketLookup(t *testing.T) {
 	t.Run("HA sockets", func(t *testing.T) {
 		t.Parallel()
 
-		useIndices, fallBack, err := classifyPhc2sysSocketLookup([]string{"0", "1"}, nil)
+		useIndices, fallback, err := classifyPhc2sysSocketLookup([]string{"0", "1"}, nil)
 		require.NoError(t, err)
-		assert.False(t, fallBack)
+		assert.False(t, fallback)
 		assert.Equal(t, []string{"0", "1"}, useIndices)
 	})
 
 	t.Run("non-HA empty cmdline", func(t *testing.T) {
 		t.Parallel()
 
-		useIndices, fallBack, err := classifyPhc2sysSocketLookup(nil, nil)
+		useIndices, fallback, err := classifyPhc2sysSocketLookup(nil, nil)
 		require.NoError(t, err)
-		assert.True(t, fallBack)
+		assert.True(t, fallback)
 		assert.Nil(t, useIndices)
 	})
 
@@ -48,9 +48,9 @@ func TestClassifyPhc2sysSocketLookup(t *testing.T) {
 		t.Parallel()
 
 		lookupErr := errors.New("failed to read phc2sys cmdline")
-		useIndices, fallBack, err := classifyPhc2sysSocketLookup(nil, lookupErr)
+		useIndices, fallback, err := classifyPhc2sysSocketLookup(nil, lookupErr)
 		require.ErrorIs(t, err, lookupErr)
-		assert.False(t, fallBack)
+		assert.False(t, fallback)
 		assert.Nil(t, useIndices)
 	})
 }
@@ -86,8 +86,8 @@ func TestPtp4lSocketIndicesFromCmdline(t *testing.T) {
 		indices := ptp4lSocketIndicesFromCmdline("phc2sys -f /var/run/phc2sys.0.config")
 		assert.Nil(t, indices)
 
-		_, fallBack, err := classifyPhc2sysSocketLookup(indices, nil)
+		_, fallback, err := classifyPhc2sysSocketLookup(indices, nil)
 		require.NoError(t, err)
-		assert.True(t, fallBack)
+		assert.True(t, fallback)
 	})
 }
