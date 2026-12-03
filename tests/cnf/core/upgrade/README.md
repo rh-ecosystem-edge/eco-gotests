@@ -25,8 +25,8 @@ telco-reference design uses.
 | Variable | Required | Purpose |
 |----------|----------|---------|
 | `KUBECONFIG` | Yes | Hub kubeconfig |
-| `ECO_CNF_CORE_MANAGED_CLUSTER_NAME` | Yes | Name of the ManagedCluster to upgrade |
-| `ECO_CNF_CORE_SPOKE_KUBECONFIG` | No | Spoke kubeconfig. Without it the spoke-side assertions (ClusterVersion, MCP state) are skipped and the test trusts CGU completion alone. |
+| `ECO_CNF_CORE_UPGRADE_MANAGED_CLUSTER_NAME` | Yes | Name of the ManagedCluster to upgrade |
+| `ECO_CNF_CORE_UPGRADE_SPOKE_KUBECONFIG` | No | Spoke kubeconfig. Without it the spoke-side assertions (ClusterVersion, MCP state) are skipped and the test trusts CGU completion alone. |
 
 ```bash
 export ECO_TEST_FEATURES="core/upgrade"
@@ -99,7 +99,7 @@ tests/
 
 internal/
   coreinittools/coreinittools.go      HubAPIClient, SpokeAPIClient, ManagedClusterName.
-                                      SpokeAPIClient is nil when ECO_CNF_CORE_SPOKE_KUBECONFIG
+                                      SpokeAPIClient is nil when ECO_CNF_CORE_UPGRADE_SPOKE_KUBECONFIG
                                       is unset, which is what makes the spoke assertions
                                       optional.
 

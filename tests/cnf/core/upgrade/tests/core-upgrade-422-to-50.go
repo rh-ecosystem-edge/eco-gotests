@@ -24,7 +24,7 @@ var _ = Describe(
 
 			managedClusterName = coreinittools.ManagedClusterName
 			Expect(managedClusterName).NotTo(BeEmpty(),
-				"ECO_CNF_CORE_MANAGED_CLUSTER_NAME must be set to the ManagedCluster to upgrade")
+				"ECO_CNF_CORE_UPGRADE_MANAGED_CLUSTER_NAME must be set to the ManagedCluster to upgrade")
 
 			By("Validating the cluster is managed by ACM")
 
