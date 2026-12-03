@@ -29,14 +29,32 @@ func (monitors *policyObservationMonitors) notice(message string) {
 	monitors.reboots.notice(message)
 }
 
-// predeclareTransitions makes buffered boundaries visible to reboot captures before events are released.
+// predeclareTransitions makes buffered boundaries and gaps visible before events are released.
 func (monitors *policyObservationMonitors) predeclareTransitions(events []policyTransition) {
 	monitors.reboots.mutex.Lock()
-	defer monitors.reboots.mutex.Unlock()
+	for _, event := range events {
+		switch event.Status {
+		case "observed":
+			monitors.reboots.transitions = append(monitors.reboots.transitions, event)
+		case "gap":
+			monitors.reboots.watchGaps = append(monitors.reboots.watchGaps, event.ObservedAt)
+		}
+	}
+	monitors.reboots.mutex.Unlock()
+
+	if monitors.images == nil {
+		return
+	}
+
+	monitors.images.mutex.Lock()
+	defer monitors.images.mutex.Unlock()
 
 	for _, event := range events {
-		if event.Status != "skipped" {
-			monitors.reboots.transitions = append(monitors.reboots.transitions, event)
+		switch event.Status {
+		case "observed":
+			monitors.images.transitions = append(monitors.images.transitions, event)
+		case "gap":
+			monitors.images.watchGaps = append(monitors.images.watchGaps, event.ObservedAt)
 		}
 	}
 }

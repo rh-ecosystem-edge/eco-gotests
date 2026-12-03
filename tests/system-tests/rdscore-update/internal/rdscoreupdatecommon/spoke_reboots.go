@@ -34,29 +34,32 @@ const (
 var errNodeDaemonUnavailable = errors.New("no running machine-config-daemon pod")
 
 type nodeBootSnapshot struct {
-	Node       string    `json:"node"`
-	UID        types.UID `json:"node_uid"`
-	BootID     string    `json:"boot_id"`
-	BootIDs    []string  `json:"boot_history"`
-	CapturedAt time.Time `json:"captured_at"`
+	Node                 string    `json:"node"`
+	UID                  types.UID `json:"node_uid"`
+	BootID               string    `json:"boot_id"`
+	BootIDs              []string  `json:"boot_history"`
+	CapturedAt           time.Time `json:"captured_at"`
+	JournalReadStartedAt time.Time `json:"journal_read_started_at"`
 }
 
 // RebootObservation describes boots observed between two node snapshots.
 type RebootObservation struct {
-	Cluster                   string    `json:"cluster"`
-	CGU                       string    `json:"cgu"`
-	Policy                    string    `json:"policy"`
-	Node                      string    `json:"node"`
-	Count                     *int      `json:"observed_reboots,omitempty"`
-	RebootsSinceBaseline      *int      `json:"reboots_since_baseline,omitempty"`
-	RebootsSinceBaselineError string    `json:"reboots_since_baseline_error,omitempty"`
-	BootIDs                   []string  `json:"observed_boot_ids,omitempty"`
-	Status                    string    `json:"status"`
-	Confidence                string    `json:"confidence"`
-	From                      time.Time `json:"snapshot_from"`
-	PolicyObserved            time.Time `json:"policy_transition_observed"`
-	To                        time.Time `json:"snapshot_to,omitempty"`
-	Error                     string    `json:"error,omitempty"`
+	Cluster                   string     `json:"cluster"`
+	CGU                       string     `json:"cgu"`
+	Policy                    string     `json:"policy"`
+	Node                      string     `json:"node"`
+	Count                     *int       `json:"observed_reboots,omitempty"`
+	RebootsSinceBaseline      *int       `json:"reboots_since_baseline,omitempty"`
+	RebootsSinceBaselineError string     `json:"reboots_since_baseline_error,omitempty"`
+	RebootsAcrossPolicies     *int       `json:"reboots_across_policies,omitempty"`
+	BootIDs                   []string   `json:"observed_boot_ids,omitempty"`
+	Status                    string     `json:"status"`
+	Confidence                string     `json:"confidence"`
+	From                      time.Time  `json:"snapshot_from"`
+	PolicyObserved            time.Time  `json:"policy_transition_observed,omitzero"`
+	ObservationRecorded       *time.Time `json:"observation_recorded,omitempty"`
+	To                        time.Time  `json:"snapshot_to,omitempty"`
+	Error                     string     `json:"error,omitempty"`
 }
 
 type nodeBootResult struct {
@@ -208,6 +211,8 @@ func captureNodeBootOnce(
 		return nodeBootSnapshot{}, fmt.Errorf("node %q has no boot ID", nodeName)
 	}
 
+	journalReadStartedAt := time.Now().UTC()
+
 	output, err := readNodeBootJournal(ctx, spoke, nodeName)
 	if err != nil {
 		return nodeBootSnapshot{}, err
@@ -231,6 +236,7 @@ func captureNodeBootOnce(
 
 	return nodeBootSnapshot{
 		Node: nodeName, UID: node.UID, BootID: bootID, BootIDs: bootIDs, CapturedAt: time.Now().UTC(),
+		JournalReadStartedAt: journalReadStartedAt,
 	}, nil
 }
 

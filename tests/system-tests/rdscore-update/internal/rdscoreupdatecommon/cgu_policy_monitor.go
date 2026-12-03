@@ -3,6 +3,7 @@ package rdscoreupdatecommon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,6 +41,10 @@ type policyTracker struct {
 	uid             types.UID
 	policies        []string
 	active          string
+	activeIndex     *int
+	activeBatch     int
+	activePlan      []cguv1alpha1.ManagedPolicyForUpgrade
+	planChanged     bool
 	reported        map[string]bool
 	monitor         policyTransitionMonitor
 	lastMessage     string
@@ -300,13 +305,17 @@ func (tracker *policyTracker) logProgress(current *cguv1alpha1.ClusterGroupUpgra
 // observePolicy reads current's remediation progress for the tracked cluster and detects changes to the active policy.
 // It queues an observation for the previous policy and calls the optional start callback for the new policy.
 func (tracker *policyTracker) observePolicy(current *cguv1alpha1.ClusterGroupUpgrade) {
-	var next string
+	var (
+		next      string
+		nextIndex *int
+	)
 
 	progress := current.Status.Status.CurrentBatchRemediationProgress[tracker.cluster]
 	if progress != nil && progress.State == cguv1alpha1.InProgress && progress.PolicyIndex != nil {
 		index := *progress.PolicyIndex
 		if index >= 0 && index < len(current.Status.ManagedPoliciesForUpgrade) {
 			next = current.Status.ManagedPoliciesForUpgrade[index].Name
+			nextIndex = &index
 		} else {
 			tracker.monitor.notice(fmt.Sprintf("CGU %s has an invalid policy index %d for cluster %s",
 				tracker.key, index, tracker.cluster))
@@ -314,8 +323,18 @@ func (tracker *policyTracker) observePolicy(current *cguv1alpha1.ClusterGroupUpg
 		}
 	}
 
+	if tracker.activeIndex != nil && !tracker.planChanged &&
+		(!slices.Equal(tracker.activePlan, current.Status.ManagedPoliciesForUpgrade) ||
+			!slices.Equal(tracker.policies, current.Spec.ManagedPolicies)) {
+		tracker.planChanged = true
+		klog.Warningf("CGU %s policy plan changed during monitoring; passed policies cannot be classified as skipped",
+			tracker.key)
+		tracker.recordObservationGap("CGU policy plan changed during monitoring")
+	}
+
 	if tracker.active != "" && next != tracker.active {
 		tracker.reportPolicy(tracker.active)
+		tracker.reportPassedPolicies(current, nextIndex)
 	}
 
 	if next != "" && next != tracker.active {
@@ -327,6 +346,53 @@ func (tracker *policyTracker) observePolicy(current *cguv1alpha1.ClusterGroupUpg
 	}
 
 	tracker.active = next
+	tracker.activeIndex = nextIndex
+	tracker.activeBatch = current.Status.Status.CurrentBatch
+	tracker.activePlan = append(tracker.activePlan[:0], current.Status.ManagedPoliciesForUpgrade...)
+}
+
+// reportPassedPolicies records policies passed between two observed indices when the plan is unchanged.
+// An uninterrupted watch permits a skipped classification; after a gap their outcome remains unknown.
+func (tracker *policyTracker) reportPassedPolicies(current *cguv1alpha1.ClusterGroupUpgrade, nextIndex *int) {
+	if tracker.planChanged || tracker.activeIndex == nil || nextIndex == nil || *nextIndex <= *tracker.activeIndex+1 ||
+		tracker.activeBatch != current.Status.Status.CurrentBatch ||
+		!slices.Equal(tracker.policies, current.Spec.ManagedPolicies) ||
+		!slices.Equal(tracker.activePlan, current.Status.ManagedPoliciesForUpgrade) ||
+		tracker.activePlan[*tracker.activeIndex].Name != tracker.active || !uniquePolicyPlan(tracker.activePlan) {
+		return
+	}
+
+	for _, policy := range tracker.activePlan[*tracker.activeIndex+1 : *nextIndex] {
+		if tracker.reported[policy.Name] {
+			continue
+		}
+
+		status, reason := "skipped", "TALM advanced past this policy without reporting it as active"
+		if tracker.observationGap {
+			status, reason = "unknown", "TALM advanced past this policy after a watch gap"
+		}
+
+		klog.Infof("CGU %s policy %q on spoke %q: %s (%s)", tracker.key, policy.Name, tracker.cluster, status, reason)
+		tracker.monitor.enqueue(policyTransition{
+			CGU: tracker.key, Policy: policy.Name, ObservedAt: time.Now().UTC(), Status: status, Reason: reason,
+		})
+		tracker.reported[policy.Name] = true
+	}
+}
+
+// uniquePolicyPlan reports whether each policy name in plan identifies exactly one position.
+func uniquePolicyPlan(plan []cguv1alpha1.ManagedPolicyForUpgrade) bool {
+	seen := make(map[string]bool, len(plan))
+
+	for _, policy := range plan {
+		if policy.Name == "" || seen[policy.Name] {
+			return false
+		}
+
+		seen[policy.Name] = true
+	}
+
+	return true
 }
 
 // reportPolicy queues one reboot observation for policy unless it was already reported.

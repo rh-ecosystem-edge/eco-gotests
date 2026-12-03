@@ -730,7 +730,7 @@ func TestRebootCaptureTransitionOverlap(t *testing.T) {
 	monitor.enqueue(second)
 
 	snapshot := nodeBootSnapshot{UID: "uid", BootID: "boot-b", BootIDs: []string{"boot-a", "boot-b"},
-		CapturedAt: start.Add(3 * time.Second)}
+		CapturedAt: start.Add(3 * time.Second), JournalReadStartedAt: start.Add(2500 * time.Millisecond)}
 	earlier := snapshot
 	earlier.CapturedAt = start.Add(1500 * time.Millisecond)
 	monitor.recordSnapshots(first, map[string]nodeBootResult{
@@ -741,6 +741,7 @@ func TestRebootCaptureTransitionOverlap(t *testing.T) {
 	require.Equal(t, "ok", monitor.results[1].Status)
 
 	snapshot.CapturedAt = start.Add(4 * time.Second)
+	snapshot.JournalReadStartedAt = start.Add(3500 * time.Millisecond)
 	monitor.recordSnapshots(second, map[string]nodeBootResult{
 		"node-a": {snapshot: snapshot}, "node-b": {snapshot: snapshot},
 	})
@@ -751,11 +752,162 @@ func TestRebootCaptureTransitionOverlap(t *testing.T) {
 	third := policyTransition{CGU: first.CGU, Policy: "policy-c", Status: "observed",
 		ObservedAt: start.Add(5 * time.Second)}
 	snapshot.CapturedAt = start.Add(6 * time.Second)
+	snapshot.JournalReadStartedAt = start.Add(5500 * time.Millisecond)
 	monitor.recordSnapshots(third, map[string]nodeBootResult{
 		"node-a": {snapshot: snapshot}, "node-b": {snapshot: snapshot},
 	})
-	require.Equal(t, "ok", monitor.results[4].Status)
+	require.Equal(t, "unknown", monitor.results[4].Status)
 	require.Equal(t, "ok", monitor.results[5].Status)
+
+	third.Policy, third.ObservedAt = "policy-d", start.Add(7*time.Second)
+	snapshot.CapturedAt = start.Add(8 * time.Second)
+	monitor.recordSnapshots(third, map[string]nodeBootResult{
+		"node-a": {snapshot: snapshot}, "node-b": {snapshot: snapshot},
+	})
+	require.Equal(t, "ok", monitor.results[6].Status)
+}
+
+// TestOverlappingRebootEvidence verifies zero, nonzero, and missing journal evidence across fast policies.
+func TestOverlappingRebootEvidence(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		bootIDs   []string
+		replaced  bool
+		wantZero  bool
+		wantCount *int
+	}{
+		{name: "no reboot", bootIDs: []string{"boot-a"}, wantZero: true},
+		{name: "one reboot", bootIDs: []string{"boot-a", "boot-b"}, wantCount: new(1)},
+		{name: "multiple reboots", bootIDs: []string{"boot-a", "boot-b", "boot-c"}, wantCount: new(2)},
+		{name: "baseline missing", bootIDs: []string{"boot-b"}},
+		{name: "node replaced", bootIDs: []string{"boot-a"}, replaced: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			start := time.Now().UTC()
+			node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "uid"}}
+			baseline := nodeBootSnapshot{Node: node.Name, UID: node.UID, BootID: "boot-a",
+				BootIDs: []string{"boot-a"}, CapturedAt: start}
+			monitor := &rebootMonitor{nodes: []corev1.Node{node}, baselines: map[string]nodeBootSnapshot{node.Name: baseline},
+				initialBaselines: map[string]nodeBootSnapshot{node.Name: baseline}, events: make(chan rebootEvent, 2)}
+			first := policyTransition{CGU: "default/upgrade", Policy: "first", Status: "observed",
+				ObservedAt: start.Add(time.Second)}
+			second := policyTransition{CGU: first.CGU, Policy: "second", Status: "observed",
+				ObservedAt: start.Add(2 * time.Second)}
+			monitor.enqueue(first)
+			monitor.enqueue(second)
+
+			snapshot := nodeBootSnapshot{Node: node.Name, UID: node.UID, BootID: test.bootIDs[len(test.bootIDs)-1],
+				BootIDs: test.bootIDs, JournalReadStartedAt: start.Add(1500 * time.Millisecond),
+				CapturedAt: start.Add(3 * time.Second)}
+			if test.replaced {
+				snapshot.UID = "replacement"
+			}
+
+			monitor.recordSnapshots(first, map[string]nodeBootResult{node.Name: {snapshot: snapshot}})
+			require.Equal(t, "unknown", monitor.results[0].Status)
+			require.Nil(t, monitor.results[0].Count)
+
+			snapshot.JournalReadStartedAt = start.Add(3500 * time.Millisecond)
+			snapshot.CapturedAt = start.Add(4 * time.Second)
+			monitor.recordSnapshots(second, map[string]nodeBootResult{node.Name: {snapshot: snapshot}})
+
+			for _, observation := range monitor.results {
+				if test.wantZero {
+					require.Equal(t, "ok", observation.Status)
+					require.Equal(t, 0, *observation.Count)
+					require.Equal(t, "approximate", observation.Confidence)
+				} else {
+					require.Equal(t, "unknown", observation.Status)
+					require.Nil(t, observation.Count)
+					require.Equal(t, test.wantCount, observation.RebootsAcrossPolicies)
+				}
+			}
+		})
+	}
+}
+
+// TestOverlapWithWatchGap keeps policy counts unknown even when the boot history shows no reboot.
+func TestOverlapWithWatchGap(t *testing.T) {
+	start := time.Now().UTC()
+	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "uid"}}
+	baseline := nodeBootSnapshot{Node: node.Name, UID: node.UID, BootID: "boot-a",
+		BootIDs: []string{"boot-a"}, CapturedAt: start}
+	monitor := &rebootMonitor{nodes: []corev1.Node{node}, baselines: map[string]nodeBootSnapshot{node.Name: baseline},
+		events: make(chan rebootEvent, 3)}
+	first := policyTransition{Policy: "first", Status: "observed", ObservedAt: start.Add(time.Second)}
+	second := policyTransition{Policy: "second", Status: "observed", ObservedAt: start.Add(2 * time.Second)}
+
+	monitor.enqueue(first)
+	monitor.enqueue(second)
+	monitor.enqueue(policyTransition{Policy: "watch-gap", Status: "gap", ObservedAt: start.Add(2500 * time.Millisecond)})
+
+	snapshot := baseline
+	snapshot.JournalReadStartedAt = start.Add(3 * time.Second)
+	snapshot.CapturedAt = start.Add(4 * time.Second)
+	monitor.recordSnapshots(first, map[string]nodeBootResult{node.Name: {snapshot: snapshot}})
+	require.Equal(t, "unknown", monitor.results[0].Status)
+	require.Nil(t, monitor.results[0].Count)
+}
+
+// TestOverlapWithFailedCapture does not resolve an earlier overlap using a later successful capture.
+func TestOverlapWithFailedCapture(t *testing.T) {
+	start := time.Now().UTC()
+	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "uid"}}
+	baseline := nodeBootSnapshot{Node: node.Name, UID: node.UID, BootID: "boot-a",
+		BootIDs: []string{"boot-a"}, CapturedAt: start}
+	monitor := &rebootMonitor{nodes: []corev1.Node{node}, baselines: map[string]nodeBootSnapshot{node.Name: baseline},
+		events: make(chan rebootEvent, 2)}
+	first := policyTransition{Policy: "first", Status: "observed", ObservedAt: start.Add(time.Second)}
+	second := policyTransition{Policy: "second", Status: "observed", ObservedAt: start.Add(2 * time.Second)}
+
+	monitor.enqueue(first)
+	monitor.enqueue(second)
+
+	snapshot := baseline
+	snapshot.JournalReadStartedAt = start.Add(2500 * time.Millisecond)
+	snapshot.CapturedAt = start.Add(3 * time.Second)
+	monitor.recordSnapshots(first, map[string]nodeBootResult{node.Name: {snapshot: snapshot}})
+	monitor.recordSnapshots(second, map[string]nodeBootResult{node.Name: {err: errors.New("capture failed")}})
+
+	third := policyTransition{Policy: "third", Status: "observed", ObservedAt: start.Add(4 * time.Second)}
+	snapshot.JournalReadStartedAt = start.Add(5 * time.Second)
+	snapshot.CapturedAt = start.Add(6 * time.Second)
+	monitor.recordSnapshots(third, map[string]nodeBootResult{node.Name: {snapshot: snapshot}})
+
+	for _, observation := range monitor.results {
+		require.Equal(t, "unknown", observation.Status)
+		require.Nil(t, observation.Count)
+	}
+}
+
+// TestGapFollowedByOverlap keeps both affected policy counts unknown until a fresh baseline is established.
+func TestGapFollowedByOverlap(t *testing.T) {
+	start := time.Now().UTC()
+	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "uid"}}
+	baseline := nodeBootSnapshot{Node: node.Name, UID: node.UID, BootID: "boot-a",
+		BootIDs: []string{"boot-a"}, CapturedAt: start}
+	monitor := &rebootMonitor{nodes: []corev1.Node{node}, baselines: map[string]nodeBootSnapshot{node.Name: baseline},
+		events: make(chan rebootEvent, 2)}
+	first := policyTransition{Policy: "first", Status: "observed", ObservedAt: start.Add(time.Second)}
+	second := policyTransition{Policy: "second", Status: "observed", ObservedAt: start.Add(2 * time.Second)}
+
+	monitor.recordUnobserved(policyTransition{Policy: "watch-gap", Status: "gap"})
+	monitor.enqueue(first)
+	monitor.enqueue(second)
+
+	snapshot := baseline
+	snapshot.CapturedAt = start.Add(3 * time.Second)
+	monitor.recordSnapshots(first, map[string]nodeBootResult{node.Name: {snapshot: snapshot}})
+
+	snapshot.CapturedAt = start.Add(4 * time.Second)
+	monitor.recordSnapshots(second, map[string]nodeBootResult{node.Name: {snapshot: snapshot}})
+	require.Equal(t, "unknown", monitor.results[1].Status)
+	require.Equal(t, "unknown", monitor.results[2].Status)
+
+	third := policyTransition{Policy: "third", Status: "observed", ObservedAt: start.Add(5 * time.Second)}
+	snapshot.CapturedAt = start.Add(6 * time.Second)
+	monitor.recordSnapshots(third, map[string]nodeBootResult{node.Name: {snapshot: snapshot}})
+	require.Equal(t, "ok", monitor.results[3].Status)
 }
 
 // TestImageMonitorReestablishesBaselines checks that failed and missed observations do not become zero changes.
@@ -993,6 +1145,167 @@ func TestPolicyIndexTracksManagedPoliciesForUpgrade(t *testing.T) {
 	require.True(t, done)
 	require.Equal(t, "succeeded", result.Status)
 	require.Equal(t, "policy-b", requireTestEvent(t, monitor.events).transition.Policy)
+}
+
+// TestPolicyIndexJump distinguishes a continuous TALM skip from gaps or a changed remediation plan.
+func TestPolicyIndexJump(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		gap         bool
+		changePlan  bool
+		changeSpec  bool
+		changeBatch bool
+		duplicate   bool
+		revertPlan  bool
+		wantStatus  string
+	}{
+		{name: "continuous", wantStatus: "skipped"},
+		{name: "watch gap", gap: true, wantStatus: "unknown"},
+		{name: "changed plan", changePlan: true},
+		{name: "changed spec", changeSpec: true},
+		{name: "changed batch", changeBatch: true},
+		{name: "duplicate name", duplicate: true},
+		{name: "plan changed and restored", revertPlan: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			monitor := &rebootMonitor{events: make(chan rebootEvent, 4)}
+			policies := []string{"policy-a", "policy-b", "policy-c"}
+			tracker := &policyTracker{key: "default/upgrade", cluster: "spoke", policies: policies,
+				reported: make(map[string]bool), monitor: monitor}
+			index := 0
+
+			current := &cguv1alpha1.ClusterGroupUpgrade{
+				Spec: cguv1alpha1.ClusterGroupUpgradeSpec{ManagedPolicies: policies},
+				Status: cguv1alpha1.ClusterGroupUpgradeStatus{
+					ManagedPoliciesForUpgrade: []cguv1alpha1.ManagedPolicyForUpgrade{
+						{Name: "policy-a"}, {Name: "policy-b"}, {Name: "policy-c"},
+					},
+					Status: cguv1alpha1.UpgradeStatus{CurrentBatch: 1,
+						CurrentBatchRemediationProgress: map[string]*cguv1alpha1.ClusterRemediationProgress{
+							"spoke": {State: cguv1alpha1.InProgress, PolicyIndex: &index},
+						}},
+				},
+			}
+			if test.duplicate {
+				current.Status.ManagedPoliciesForUpgrade[1].Name = "policy-a"
+			}
+
+			tracker.observePolicy(current)
+			tracker.observationGap = test.gap
+
+			if test.revertPlan {
+				current.Status.ManagedPoliciesForUpgrade[1].Namespace = "changed"
+				tracker.observePolicy(current)
+				current.Status.ManagedPoliciesForUpgrade[1].Namespace = ""
+			}
+
+			index = 2
+
+			if test.changePlan {
+				current.Status.ManagedPoliciesForUpgrade[1].Namespace = "changed"
+			}
+
+			if test.changeSpec {
+				current.Spec.ManagedPolicies = []string{"policy-a", "another-policy", "policy-c"}
+			}
+
+			if test.changeBatch {
+				current.Status.Status.CurrentBatch = 2
+			}
+
+			tracker.observePolicy(current)
+			require.Equal(t, "policy-a", requireTestEvent(t, monitor.events).transition.Policy)
+
+			if test.wantStatus == "" {
+				require.Empty(t, monitor.events)
+				require.False(t, tracker.reported["policy-b"])
+
+				return
+			}
+
+			passed := requireTestEvent(t, monitor.events).transition
+			require.Equal(t, "policy-b", passed.Policy)
+			require.Equal(t, test.wantStatus, passed.Status)
+			require.NotContains(t, passed.Reason, "already compliant")
+		})
+	}
+}
+
+// TestPolicyPlanChangeSignalsBothMonitors preserves uncertainty when an active remediation plan changes.
+func TestPolicyPlanChangeSignalsBothMonitors(t *testing.T) {
+	reboots := &rebootMonitor{events: make(chan rebootEvent, 1)}
+	images := &imageCacheMonitor{events: make(chan imageCacheEvent, 1)}
+	policies := []string{"policy-a", "policy-b"}
+	tracker := &policyTracker{key: "default/upgrade", cluster: "spoke", policies: policies,
+		reported: make(map[string]bool), monitor: &policyObservationMonitors{reboots: reboots, images: images}}
+	index := 0
+	progress := map[string]*cguv1alpha1.ClusterRemediationProgress{
+		"spoke": {State: cguv1alpha1.InProgress, PolicyIndex: &index},
+	}
+
+	current := &cguv1alpha1.ClusterGroupUpgrade{
+		Spec: cguv1alpha1.ClusterGroupUpgradeSpec{ManagedPolicies: policies},
+		Status: cguv1alpha1.ClusterGroupUpgradeStatus{
+			ManagedPoliciesForUpgrade: []cguv1alpha1.ManagedPolicyForUpgrade{{Name: "policy-a"}, {Name: "policy-b"}},
+			Status:                    cguv1alpha1.UpgradeStatus{CurrentBatchRemediationProgress: progress},
+		},
+	}
+	tracker.observePolicy(current)
+	current.Status.ManagedPoliciesForUpgrade[1].Namespace = "changed"
+	tracker.observePolicy(current)
+
+	require.True(t, tracker.observationGap)
+	require.Equal(t, "gap", requireTestEvent(t, reboots.events).transition.Status)
+	require.Equal(t, "gap", requireTestEvent(t, images.events).transition.Status)
+}
+
+// TestUnobservedPolicyIsNotLaterBoundary keeps synthetic unknown timestamps out of both overlap checks.
+func TestUnobservedPolicyIsNotLaterBoundary(t *testing.T) {
+	start := time.Now().UTC()
+	first := policyTransition{Policy: "validator", Status: "observed", ObservedAt: start}
+	unknown := policyTransition{Policy: "unobserved", Status: "unknown", ObservedAt: start.Add(time.Second)}
+	nodes := []corev1.Node{{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}}}
+	reboots := &rebootMonitor{nodes: nodes, events: make(chan rebootEvent, 2)}
+	images := &imageCacheMonitor{nodes: nodes, gaps: make(map[string]bool), events: make(chan imageCacheEvent, 2)}
+
+	reboots.enqueue(first)
+	reboots.enqueue(unknown)
+	images.enqueue(first)
+	images.enqueue(unknown)
+
+	require.True(t, reboots.latestTransition(first, start.Add(2*time.Second)).IsZero())
+	require.False(t, images.crossesTransition(first, start.Add(2*time.Second)))
+
+	reboots.recordUnobserved(unknown)
+	images.recordUnobserved(unknown)
+	require.True(t, reboots.results[0].PolicyObserved.IsZero())
+	require.True(t, images.results[0].PolicyObserved.IsZero())
+	require.Equal(t, &unknown.ObservedAt, reboots.results[0].ObservationRecorded)
+	require.Equal(t, &unknown.ObservedAt, images.results[0].ObservationRecorded)
+
+	encoded, err := json.Marshal(reboots.results[0])
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "policy_transition_observed")
+	require.Contains(t, string(encoded), "observation_recorded")
+	require.Contains(t, imageCacheReport(images.results).String(), "Observation recorded:")
+}
+
+// TestPendingImageBoundariesAndGaps verifies buffered watch events are visible before capture starts.
+func TestPendingImageBoundariesAndGaps(t *testing.T) {
+	start := time.Now().UTC()
+	reboots := &rebootMonitor{events: make(chan rebootEvent, 3)}
+	images := &imageCacheMonitor{events: make(chan imageCacheEvent, 3)}
+	monitors := &policyObservationMonitors{reboots: reboots, images: images}
+	events := []policyTransition{
+		{Policy: "first", Status: "observed", ObservedAt: start},
+		{Policy: "second", Status: "observed", ObservedAt: start.Add(time.Second)},
+		{Policy: "watch-gap", Status: "gap", ObservedAt: start.Add(2 * time.Second)},
+	}
+	monitors.predeclareTransitions(events)
+
+	require.True(t, images.crossesTransition(events[0], start.Add(3*time.Second)))
+	require.True(t, images.crossesWatchGap(start, start.Add(3*time.Second)))
+	require.True(t, reboots.crossesWatchGap(start, start.Add(3*time.Second)))
 }
 
 // TestCGUAlreadyCompliantPolicies checks TALM's all-compliant result for policies omitted from its compliant list.
