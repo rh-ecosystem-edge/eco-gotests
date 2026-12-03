@@ -51,6 +51,9 @@ type SriovOcpConfig struct {
 	SwitchInterfacesEnv         string         `envconfig:"ECO_OCP_SRIOV_SWITCH_INTERFACES"`
 	SwitchLagNamesEnv           string         `envconfig:"ECO_OCP_SRIOV_SWITCH_LAGS"`
 	VLAN                        string         `envconfig:"ECO_OCP_SRIOV_VLAN"`
+	BMCHostNames                string         `envconfig:"ECO_OCP_SRIOV_BMC_HOST_NAMES"`
+	BMCHostUser                 string         `envconfig:"ECO_OCP_SRIOV_BMC_HOST_USER"`
+	BMCHostPass                 string         `envconfig:"ECO_OCP_SRIOV_BMC_HOST_PASS"`
 }
 
 // NewSriovOcpConfig returns instance of SriovConfig config type.
@@ -291,6 +294,37 @@ func (sriovOcpConfig *SriovOcpConfig) GetSwitchLagNames() ([]string, error) {
 // GetNativeVLANID returns ECO_OCP_SRIOV_VLAN as an integer in the 802.1Q range.
 func (sriovOcpConfig *SriovOcpConfig) GetNativeVLANID() (int, error) {
 	return sriovOcpConfig.GetVLAN()
+}
+
+// GetBMCHostNames returns ECO_OCP_SRIOV_BMC_HOST_NAMES as a list of BMC addresses.
+// CreateBMCClient uses only the first entry.
+func (sriovOcpConfig *SriovOcpConfig) GetBMCHostNames() ([]string, error) {
+	envValue := strings.Split(sriovOcpConfig.BMCHostNames, ",")
+
+	if len(envValue) == 0 || envValue[0] == "" {
+		return nil, fmt.Errorf("the number of BMC host names is less than 1," +
+			" check ECO_OCP_SRIOV_BMC_HOST_NAMES env var")
+	}
+
+	return envValue, nil
+}
+
+// GetBMCHostUser returns ECO_OCP_SRIOV_BMC_HOST_USER.
+func (sriovOcpConfig *SriovOcpConfig) GetBMCHostUser() (string, error) {
+	if sriovOcpConfig.BMCHostUser == "" {
+		return "", fmt.Errorf("the user name for a BMC is empty, check ECO_OCP_SRIOV_BMC_HOST_USER env var")
+	}
+
+	return sriovOcpConfig.BMCHostUser, nil
+}
+
+// GetBMCHostPass returns ECO_OCP_SRIOV_BMC_HOST_PASS.
+func (sriovOcpConfig *SriovOcpConfig) GetBMCHostPass() (string, error) {
+	if sriovOcpConfig.BMCHostPass == "" {
+		return "", fmt.Errorf("the password for a BMC is empty, check ECO_OCP_SRIOV_BMC_HOST_PASS env var")
+	}
+
+	return sriovOcpConfig.BMCHostPass, nil
 }
 
 func readFile(sriovOcpConfig *SriovOcpConfig, cfgFile string) error {
