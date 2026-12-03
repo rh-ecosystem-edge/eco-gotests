@@ -34,6 +34,15 @@ const (
 	CloudEventProxy PtpProcess = "cloud-event-pro"
 )
 
+// knownPtpProcesses is the allowlist of process names that may be interpolated into daemon-pod shell commands.
+var knownPtpProcesses = map[PtpProcess]struct{}{
+	Ptp4l:           {},
+	Phc2sys:         {},
+	Ts2phc:          {},
+	Gpsd:            {},
+	CloudEventProxy: {},
+}
+
 // ptpProcessRegex is a regular expression that matches the name of any socket or config file in the ptp daemon pod. It
 // is setup so that the first capture group is the process name, the second is the config index, and the third is config
 // or socket.
@@ -42,11 +51,24 @@ var ptpProcessRegex = regexp.MustCompile(`/var/run/(ptp4l|ts2phc|phc2sys)\.(\d+)
 // ptp4lSocketIndexRegex matches HA phc2sys -z paths such as "/var/run/ptp4l.0.socket".
 var ptp4lSocketIndexRegex = regexp.MustCompile(`/var/run/ptp4l\.(\d+)\.socket`)
 
+// validatePtpProcess rejects values that are not known process constants before they are used in shell commands.
+func validatePtpProcess(process PtpProcess) error {
+	if _, known := knownPtpProcesses[process]; !known {
+		return fmt.Errorf("unsupported PTP process %q", process)
+	}
+
+	return nil
+}
+
 // GetPtp4lConfigByRelatedProcess returns the ptp4l.<index>.config associated with the provided related process
 // (e.g., ts2phc).
 // When relatedProcess is Ptp4l, it returns an error.
 func GetPtp4lConfigByRelatedProcess(
 	client *clients.Settings, nodeName string, relatedProcess PtpProcess) (string, error) {
+	if err := validatePtpProcess(relatedProcess); err != nil {
+		return "", err
+	}
+
 	if relatedProcess == Ptp4l {
 		return "", fmt.Errorf("cannot get ptp4l config related to ptp4l itself")
 	}
@@ -62,6 +84,10 @@ func GetPtp4lConfigByRelatedProcess(
 // GetPID returns the PID of a PTP process on a node by executing a pgrep command in the ptp daemon pod. This function
 // will return an error if the process is not running or the output cannot be parsed as a numeric PID.
 func GetPID(client *clients.Settings, nodeName string, process PtpProcess) (string, error) {
+	if err := validatePtpProcess(process); err != nil {
+		return "", err
+	}
+
 	command := fmt.Sprintf("pgrep %s", process)
 
 	output, err := ptpdaemon.ExecuteCommandInPtpDaemonPod(client, nodeName, command,
@@ -118,6 +144,10 @@ func WaitForProcessPID(
 // ptp4l process.
 func GetPtp4lPIDsByRelatedProcess(
 	client *clients.Settings, nodeName string, relatedProcess PtpProcess, related bool) ([]string, error) {
+	if err := validatePtpProcess(relatedProcess); err != nil {
+		return nil, err
+	}
+
 	if relatedProcess == Ptp4l {
 		return nil, fmt.Errorf("cannot get ptp4l PIDs related or not related to itself")
 	}
@@ -196,6 +226,10 @@ func KillProcessByPID(client *clients.Settings, nodeName string, pid string) err
 
 // KillPtpProcess kills a PTP process on a node by executing a kill command in the ptp daemon pod.
 func KillPtpProcess(client *clients.Settings, nodeName string, process PtpProcess) error {
+	if err := validatePtpProcess(process); err != nil {
+		return err
+	}
+
 	command := fmt.Sprintf("pkill %s", string(process))
 
 	_, err := ptpdaemon.ExecuteCommandInPtpDaemonPod(client, nodeName, command)
@@ -225,6 +259,10 @@ func KillPtpProcessMultipleTimes(client *clients.Settings, nodeName string, proc
 // returns true if the process is running, false if it is not, and an error if the command fails. It will retry the
 // command up to 3 times.
 func IsProcessRunning(client *clients.Settings, nodeName string, process PtpProcess) (bool, error) {
+	if err := validatePtpProcess(process); err != nil {
+		return false, err
+	}
+
 	const notFoundOutput = "not found"
 
 	command := fmt.Sprintf("pgrep %s || echo \"%s\"", process, notFoundOutput)
@@ -268,6 +306,10 @@ func WaitForProcessRunning(
 // For phc2sys, HA profiles reference related ptp4l instances via -z /var/run/ptp4l.<n>.socket on the cmdline; those
 // socket indices are preferred. Non-HA and other processes fall back to the same-index /var/run/<process>.*.config.
 func getRelatedIndices(client *clients.Settings, nodeName string, relatedProcess PtpProcess) ([]string, error) {
+	if err := validatePtpProcess(relatedProcess); err != nil {
+		return nil, err
+	}
+
 	if relatedProcess == Phc2sys {
 		indices, err := getPhc2sysRelatedPtp4lIndicesFromSockets(client, nodeName)
 		if err == nil && len(indices) > 0 {

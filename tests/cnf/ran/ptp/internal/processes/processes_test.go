@@ -8,6 +8,19 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestValidatePtpProcess(t *testing.T) {
+	t.Parallel()
+
+	assert.NoError(t, validatePtpProcess(Ptp4l))
+	assert.NoError(t, validatePtpProcess(Phc2sys))
+	assert.NoError(t, validatePtpProcess(Ts2phc))
+	assert.NoError(t, validatePtpProcess(Gpsd))
+	assert.NoError(t, validatePtpProcess(CloudEventProxy))
+	assert.Error(t, validatePtpProcess("ptp4l; rm -rf /"))
+	assert.Error(t, validatePtpProcess(""))
+	assert.Error(t, validatePtpProcess("unknown"))
+}
+
 func TestPtp4lSocketIndicesFromCmdline(t *testing.T) {
 	t.Parallel()
 
