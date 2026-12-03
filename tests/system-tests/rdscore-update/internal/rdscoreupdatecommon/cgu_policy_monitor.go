@@ -358,6 +358,11 @@ func (tracker *policyTracker) finishPolicies(current *cguv1alpha1.ClusterGroupUp
 		compliant[name] = true
 	}
 
+	forUpgrade := make(map[string]bool, len(current.Status.ManagedPoliciesForUpgrade))
+	for _, policy := range current.Status.ManagedPoliciesForUpgrade {
+		forUpgrade[policy.Name] = true
+	}
+
 	allCompliant := tracker.allPoliciesAlreadyCompliant(current)
 
 	for _, name := range tracker.policies {
@@ -366,9 +371,13 @@ func (tracker *policyTracker) finishPolicies(current *cguv1alpha1.ClusterGroupUp
 		}
 
 		status, reason := "unknown", "policy transition was not observed"
-		if compliant[name] {
+
+		switch {
+		case tracker.observationGap && compliant[name] && forUpgrade[name]:
+			reason = "watch gap with conflicting prior compliance and upgrade policy status"
+		case compliant[name]:
 			status, reason = "skipped", "policy was already compliant before the upgrade"
-		} else if allCompliant {
+		case allCompliant && forUpgrade[name]:
 			status, reason = "skipped", "TALM reports all clusters were already compliant before remediation"
 		}
 
