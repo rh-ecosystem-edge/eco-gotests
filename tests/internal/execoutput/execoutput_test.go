@@ -1,3 +1,5 @@
+//go:build unit_test
+
 package execoutput
 
 import (
@@ -8,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestNormalizeStripsMCOANSIFromEthtool(t *testing.T) {
+func TestNormalizeStripsANSIAndISOPrefix(t *testing.T) {
 	t.Parallel()
 
 	raw := "\x1b[1;31m2026-09-02T22:29:13.122647Z: driver: ice\n" +
@@ -18,7 +20,16 @@ func TestNormalizeStripsMCOANSIFromEthtool(t *testing.T) {
 		"\x1b[1;31m2026-09-02T22:29:13.122701Z: ports-priv-flags: yes\n\x1b[0m\n"
 
 	normalized := Normalize(raw)
-	assert.True(t, stringsHasPrefixLine(normalized, "driver: ice"), "normalized output: %q", normalized)
+	assert.True(t, hasTrimmedLine(normalized, "driver: ice"), "normalized output: %q", normalized)
+	assert.True(t, hasTrimmedLine(normalized, "ports-priv-flags: yes"), "normalized output: %q", normalized)
+	assert.NotContains(t, normalized, "\x1b")
+	assert.NotContains(t, normalized, "2026-09-02T")
+}
+
+func TestNormalizeStripsCarriageReturns(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "119854\n120001\n", Normalize("119854\r\n120001\r\n"))
 }
 
 func TestLeadingPIDFromPgrepNoise(t *testing.T) {
@@ -29,6 +40,16 @@ func TestLeadingPIDFromPgrepNoise(t *testing.T) {
 	pid, ok := LeadingPID(raw)
 	require.True(t, ok)
 	assert.Equal(t, "119854", pid)
+}
+
+func TestLeadingPIDRejectsNonPID(t *testing.T) {
+	t.Parallel()
+
+	_, ok := LeadingPID("ptp4l log noise")
+	assert.False(t, ok)
+
+	_, ok = LeadingPID("")
+	assert.False(t, ok)
 }
 
 func TestLinesAsPIDsSkipsNonPIDLines(t *testing.T) {
@@ -42,9 +63,19 @@ func TestLinesAsPIDsSkipsNonPIDLines(t *testing.T) {
 	assert.Equal(t, []string{"119854", "120001"}, pids)
 }
 
-func stringsHasPrefixLine(output, prefix string) bool {
+func TestIsNumericPID(t *testing.T) {
+	t.Parallel()
+
+	assert.True(t, IsNumericPID("119854"))
+	assert.True(t, IsNumericPID(" 42 "))
+	assert.False(t, IsNumericPID(""))
+	assert.False(t, IsNumericPID("119854 ptp4l"))
+	assert.False(t, IsNumericPID("pid=119854"))
+}
+
+func hasTrimmedLine(output, want string) bool {
 	for line := range strings.SplitSeq(output, "\n") {
-		if strings.TrimSpace(line) == prefix {
+		if strings.TrimSpace(line) == want {
 			return true
 		}
 	}

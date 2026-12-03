@@ -57,7 +57,7 @@ func GetPtp4lConfigByRelatedProcess(
 }
 
 // GetPID returns the PID of a PTP process on a node by executing a pgrep command in the ptp daemon pod. This function
-// will return an error if the process is not running.
+// will return an error if the process is not running or the output cannot be parsed as a numeric PID.
 func GetPID(client *clients.Settings, nodeName string, process PtpProcess) (string, error) {
 	command := fmt.Sprintf("pgrep %s", process)
 
@@ -70,7 +70,12 @@ func GetPID(client *clients.Settings, nodeName string, process PtpProcess) (stri
 		return "", err
 	}
 
-	return strings.TrimSpace(output), nil
+	pid, ok := execoutput.LeadingPID(output)
+	if !ok {
+		return "", fmt.Errorf("failed to parse PID for process %s on node %s from output %q", process, nodeName, output)
+	}
+
+	return pid, nil
 }
 
 // WaitForProcessPID waits up to timeout for a PTP process to start running on a node by executing a pgrep command in
@@ -144,7 +149,13 @@ func GetPtp4lPIDsByRelatedProcess(
 		return nil, err
 	}
 
-	return execoutput.LinesAsPIDs(output), nil
+	pids := execoutput.LinesAsPIDs(output)
+	if related && len(pids) == 0 {
+		return nil, fmt.Errorf(
+			"no ptp4l PIDs related to %s found on node %s from output %q", relatedProcess, nodeName, output)
+	}
+
+	return pids, nil
 }
 
 // KillProcessByPID kills a process on a node by executing a kill -9 command in the ptp daemon pod. Unlike

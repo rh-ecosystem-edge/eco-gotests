@@ -1,5 +1,6 @@
-// Package execoutput normalizes stdout from remote exec (MCO nsenter, linuxptp-daemon pod)
-// so tests can parse command output without ANSI color codes or log timestamp prefixes.
+// Package execoutput normalizes stdout from remote exec so callers can parse command
+// output without ANSI color codes or log timestamp prefixes. Primary consumers are
+// linuxptp-daemon pod exec helpers; MCO/nsenter callers may use the same helpers.
 package execoutput
 
 import (
@@ -8,14 +9,18 @@ import (
 )
 
 var (
-	ansiEscapeRegex   = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+	// ansiEscapeRegex matches CSI sequences such as "\x1b[1;31m" or "\x1b[0m".
+	ansiEscapeRegex = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+	// isoLogPrefixRegex matches MCO-style line prefixes such as "2026-09-02T22:29:13.122647Z: ".
 	isoLogPrefixRegex = regexp.MustCompile(`(?m)^\d{4}-\d{2}-\d{2}T[\d:.]+Z: `)
-	leadingPIDRegex   = regexp.MustCompile(`^\s*(\d+)\b`)
-	numericPIDRegex   = regexp.MustCompile(`^\d+$`)
+	// leadingPIDRegex matches a leading decimal PID token, optionally preceded by whitespace.
+	leadingPIDRegex = regexp.MustCompile(`^\s*(\d+)\b`)
+	// numericPIDRegex matches a whole-string decimal PID.
+	numericPIDRegex = regexp.MustCompile(`^\d+$`)
 )
 
 // Normalize strips carriage returns, ANSI CSI sequences, and ISO-8601 log prefixes injected
-// by machine-config-daemon and linuxptp-daemon logging around exec output.
+// around remote exec stdout.
 func Normalize(output string) string {
 	output = strings.ReplaceAll(output, "\r", "")
 	output = ansiEscapeRegex.ReplaceAllString(output, "")
@@ -26,7 +31,11 @@ func Normalize(output string) string {
 
 // LeadingPID returns the first decimal PID token on a line after normalization.
 func LeadingPID(line string) (string, bool) {
-	line = strings.TrimSpace(Normalize(line))
+	return leadingPID(Normalize(line))
+}
+
+func leadingPID(normalizedLine string) (string, bool) {
+	line := strings.TrimSpace(normalizedLine)
 	match := leadingPIDRegex.FindStringSubmatch(line)
 
 	if len(match) < 2 {
@@ -43,7 +52,7 @@ func LinesAsPIDs(output string) []string {
 	var pids []string
 
 	for line := range strings.SplitSeq(normalized, "\n") {
-		pid, ok := LeadingPID(line)
+		pid, ok := leadingPID(line)
 		if !ok {
 			continue
 		}
