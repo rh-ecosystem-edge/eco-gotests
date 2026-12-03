@@ -398,7 +398,7 @@ func (builder *CIBuilder) WithExtraManifests(extraManifestsName string) *CIBuild
 	}
 
 	builder.Definition.Spec.ExtraManifestsRefs =
-		append(builder.Definition.Spec.ExtraManifestsRefs, corev1.LocalObjectReference{
+		append(builder.Definition.Spec.ExtraManifestsRefs, siteconfigv1alpha1.ExtraManifestReference{
 			Name: extraManifestsName,
 		})
 
