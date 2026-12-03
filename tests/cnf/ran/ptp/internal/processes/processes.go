@@ -39,6 +39,9 @@ const (
 // or socket.
 var ptpProcessRegex = regexp.MustCompile(`/var/run/(ptp4l|ts2phc|phc2sys)\.(\d+)\.(config|socket)`)
 
+// ptp4lSocketIndexRegex matches HA phc2sys -z paths such as "/var/run/ptp4l.0.socket".
+var ptp4lSocketIndexRegex = regexp.MustCompile(`/var/run/ptp4l\.(\d+)\.socket`)
+
 // GetPtp4lConfigByRelatedProcess returns the ptp4l.<index>.config associated with the provided related process
 // (e.g., ts2phc).
 // When relatedProcess is Ptp4l, it returns an error.
@@ -262,9 +265,76 @@ func WaitForProcessRunning(
 }
 
 // getRelatedIndices returns the ptp4l config index numbers associated with relatedProcess on a node.
-// It lists /var/run/<process>.*.config instead of pgrep -a so a missing or failed process does not look like
-// success when MCO log prefixes pollute pgrep output.
+// For phc2sys, HA profiles reference related ptp4l instances via -z /var/run/ptp4l.<n>.socket on the cmdline; those
+// socket indices are preferred. Non-HA and other processes fall back to the same-index /var/run/<process>.*.config.
 func getRelatedIndices(client *clients.Settings, nodeName string, relatedProcess PtpProcess) ([]string, error) {
+	if relatedProcess == Phc2sys {
+		indices, err := getPhc2sysRelatedPtp4lIndicesFromSockets(client, nodeName)
+		if err == nil && len(indices) > 0 {
+			return indices, nil
+		}
+
+		klog.V(tsparams.LogLevel).Infof(
+			"No ptp4l socket indices found on phc2sys cmdline for node %s; falling back to phc2sys config index: %v",
+			nodeName, err)
+	}
+
+	return getRelatedIndicesFromConfig(client, nodeName, relatedProcess)
+}
+
+// getPhc2sysRelatedPtp4lIndicesFromSockets reads the phc2sys cmdline and returns ptp4l indices from -z socket paths.
+func getPhc2sysRelatedPtp4lIndicesFromSockets(client *clients.Settings, nodeName string) ([]string, error) {
+	// Read /proc/<pid>/cmdline after resolving PID with pgrep -n so we avoid pgrep -a pipelines that MCO log
+	// prefixes can pollute, while still seeing HA socket arguments on the process command line.
+	getCmdlineCommand := `pid=$(pgrep -n phc2sys) && tr '\0' ' ' < /proc/$pid/cmdline`
+
+	output, err := ptpdaemon.ExecuteCommandInPtpDaemonPod(client, nodeName, getCmdlineCommand,
+		ptpdaemon.WithRetries(3),
+		ptpdaemon.WithRetryOnEmptyOutput(true),
+		ptpdaemon.WithRetryOnError(true),
+		ptpdaemon.WithRetryDelay(3*time.Second))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read phc2sys cmdline on node %s: %w", nodeName, err)
+	}
+
+	indices := ptp4lSocketIndicesFromCmdline(output)
+	if len(indices) == 0 {
+		return nil, fmt.Errorf("no ptp4l socket paths found in phc2sys cmdline %q", output)
+	}
+
+	return indices, nil
+}
+
+// ptp4lSocketIndicesFromCmdline returns unique ptp4l config indices referenced by /var/run/ptp4l.<n>.socket paths.
+func ptp4lSocketIndicesFromCmdline(cmdline string) []string {
+	matches := ptp4lSocketIndexRegex.FindAllStringSubmatch(cmdline, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+
+	seen := make(map[string]struct{}, len(matches))
+	indices := make([]string, 0, len(matches))
+
+	for _, match := range matches {
+		if len(match) < 2 {
+			continue
+		}
+
+		index := match[1]
+		if _, exists := seen[index]; exists {
+			continue
+		}
+
+		seen[index] = struct{}{}
+		indices = append(indices, index)
+	}
+
+	return indices
+}
+
+// getRelatedIndicesFromConfig returns the config index from /var/run/<process>.*.config (same-index relation).
+func getRelatedIndicesFromConfig(
+	client *clients.Settings, nodeName string, relatedProcess PtpProcess) ([]string, error) {
 	getIndexCommand := fmt.Sprintf("ls -1 /var/run/%s.*.config 2>/dev/null | head -n 1", relatedProcess)
 
 	output, err := ptpdaemon.ExecuteCommandInPtpDaemonPod(client, nodeName, getIndexCommand,
