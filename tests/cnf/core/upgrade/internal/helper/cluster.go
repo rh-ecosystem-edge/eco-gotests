@@ -10,7 +10,6 @@ import (
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clusterversion"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/mco"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/ocm"
-	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/upgrade/internal/tsparams"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -87,34 +86,40 @@ func VerifyClusterVersionSettled(apiClient *clients.Settings) error {
 	return nil
 }
 
-// VerifyWorkerMcpPaused checks the worker MachineConfigPool pause state matches wantPaused.
+// VerifyWorkerMcpsPaused checks every configured worker MachineConfigPool has the expected
+// pause state.
 //
-// This must be confirmed before trusting the pool's Updated condition: a paused pool reports
+// This must be confirmed before trusting a pool's Updated condition: a paused pool reports
 // Updated=True while a newly rendered config sits pending, so Updated alone does not mean the
 // nodes are on the new config.
-func VerifyWorkerMcpPaused(apiClient *clients.Settings, wantPaused bool) error {
-	workerMcp, err := mco.Pull(apiClient, tsparams.WorkerMcpName)
-	if err != nil {
-		return fmt.Errorf("failed to pull the %s machineconfigpool: %w", tsparams.WorkerMcpName, err)
-	}
+func VerifyWorkerMcpsPaused(apiClient *clients.Settings, mcpNames []string, wantPaused bool) error {
+	for _, mcpName := range mcpNames {
+		workerMcp, err := mco.Pull(apiClient, mcpName)
+		if err != nil {
+			return fmt.Errorf("failed to pull the %s machineconfigpool: %w", mcpName, err)
+		}
 
-	if paused := workerMcp.Object.Spec.Paused; paused != wantPaused {
-		return fmt.Errorf("the %s pool has paused=%t, expected %t", tsparams.WorkerMcpName, paused, wantPaused)
+		if paused := workerMcp.Object.Spec.Paused; paused != wantPaused {
+			return fmt.Errorf("the %s pool has paused=%t, expected %t", mcpName, paused, wantPaused)
+		}
 	}
 
 	return nil
 }
 
-// WaitForWorkerMcpUpdated waits for the worker MachineConfigPool to reach Updated=True.
-func WaitForWorkerMcpUpdated(apiClient *clients.Settings, timeout time.Duration) error {
-	workerMcp, err := mco.Pull(apiClient, tsparams.WorkerMcpName)
-	if err != nil {
-		return fmt.Errorf("failed to pull the %s machineconfigpool: %w", tsparams.WorkerMcpName, err)
-	}
+// WaitForWorkerMcpsUpdated waits for every configured worker MachineConfigPool to reach
+// Updated=True. The pools are waited on in order, so the timeout applies per pool.
+func WaitForWorkerMcpsUpdated(apiClient *clients.Settings, mcpNames []string, timeout time.Duration) error {
+	for _, mcpName := range mcpNames {
+		workerMcp, err := mco.Pull(apiClient, mcpName)
+		if err != nil {
+			return fmt.Errorf("failed to pull the %s machineconfigpool: %w", mcpName, err)
+		}
 
-	err = workerMcp.WaitToBeInCondition(mcv1.MachineConfigPoolUpdated, corev1.ConditionTrue, timeout)
-	if err != nil {
-		return fmt.Errorf("the %s pool did not reach Updated=True: %w", tsparams.WorkerMcpName, err)
+		err = workerMcp.WaitToBeInCondition(mcv1.MachineConfigPoolUpdated, corev1.ConditionTrue, timeout)
+		if err != nil {
+			return fmt.Errorf("the %s pool did not reach Updated=True: %w", mcpName, err)
+		}
 	}
 
 	return nil

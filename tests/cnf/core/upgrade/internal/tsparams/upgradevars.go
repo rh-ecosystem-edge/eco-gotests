@@ -10,13 +10,6 @@ var (
 	// Labels represents the range of labels that can be used for test cases selection.
 	Labels = []string{LabelSuite, LabelCoreUpgradeTestCases}
 
-	// ReporterNamespacesToDump tells the reporter which namespaces to collect pod logs from.
-	ReporterNamespacesToDump = map[string]string{
-		ZtpPoliciesNamespace:  "ztp-policies",
-		CguNamespace:          "cgu",
-		"openshift-operators": "operators",
-	}
-
 	// ReporterCRsToDump is the CRs the reporter should dump.
 	ReporterCRsToDump = []k8sreporter.CRData{
 		{Cr: &corev1.NamespaceList{}},
@@ -24,3 +17,13 @@ var (
 		{Cr: &policiesv1.PolicyList{}},
 	}
 )
+
+// ReporterNamespacesToDump tells the reporter which namespaces to collect pod logs from. The
+// policy and CGU namespaces are configurable, so they are passed in rather than hardcoded.
+func ReporterNamespacesToDump(policiesNamespace, cguNamespace string) map[string]string {
+	return map[string]string{
+		policiesNamespace:     "ztp-policies",
+		cguNamespace:          "cgu",
+		"openshift-operators": "operators",
+	}
+}

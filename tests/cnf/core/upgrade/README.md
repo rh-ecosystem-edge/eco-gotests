@@ -1,34 +1,67 @@
 # Core Cluster Upgrade
 
-Validates an automated OCP Core cluster upgrade from 4.22 to 5.0 driven entirely by ACM
-policies and TALM, with no manual intervention on the spoke.
+Validates an automated OCP Core cluster upgrade driven entirely by ACM policies and TALM, with
+no manual intervention on the spoke.
 
 The suite does not define the upgrade. The hub's GitOps repo does, via the telco-reference
 PolicyGenerator set. The test only drives the phases TALM expects: label the cluster, create a
 ClusterGroupUpgrade, wait, assert.
 
-Single hop, `4.22.22 -> 5.0.1`. 5.0.0 is not reachable from 4.22.22 — the published edges into
-it are 4.22.17 through 4.22.21 — so the target is 5.0.1, a direct edge in the `fast-5.0`
-channel. The intermediate z-stream bump the telco-reference example performs buys nothing here
-and is skipped.
+It ships configured for `4.22.x -> 5.0.1`, but nothing about that pair is compiled in. The
+target release, the namespaces, and the worker pools all come from configuration.
 
-## Prerequisites
+## Configuration
 
-**Hub:** ACM and TALM installed. The upgrade policies rendered into the `ztp-policies`
-namespace (`tsparams.ZtpPoliciesNamespace`), with a `ManagedClusterSetBinding` in that
-namespace — a Placement selects nothing without one.
+Defaults live in `internal/upgradeconfig/default.yaml` and any of them can be overridden by
+environment variable.
 
-**Spoke:** Multi-node OCP on 4.22.22, registered to the hub. This suite assumes the single
-default `worker` pool (`tsparams.WorkerMcpName`), not the partitioned worker-1/2/3 pools the
-telco-reference design uses.
+```yaml
+target_version: 5.0.1
+policy_prefix: core-upgrade
+policies_namespace: ztp-policies
+cgu_namespace: default
+worker_mcps:
+  - worker
+worker_policies:
+  - core-upgrade-workers-1
+```
+
+**`target_version` drives everything version-specific.** Policy names and the upgrade-version
+cluster label are derived from its major.minor, so `5.0.1` yields `core-upgrade-ocp-5-0`,
+`core-upgrade-prep-5-0`, the `upgrade-version-5-0` label, and so on. Retargeting a different
+z-stream is a one-value change; a different minor works the same way, provided the hub renders
+policies under the matching suffix.
+
+**`worker_mcps` and `worker_policies` are positional.** Entry *i* of `worker_policies`
+unpauses pool *i*. A cluster using the single default pool lists one of each; the
+telco-reference partitioned design lists `worker-1/2/3` against `core-upgrade-workers-1/2/3`.
+The test asserts the two lists are the same length before doing anything.
 
 | Variable | Required | Purpose |
 |----------|----------|---------|
 | `KUBECONFIG` | Yes | Hub kubeconfig |
-| `ECO_CNF_CORE_UPGRADE_MANAGED_CLUSTER_NAME` | Yes | Name of the ManagedCluster to upgrade |
+| `ECO_CNF_CORE_UPGRADE_MANAGED_CLUSTER_NAME` | Yes | ManagedCluster to upgrade |
 | `ECO_CNF_CORE_UPGRADE_SPOKE_KUBECONFIG` | No | Spoke kubeconfig. Without it the spoke-side assertions (ClusterVersion, MCP state) are skipped and the test trusts CGU completion alone. |
+| `ECO_CNF_CORE_UPGRADE_TARGET_VERSION` | No | Overrides `target_version` |
+| `ECO_CNF_CORE_UPGRADE_POLICY_PREFIX` | No | Overrides `policy_prefix` |
+| `ECO_CNF_CORE_UPGRADE_POLICIES_NAMESPACE` | No | Overrides `policies_namespace` |
+| `ECO_CNF_CORE_UPGRADE_CGU_NAMESPACE` | No | Overrides `cgu_namespace` |
+| `ECO_CNF_CORE_UPGRADE_WORKER_MCPS` | No | Comma-separated, overrides `worker_mcps` |
+| `ECO_CNF_CORE_UPGRADE_WORKER_POLICIES` | No | Comma-separated, overrides `worker_policies` |
+
+## Prerequisites
+
+**Hub:** ACM and TALM installed. The upgrade policies rendered into `policies_namespace`, with
+a `ManagedClusterSetBinding` in that namespace — a Placement selects nothing without one.
+
+**Spoke:** Multi-node OCP registered to the hub, on a release with a published upgrade edge to
+`target_version`. The suite does not check the starting version.
 
 ```bash
+export KUBECONFIG=/path/to/hub/kubeconfig
+export ECO_CNF_CORE_UPGRADE_MANAGED_CLUSTER_NAME=my-spoke
+export ECO_CNF_CORE_UPGRADE_SPOKE_KUBECONFIG=/path/to/spoke/kubeconfig
+
 export ECO_TEST_FEATURES="core/upgrade"
 export ECO_TEST_LABELS="core-upgrade"
 make run-tests
@@ -43,22 +76,23 @@ plane, ~29m workers.
 ## Test steps
 
 Each phase is one CGU over one set of policies, selected onto the cluster by a phase label.
-Policy names below omit their `core-upgrade-` prefix; see `tsparams/consts.go`.
+Names below are shown as rendered for a 5.0.1 target.
 
 **1. Pre-cache** (optional) — label `upgrade-precache`, CGU `core-upgrade-precache`, policies
-`precache-controlplane-5-0`, `precache-worker-5-0`, `precache-validator-5-0`. Pins the 5.0.1
-release images onto every node via PinnedImageSet so the upgrade itself does not wait on pulls.
+`precache-controlplane-5-0`, `precache-worker-5-0`, `precache-validator-5-0`. Pins the target
+release images onto every node via PinnedImageSet so the upgrade does not wait on pulls.
 
-**2. Control plane** — label `upgrade-version-5-0`, CGU `core-upgrade-5-0`, policies `prep-5-0`,
-`ocp-5-0`, `olm-5-0`, `validate-5-0`.
+**2. Control plane** — label `upgrade-version-5-0`, CGU `core-upgrade-5-0`, policies
+`prep-5-0`, `ocp-5-0`, `olm-5-0`, `validate-5-0`.
 
-`prep-5-0` pauses the worker MachineConfigPool first, so the control plane can move to 5.0
-while the workers stay on their 4.22 RHCOS image. The kubelet ships inside that image, so
-worker kubelet version is a property of the pool, not of the cluster — this is what keeps the
-workers from rebooting alongside the control plane.
+`prep-5-0` pauses the worker pools first, so the control plane can move to the new release
+while the workers stay on their old RHCOS image. The kubelet ships inside that image, so worker
+kubelet version is a property of the pool, not of the cluster — this is what keeps the workers
+from rebooting alongside the control plane.
 
-**3. Workers** — label `upgrade-finish`, CGU `core-upgrade-finish`, policies `workers-1`,
-`precache-cleanup-5-0`. Unpauses the pool and lets it roll, then removes the PinnedImageSets.
+**3. Workers** — label `upgrade-finish`, CGU `core-upgrade-finish`, policies from
+`worker_policies` plus `precache-cleanup-5-0`. Unpauses the pools and lets them roll, then
+removes the PinnedImageSets.
 
 TALM removes each phase label via `actions.afterCompletion` once its CGU finishes.
 
@@ -76,9 +110,9 @@ instead of as a CGU that sits idle until its 8-hour timeout.
 ## Expected results
 
 - Each CGU reaches `Validated=True`, then completes with `status.status.completedAt` set.
-- After the control plane phase: the spoke reports `tsparams.TargetVersion`, and the worker
-  pool is still `paused=true`.
-- After the worker phase: the pool is unpaused and reaches `Updated=True`, the spoke reports
+- After the control plane phase: the spoke reports `target_version`, and every pool in
+  `worker_mcps` is still `paused=true`.
+- After the worker phase: every pool is unpaused and reaches `Updated=True`, the spoke reports
   the target version, and the cluster is `Available=True` / `Progressing=False`.
 
 Checking the pause state matters before trusting `Updated`: a paused pool reports
@@ -91,34 +125,35 @@ nodes rebooted onto the new image.
 upgrade_suite_test.go                 Suite bootstrap and reporting.
 
 tests/
-  core-upgrade-422-to-50.go           The two It blocks, both CNF-24965: pre-cache and the
-                                      upgrade itself.
+  core-upgrade.go                     The two It blocks: pre-cache and the upgrade itself.
                                         runUpgradePhase()            label -> create -> validate -> enable -> wait
                                         verifyControlPlaneUpgraded() target version reached, workers still paused
-                                        verifyWorkersUpgraded()      pool unpaused and updated, cluster settled
+                                        verifyWorkersUpgraded()      pools unpaused and updated, cluster settled
 
 internal/
-  coreinittools/coreinittools.go      HubAPIClient, SpokeAPIClient, ManagedClusterName.
-                                      SpokeAPIClient is nil when ECO_CNF_CORE_UPGRADE_SPOKE_KUBECONFIG
-                                      is unset, which is what makes the spoke assertions
-                                      optional.
+  upgradeconfig/config.go             UpgradeConfig: embeds CoreConfig, reads default.yaml and
+                                      the env overrides, builds the spoke client. Derives the
+                                      policy, CGU and label names from target_version via
+                                      VersionSuffix(), PolicyName(), UpgradePolicies(),
+                                      PrecachePolicies(), FinishPolicies().
+  upgradeconfig/default.yaml          The defaults above.
+
+  upgradeinittools/                   HubAPIClient, SpokeAPIClient, UpgradeConfig.
+                                      SpokeAPIClient is nil when no spoke kubeconfig is set,
+                                      which is what makes the spoke assertions optional.
 
   helper/cgu.go                       CreateValidatedCgu()  create disabled, wait for Validated=True
                                       EnableCguAndWait()    flip enable, wait for completedAt
 
-  helper/cluster.go                   AddClusterLabel()            apply a phase label to the ManagedCluster
-                                      VerifyClusterVersion()       spoke is on an expected version
+  helper/cluster.go                   AddClusterLabel()             apply a phase label to the ManagedCluster
+                                      VerifyClusterVersion()        spoke is on an expected version
                                       VerifyClusterVersionSettled() Available=True, Progressing=False
-                                      VerifyWorkerMcpPaused()      pool pause state matches expectation
-                                      WaitForWorkerMcpUpdated()    pool reaches Updated=True
+                                      VerifyWorkerMcpsPaused()      every pool's pause state matches
+                                      WaitForWorkerMcpsUpdated()    every pool reaches Updated=True
 
-  tsparams/consts.go                  Every version, namespace, policy name, CGU name, cluster
-                                      label and timeout the suite uses.
-  tsparams/upgradevars.go             Ginkgo labels and the failure reporter config.
+  tsparams/                           Ginkgo labels, timeouts, the two unversioned cluster
+                                      labels, and the reporter config.
 ```
-
-`TargetVersion` and the `5-0` suffixes in `tsparams/consts.go` are tied to the policy names the
-hub renders. Changing the target release means changing both, in step with the GitOps repo.
 
 - [Telco Core upgrade procedure](https://github.com/openshift-kni/telco-reference/tree/main/telco-core/configuration)
 - [Jira: CNF-24965](https://redhat.atlassian.net/browse/CNF-24965)

@@ -182,7 +182,7 @@ linters:
         path: tests/cnf/core/network/internal/netinittools
       - linters:
           - gochecknoinits
-        path: tests/cnf/core/upgrade/internal/coreinittools
+        path: tests/cnf/core/upgrade/internal/upgradeinittools
       - linters:
           - gochecknoinits
         path: tests/cnf/ran/internal/raninittools

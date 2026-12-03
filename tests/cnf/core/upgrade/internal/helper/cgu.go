@@ -26,10 +26,10 @@ import (
 // and sits idle until it times out.
 func CreateValidatedCgu(
 	apiClient *clients.Settings,
-	cguName, clusterName, phaseLabel string,
+	cguName, cguNamespace, clusterName, phaseLabel string,
 	policies []string,
 ) (*cgu.CguBuilder, error) {
-	cguBuilder := cgu.NewCguBuilder(apiClient, cguName, tsparams.CguNamespace, tsparams.CguMaxConcurrency).
+	cguBuilder := cgu.NewCguBuilder(apiClient, cguName, cguNamespace, tsparams.CguMaxConcurrency).
 		WithCluster(clusterName)
 
 	for _, policy := range policies {

@@ -1,0 +1,18 @@
+---
+# CNF Core upgrade default configurations.
+#
+# target_version drives everything version-specific. The policy name suffix and the
+# upgrade-version cluster label are derived from its major.minor, so 5.0.1 yields the
+# core-upgrade-*-5-0 policies and the upgrade-version-5-0 label.
+target_version: 5.0.1
+policy_prefix: core-upgrade
+policies_namespace: ztp-policies
+cgu_namespace: default
+# One entry per worker MachineConfigPool the upgrade rolls, with the policy that unpauses
+# each. The telco-reference design partitions workers into worker-1/2/3; a cluster using the
+# single default pool lists just that one. The two lists are positional: worker_policies[i]
+# unpauses worker_mcps[i].
+worker_mcps:
+  - worker
+worker_policies:
+  - core-upgrade-workers-1

@@ -6,41 +6,54 @@ import (
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clusterversion"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/ocm"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/reportxml"
-	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/upgrade/internal/coreinittools"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/upgrade/internal/helper"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/upgrade/internal/tsparams"
+	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/upgrade/internal/upgradeinittools"
 	"k8s.io/klog/v2"
 )
 
 var _ = Describe(
-	"Core Cluster Upgrade 4.22 to 5.0",
+	"Core Cluster Upgrade",
 	Ordered,
 	ContinueOnFailure,
 	Label(tsparams.LabelCoreUpgradeTestCases), func() {
-		var managedClusterName string
+		var (
+			upgradeConfig      = upgradeinittools.UpgradeConfig
+			managedClusterName string
+		)
 
 		BeforeAll(func() {
 			By("Getting the managed cluster name from configuration")
 
-			managedClusterName = coreinittools.ManagedClusterName
+			managedClusterName = upgradeConfig.ManagedClusterName
 			Expect(managedClusterName).NotTo(BeEmpty(),
 				"ECO_CNF_CORE_UPGRADE_MANAGED_CLUSTER_NAME must be set to the ManagedCluster to upgrade")
 
+			By("Validating the upgrade target is configured")
+
+			Expect(upgradeConfig.TargetVersion).NotTo(BeEmpty(), "target_version must be configured")
+			Expect(upgradeConfig.VersionSuffix()).NotTo(BeEmpty(),
+				"target_version %q is not in x.y.z form, so the policy names cannot be derived",
+				upgradeConfig.TargetVersion)
+			Expect(upgradeConfig.WorkerMcps).NotTo(BeEmpty(), "at least one worker MCP must be configured")
+			Expect(upgradeConfig.WorkerPolicies).To(HaveLen(len(upgradeConfig.WorkerMcps)),
+				"worker_policies and worker_mcps must be the same length, one policy unpauses each pool")
+
 			By("Validating the cluster is managed by ACM")
 
-			managedCluster, err := ocm.PullManagedCluster(coreinittools.HubAPIClient, managedClusterName)
+			managedCluster, err := ocm.PullManagedCluster(upgradeinittools.HubAPIClient, managedClusterName)
 			Expect(err).ToNot(HaveOccurred(), "Failed to pull managed cluster %s", managedClusterName)
 			Expect(managedCluster.Exists()).To(BeTrue(), "Managed cluster %s does not exist", managedClusterName)
 
 			By("Recording the pre-upgrade cluster version")
 
-			if coreinittools.SpokeAPIClient == nil {
+			if upgradeinittools.SpokeAPIClient == nil {
 				klog.V(90).Info("No spoke API client configured, skipping the pre-upgrade version check")
 
 				return
 			}
 
-			preUpgradeVersion, err := clusterversion.Pull(coreinittools.SpokeAPIClient)
+			preUpgradeVersion, err := clusterversion.Pull(upgradeinittools.SpokeAPIClient)
 			Expect(err).ToNot(HaveOccurred(), "Failed to get the pre-upgrade cluster version")
 			klog.V(90).Infof("Pre-upgrade cluster version: %s", preUpgradeVersion.Object.Status.Desired.Version)
 		})
@@ -50,26 +63,17 @@ var _ = Describe(
 		It("Pre-caches the target release payload", reportxml.ID("CNF-24965"),
 			Label(tsparams.LabelPreCacheTestCases), func() {
 				runUpgradePhase(managedClusterName,
-					tsparams.PrecacheCguName,
+					upgradeConfig.PrecacheCguName(),
 					tsparams.UpgradePrecacheClusterLabel,
-					[]string{
-						tsparams.PrecacheControlplanePolicyName,
-						tsparams.PrecacheWorkerPolicyName,
-						tsparams.PrecacheValidatorPolicyName,
-					})
+					upgradeConfig.PrecachePolicies())
 			})
 
-		It("Validates automated upgrade from OCP 4.22 to 5.0", reportxml.ID("CNF-24965"), func() {
+		It("Validates an automated Core cluster upgrade", reportxml.ID("CNF-24965"), func() {
 			By("Upgrading the control plane")
 			runUpgradePhase(managedClusterName,
-				tsparams.UpgradeCguName,
-				tsparams.UpgradeVersionClusterLabel,
-				[]string{
-					tsparams.PrepPolicyName,
-					tsparams.OcpPolicyName,
-					tsparams.OlmPolicyName,
-					tsparams.ValidatePolicyName,
-				})
+				upgradeConfig.UpgradeCguName(),
+				upgradeConfig.UpgradeVersionLabel(),
+				upgradeConfig.UpgradePolicies())
 
 			By("Verifying the control plane is upgraded and the workers are still paused")
 			verifyControlPlaneUpgraded()
@@ -78,14 +82,11 @@ var _ = Describe(
 			// so a blocking reference would only add a failure mode.
 			By("Upgrading the worker nodes")
 			runUpgradePhase(managedClusterName,
-				tsparams.UpgradeFinishCguName,
+				upgradeConfig.UpgradeFinishCguName(),
 				tsparams.UpgradeFinishClusterLabel,
-				[]string{
-					tsparams.WorkersPolicyName,
-					tsparams.PrecacheCleanupPolicyName,
-				})
+				upgradeConfig.FinishPolicies())
 
-			By("Verifying the worker pool is unpaused and updated")
+			By("Verifying the worker pools are unpaused and updated")
 			verifyWorkersUpgraded()
 		})
 	})
@@ -93,15 +94,17 @@ var _ = Describe(
 // runUpgradePhase drives one phase of the upgrade: label the cluster, create the CGU disabled,
 // wait for TALM to validate it, then enable it and wait for completion.
 func runUpgradePhase(managedClusterName, cguName, phaseLabel string, policies []string) {
+	upgradeConfig := upgradeinittools.UpgradeConfig
+
 	By("Labeling the managed cluster with " + phaseLabel)
 
-	err := helper.AddClusterLabel(coreinittools.HubAPIClient, managedClusterName, phaseLabel)
+	err := helper.AddClusterLabel(upgradeinittools.HubAPIClient, managedClusterName, phaseLabel)
 	Expect(err).ToNot(HaveOccurred(), "Failed to label the managed cluster with %s", phaseLabel)
 
 	By("Creating and validating CGU " + cguName)
 
-	cguBuilder, err := helper.CreateValidatedCgu(
-		coreinittools.HubAPIClient, cguName, managedClusterName, phaseLabel, policies)
+	cguBuilder, err := helper.CreateValidatedCgu(upgradeinittools.HubAPIClient,
+		cguName, upgradeConfig.CguNamespace, managedClusterName, phaseLabel, policies)
 	Expect(err).ToNot(HaveOccurred(), "Failed to create and validate CGU %s", cguName)
 
 	By("Enabling CGU " + cguName + " and waiting for it to complete")
@@ -110,40 +113,45 @@ func runUpgradePhase(managedClusterName, cguName, phaseLabel string, policies []
 	Expect(err).ToNot(HaveOccurred(), "CGU %s did not complete successfully", cguName)
 }
 
-// verifyControlPlaneUpgraded asserts the spoke reports the target version while the worker pool
-// is still paused, i.e. the control plane upgraded without taking the workers with it.
+// verifyControlPlaneUpgraded asserts the spoke reports the target version while the worker
+// pools are still paused, i.e. the control plane upgraded without taking the workers with it.
 func verifyControlPlaneUpgraded() {
-	if coreinittools.SpokeAPIClient == nil {
+	upgradeConfig := upgradeinittools.UpgradeConfig
+
+	if upgradeinittools.SpokeAPIClient == nil {
 		klog.V(90).Info("No spoke API client configured, relying on CGU completion alone")
 
 		return
 	}
 
-	err := helper.VerifyClusterVersion(coreinittools.SpokeAPIClient, tsparams.TargetVersion)
+	err := helper.VerifyClusterVersion(upgradeinittools.SpokeAPIClient, upgradeConfig.TargetVersion)
 	Expect(err).ToNot(HaveOccurred(), "Control plane is not on the target version")
 
-	err = helper.VerifyWorkerMcpPaused(coreinittools.SpokeAPIClient, true)
-	Expect(err).ToNot(HaveOccurred(), "Worker pool should still be paused after the control plane upgrade")
+	err = helper.VerifyWorkerMcpsPaused(upgradeinittools.SpokeAPIClient, upgradeConfig.WorkerMcps, true)
+	Expect(err).ToNot(HaveOccurred(), "Worker pools should still be paused after the control plane upgrade")
 }
 
-// verifyWorkersUpgraded asserts the worker pool is unpaused and updated, and that the cluster as
-// a whole is available and no longer progressing.
+// verifyWorkersUpgraded asserts every worker pool is unpaused and updated, and that the
+// cluster as a whole is available and no longer progressing.
 func verifyWorkersUpgraded() {
-	if coreinittools.SpokeAPIClient == nil {
+	upgradeConfig := upgradeinittools.UpgradeConfig
+
+	if upgradeinittools.SpokeAPIClient == nil {
 		klog.V(90).Info("No spoke API client configured, relying on CGU completion alone")
 
 		return
 	}
 
-	err := helper.VerifyWorkerMcpPaused(coreinittools.SpokeAPIClient, false)
-	Expect(err).ToNot(HaveOccurred(), "Worker pool should be unpaused after the finish CGU")
+	err := helper.VerifyWorkerMcpsPaused(upgradeinittools.SpokeAPIClient, upgradeConfig.WorkerMcps, false)
+	Expect(err).ToNot(HaveOccurred(), "Worker pools should be unpaused after the finish CGU")
 
-	err = helper.WaitForWorkerMcpUpdated(coreinittools.SpokeAPIClient, tsparams.McpUpdatedTimeout)
-	Expect(err).ToNot(HaveOccurred(), "Worker pool did not finish updating")
+	err = helper.WaitForWorkerMcpsUpdated(
+		upgradeinittools.SpokeAPIClient, upgradeConfig.WorkerMcps, tsparams.McpUpdatedTimeout)
+	Expect(err).ToNot(HaveOccurred(), "Worker pools did not finish updating")
 
-	err = helper.VerifyClusterVersion(coreinittools.SpokeAPIClient, tsparams.TargetVersion)
+	err = helper.VerifyClusterVersion(upgradeinittools.SpokeAPIClient, upgradeConfig.TargetVersion)
 	Expect(err).ToNot(HaveOccurred(), "Cluster is not on the target version")
 
-	err = helper.VerifyClusterVersionSettled(coreinittools.SpokeAPIClient)
+	err = helper.VerifyClusterVersionSettled(upgradeinittools.SpokeAPIClient)
 	Expect(err).ToNot(HaveOccurred(), "Cluster did not settle after the upgrade")
 }
