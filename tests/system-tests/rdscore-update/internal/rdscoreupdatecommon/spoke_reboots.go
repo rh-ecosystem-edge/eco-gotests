@@ -43,18 +43,20 @@ type nodeBootSnapshot struct {
 
 // RebootObservation describes boots observed between two node snapshots.
 type RebootObservation struct {
-	Cluster        string    `json:"cluster"`
-	CGU            string    `json:"cgu"`
-	Policy         string    `json:"policy"`
-	Node           string    `json:"node"`
-	Count          *int      `json:"observed_reboots,omitempty"`
-	BootIDs        []string  `json:"observed_boot_ids,omitempty"`
-	Status         string    `json:"status"`
-	Confidence     string    `json:"confidence"`
-	From           time.Time `json:"snapshot_from"`
-	PolicyObserved time.Time `json:"policy_transition_observed"`
-	To             time.Time `json:"snapshot_to,omitempty"`
-	Error          string    `json:"error,omitempty"`
+	Cluster                   string    `json:"cluster"`
+	CGU                       string    `json:"cgu"`
+	Policy                    string    `json:"policy"`
+	Node                      string    `json:"node"`
+	Count                     *int      `json:"observed_reboots,omitempty"`
+	RebootsSinceBaseline      *int      `json:"reboots_since_baseline,omitempty"`
+	RebootsSinceBaselineError string    `json:"reboots_since_baseline_error,omitempty"`
+	BootIDs                   []string  `json:"observed_boot_ids,omitempty"`
+	Status                    string    `json:"status"`
+	Confidence                string    `json:"confidence"`
+	From                      time.Time `json:"snapshot_from"`
+	PolicyObserved            time.Time `json:"policy_transition_observed"`
+	To                        time.Time `json:"snapshot_to,omitempty"`
+	Error                     string    `json:"error,omitempty"`
 }
 
 type nodeBootResult struct {
