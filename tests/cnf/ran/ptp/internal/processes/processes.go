@@ -146,8 +146,14 @@ func GetPtp4lPIDsByRelatedProcess(
 			indicesPattern)
 	}
 
-	output, err := ptpdaemon.ExecuteCommandInPtpDaemonPod(client, nodeName, getPIDsCommand,
-		ptpdaemon.WithRetries(3), ptpdaemon.WithRetryOnEmptyOutput(true))
+	execOpts := []ptpdaemon.ExecCommandOption{ptpdaemon.WithRetries(3)}
+	// Unrelated lookup legitimately returns no output on single-profile nodes; only retry on empty when we
+	// require at least one related ptp4l PID.
+	if related {
+		execOpts = append(execOpts, ptpdaemon.WithRetryOnEmptyOutput(true))
+	}
+
+	output, err := ptpdaemon.ExecuteCommandInPtpDaemonPod(client, nodeName, getPIDsCommand, execOpts...)
 	if err != nil {
 		return nil, err
 	}
