@@ -69,6 +69,8 @@ func TestIsNumericPID(t *testing.T) {
 	assert.True(t, IsNumericPID("119854"))
 	assert.True(t, IsNumericPID(" 42 "))
 	assert.False(t, IsNumericPID(""))
+	assert.False(t, IsNumericPID("0"))
+	assert.False(t, IsNumericPID("00"))
 	assert.False(t, IsNumericPID("119854 ptp4l"))
 	assert.False(t, IsNumericPID("pid=119854"))
 }

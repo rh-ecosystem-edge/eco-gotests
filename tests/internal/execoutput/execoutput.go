@@ -5,6 +5,7 @@ package execoutput
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -53,7 +54,7 @@ func LinesAsPIDs(output string) []string {
 
 	for line := range strings.SplitSeq(normalized, "\n") {
 		pid, ok := leadingPID(line)
-		if !ok {
+		if !ok || !IsNumericPID(pid) {
 			continue
 		}
 
@@ -63,7 +64,14 @@ func LinesAsPIDs(output string) []string {
 	return pids
 }
 
-// IsNumericPID reports whether s is a non-empty PID string.
+// IsNumericPID reports whether s is a non-zero decimal PID (rejects 0 and 00).
 func IsNumericPID(pid string) bool {
-	return numericPIDRegex.MatchString(strings.TrimSpace(pid))
+	pid = strings.TrimSpace(pid)
+	if !numericPIDRegex.MatchString(pid) {
+		return false
+	}
+
+	n, err := strconv.ParseUint(pid, 10, 32)
+
+	return err == nil && n > 0
 }

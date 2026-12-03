@@ -71,7 +71,7 @@ func GetPID(client *clients.Settings, nodeName string, process PtpProcess) (stri
 	}
 
 	pid, ok := execoutput.LeadingPID(output)
-	if !ok {
+	if !ok || !execoutput.IsNumericPID(pid) {
 		return "", fmt.Errorf("failed to parse PID for process %s on node %s from output %q", process, nodeName, output)
 	}
 
@@ -135,13 +135,14 @@ func GetPtp4lPIDsByRelatedProcess(
 	// process that never started), so we match /var/run/ptp4l.<index>.config explicitly and parse PIDs from noise.
 	var getPIDsCommand string
 	if related {
-		getPIDsCommand = fmt.Sprintf("pgrep -f '/var/run/ptp4l\\.(%s)\\.config'", indicesPattern)
+		getPIDsCommand = fmt.Sprintf(
+			"pgrep -f 'ptp4l -f /var/run/ptp4l\\.(%s)\\.config'", indicesPattern)
 	} else {
 		// Treat pgrep "no match" (exit 1) as success so a missing process on the last config does not
 		// fail the whole loop and discard PIDs found for earlier configs.
 		getPIDsCommand = fmt.Sprintf(
 			"ls -1 /var/run/ptp4l.*.config 2>/dev/null | grep -vE 'ptp4l\\.(%s)\\.config$' | "+
-				"while read -r cfg; do pgrep -f \"$cfg\" || [ $? -eq 1 ]; done",
+				"while read -r cfg; do pgrep -f \"ptp4l -f $cfg\" || [ $? -eq 1 ]; done",
 			indicesPattern)
 	}
 
