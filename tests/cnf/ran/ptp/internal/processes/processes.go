@@ -304,7 +304,9 @@ func WaitForProcessRunning(
 
 // getRelatedIndices returns the ptp4l config index numbers associated with relatedProcess on a node.
 // For phc2sys, HA profiles reference related ptp4l instances via -z /var/run/ptp4l.<n>.socket on the cmdline; those
-// socket indices are preferred. Non-HA and other processes fall back to the same-index /var/run/<process>.*.config.
+// socket indices are preferred. Same-index /var/run/phc2sys.*.config fallback is used only when the cmdline was
+// successfully read and contains no -z sockets (non-HA). Cmdline/pgrep failures are returned so HA nodes are not
+// silently remapped to the wrong ptp4l index. Other processes always use the same-index config lookup.
 func getRelatedIndices(client *clients.Settings, nodeName string, relatedProcess PtpProcess) ([]string, error) {
 	if err := validatePtpProcess(relatedProcess); err != nil {
 		return nil, err
@@ -312,19 +314,42 @@ func getRelatedIndices(client *clients.Settings, nodeName string, relatedProcess
 
 	if relatedProcess == Phc2sys {
 		indices, err := getPhc2sysRelatedPtp4lIndicesFromSockets(client, nodeName)
-		if err == nil && len(indices) > 0 {
-			return indices, nil
+
+		useIndices, fallBackToConfig, err := classifyPhc2sysSocketLookup(indices, err)
+		if err != nil {
+			return nil, err
+		}
+
+		if !fallBackToConfig {
+			return useIndices, nil
 		}
 
 		klog.V(tsparams.LogLevel).Infof(
-			"No ptp4l socket indices found on phc2sys cmdline for node %s; falling back to phc2sys config index: %v",
-			nodeName, err)
+			"phc2sys cmdline on node %s has no -z ptp4l sockets; using same-index config fallback",
+			nodeName)
 	}
 
 	return getRelatedIndicesFromConfig(client, nodeName, relatedProcess)
 }
 
+// classifyPhc2sysSocketLookup distinguishes HA socket indices, confirmed non-HA (empty successful lookup), and hard
+// failures that must not fall back to same-index config.
+func classifyPhc2sysSocketLookup(
+	indices []string, err error) (useIndices []string, fallBackToConfig bool, outErr error) {
+	if err != nil {
+		return nil, false, err
+	}
+
+	if len(indices) == 0 {
+		return nil, true, nil
+	}
+
+	return indices, false, nil
+}
+
 // getPhc2sysRelatedPtp4lIndicesFromSockets reads the phc2sys cmdline and returns ptp4l indices from -z socket paths.
+// A successful read with no socket paths returns an empty slice and a nil error (non-HA). Exec or cmdline read
+// failures return an error and must not be treated as non-HA.
 func getPhc2sysRelatedPtp4lIndicesFromSockets(client *clients.Settings, nodeName string) ([]string, error) {
 	// Read /proc/<pid>/cmdline after resolving PID with pgrep -n so we avoid pgrep -a pipelines that MCO log
 	// prefixes can pollute, while still seeing HA socket arguments on the process command line.
@@ -339,12 +364,7 @@ func getPhc2sysRelatedPtp4lIndicesFromSockets(client *clients.Settings, nodeName
 		return nil, fmt.Errorf("failed to read phc2sys cmdline on node %s: %w", nodeName, err)
 	}
 
-	indices := ptp4lSocketIndicesFromCmdline(output)
-	if len(indices) == 0 {
-		return nil, fmt.Errorf("no ptp4l socket paths found in phc2sys cmdline %q", output)
-	}
-
-	return indices, nil
+	return ptp4lSocketIndicesFromCmdline(output), nil
 }
 
 // ptp4lSocketIndicesFromCmdline returns unique ptp4l config indices referenced by /var/run/ptp4l.<n>.socket paths.

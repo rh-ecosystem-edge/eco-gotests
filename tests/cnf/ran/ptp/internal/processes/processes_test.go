@@ -3,9 +3,11 @@
 package processes
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestValidatePtpProcess(t *testing.T) {
@@ -21,6 +23,38 @@ func TestValidatePtpProcess(t *testing.T) {
 	assert.Error(t, validatePtpProcess("unknown"))
 }
 
+func TestClassifyPhc2sysSocketLookup(t *testing.T) {
+	t.Parallel()
+
+	t.Run("HA sockets", func(t *testing.T) {
+		t.Parallel()
+
+		useIndices, fallBack, err := classifyPhc2sysSocketLookup([]string{"0", "1"}, nil)
+		require.NoError(t, err)
+		assert.False(t, fallBack)
+		assert.Equal(t, []string{"0", "1"}, useIndices)
+	})
+
+	t.Run("non-HA empty cmdline", func(t *testing.T) {
+		t.Parallel()
+
+		useIndices, fallBack, err := classifyPhc2sysSocketLookup(nil, nil)
+		require.NoError(t, err)
+		assert.True(t, fallBack)
+		assert.Nil(t, useIndices)
+	})
+
+	t.Run("lookup failure does not fall back", func(t *testing.T) {
+		t.Parallel()
+
+		lookupErr := errors.New("failed to read phc2sys cmdline")
+		useIndices, fallBack, err := classifyPhc2sysSocketLookup(nil, lookupErr)
+		require.ErrorIs(t, err, lookupErr)
+		assert.False(t, fallBack)
+		assert.Nil(t, useIndices)
+	})
+}
+
 func TestPtp4lSocketIndicesFromCmdline(t *testing.T) {
 	t.Parallel()
 
@@ -32,7 +66,7 @@ func TestPtp4lSocketIndicesFromCmdline(t *testing.T) {
 		assert.Equal(t, []string{"0", "1"}, ptp4lSocketIndicesFromCmdline(cmdline))
 	})
 
-	t.Run("non-HA single socket", func(t *testing.T) {
+	t.Run("single socket still uses socket indices", func(t *testing.T) {
 		t.Parallel()
 
 		cmdline := "phc2sys -a -r -z /var/run/ptp4l.0.socket -f /var/run/phc2sys.0.config"
@@ -46,9 +80,14 @@ func TestPtp4lSocketIndicesFromCmdline(t *testing.T) {
 		assert.Equal(t, []string{"1", "0"}, ptp4lSocketIndicesFromCmdline(cmdline))
 	})
 
-	t.Run("no sockets", func(t *testing.T) {
+	t.Run("no sockets indicates non-HA", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Nil(t, ptp4lSocketIndicesFromCmdline("phc2sys -f /var/run/phc2sys.0.config"))
+		indices := ptp4lSocketIndicesFromCmdline("phc2sys -f /var/run/phc2sys.0.config")
+		assert.Nil(t, indices)
+
+		_, fallBack, err := classifyPhc2sysSocketLookup(indices, nil)
+		require.NoError(t, err)
+		assert.True(t, fallBack)
 	})
 }
