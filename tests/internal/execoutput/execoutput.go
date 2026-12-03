@@ -30,7 +30,7 @@ func Normalize(output string) string {
 	return output
 }
 
-// LeadingPID returns the first decimal PID token on a line after normalization.
+// LeadingPID returns the first non-zero decimal PID token on a line after normalization.
 func LeadingPID(line string) (string, bool) {
 	return leadingPID(Normalize(line))
 }
@@ -43,7 +43,12 @@ func leadingPID(normalizedLine string) (string, bool) {
 		return "", false
 	}
 
-	return match[1], true
+	pid := match[1]
+	if !IsNumericPID(pid) {
+		return "", false
+	}
+
+	return pid, true
 }
 
 // LinesAsPIDs extracts leading PIDs from each line of command output.
@@ -54,7 +59,7 @@ func LinesAsPIDs(output string) []string {
 
 	for line := range strings.SplitSeq(normalized, "\n") {
 		pid, ok := leadingPID(line)
-		if !ok || !IsNumericPID(pid) {
+		if !ok {
 			continue
 		}
 

@@ -71,7 +71,7 @@ func GetPID(client *clients.Settings, nodeName string, process PtpProcess) (stri
 	}
 
 	pid, ok := execoutput.LeadingPID(output)
-	if !ok || !execoutput.IsNumericPID(pid) {
+	if !ok {
 		return "", fmt.Errorf("failed to parse PID for process %s on node %s from output %q", process, nodeName, output)
 	}
 
@@ -130,9 +130,10 @@ func GetPtp4lPIDsByRelatedProcess(
 
 	indicesPattern := strings.Join(indices, "|")
 
-	// Resolve PIDs via config paths and execoutput.LinesAsPIDs instead of pgrep -a | grep | cut. MCO-prefixed
-	// pod exec output can make that pipeline exit successfully while yielding non-numeric tokens (or missing a
-	// process that never started), so we match /var/run/ptp4l.<index>.config explicitly and parse PIDs from noise.
+	// Resolve PIDs via ptp4l -f /var/run/ptp4l.<index>.config and execoutput.LinesAsPIDs instead of
+	// pgrep -a | grep | cut. MCO-prefixed pod exec output can make that pipeline exit successfully while
+	// yielding non-numeric tokens (or missing a process that never started), so we match the ptp4l
+	// executable plus config path explicitly and parse PIDs from noise.
 	var getPIDsCommand string
 	if related {
 		getPIDsCommand = fmt.Sprintf(
@@ -147,10 +148,15 @@ func GetPtp4lPIDsByRelatedProcess(
 	}
 
 	execOpts := []ptpdaemon.ExecCommandOption{ptpdaemon.WithRetries(3)}
-	// Unrelated lookup legitimately returns no output on single-profile nodes; only retry on empty when we
-	// require at least one related ptp4l PID.
+	// Unrelated lookup legitimately returns no output on single-profile nodes. Related lookup retries on
+	// empty output and on pgrep exit 1 (no match / transient miss) so a process that is about to appear
+	// is not treated as a hard failure on the first attempt.
 	if related {
-		execOpts = append(execOpts, ptpdaemon.WithRetryOnEmptyOutput(true))
+		execOpts = append(execOpts,
+			ptpdaemon.WithRetryOnEmptyOutput(true),
+			ptpdaemon.WithRetryOnError(true),
+			ptpdaemon.WithRetryDelay(3*time.Second),
+		)
 	}
 
 	output, err := ptpdaemon.ExecuteCommandInPtpDaemonPod(client, nodeName, getPIDsCommand, execOpts...)

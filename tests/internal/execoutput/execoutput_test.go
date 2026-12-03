@@ -45,11 +45,10 @@ func TestLeadingPIDFromPgrepNoise(t *testing.T) {
 func TestLeadingPIDRejectsNonPID(t *testing.T) {
 	t.Parallel()
 
-	_, ok := LeadingPID("ptp4l log noise")
-	assert.False(t, ok)
-
-	_, ok = LeadingPID("")
-	assert.False(t, ok)
+	for _, input := range []string{"ptp4l log noise", "", "0", "00 noise"} {
+		_, found := LeadingPID(input)
+		assert.False(t, found, "input %q", input)
+	}
 }
 
 func TestLinesAsPIDsSkipsNonPIDLines(t *testing.T) {
