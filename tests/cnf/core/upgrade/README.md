@@ -17,7 +17,7 @@ environment variable.
 
 ```yaml
 target_version: 5.0.1
-policy_prefix: core-upgrade
+policy_name_prefix: core-upgrade
 policies_namespace: ztp-policies
 cgu_namespace: default
 worker_mcps:
@@ -43,7 +43,7 @@ The test asserts the two lists are the same length before doing anything.
 | `ECO_CNF_CORE_UPGRADE_MANAGED_CLUSTER_NAME` | Yes | ManagedCluster to upgrade |
 | `ECO_CNF_CORE_UPGRADE_SPOKE_KUBECONFIG` | No | Spoke kubeconfig. Without it the spoke-side assertions (ClusterVersion, MCP state) are skipped and the test trusts CGU completion alone. |
 | `ECO_CNF_CORE_UPGRADE_TARGET_VERSION` | No | Overrides `target_version` |
-| `ECO_CNF_CORE_UPGRADE_POLICY_PREFIX` | No | Overrides `policy_prefix` |
+| `ECO_CNF_CORE_UPGRADE_POLICY_NAME_PREFIX` | No | Overrides `policy_name_prefix` |
 | `ECO_CNF_CORE_UPGRADE_POLICIES_NAMESPACE` | No | Overrides `policies_namespace` |
 | `ECO_CNF_CORE_UPGRADE_CGU_NAMESPACE` | No | Overrides `cgu_namespace` |
 | `ECO_CNF_CORE_UPGRADE_WORKER_MCPS` | No | Comma-separated, overrides `worker_mcps` |

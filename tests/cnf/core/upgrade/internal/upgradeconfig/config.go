@@ -35,8 +35,8 @@ type UpgradeConfig struct {
 	SpokeKubeConfig string `envconfig:"ECO_CNF_CORE_UPGRADE_SPOKE_KUBECONFIG"`
 	// TargetVersion is the release the upgrade lands on, e.g. 5.0.1.
 	TargetVersion string `yaml:"target_version" envconfig:"ECO_CNF_CORE_UPGRADE_TARGET_VERSION"`
-	// PolicyPrefix is the common prefix of the rendered upgrade policies.
-	PolicyPrefix string `yaml:"policy_prefix" envconfig:"ECO_CNF_CORE_UPGRADE_POLICY_PREFIX"`
+	// PolicyNamePrefix is the common prefix of the rendered upgrade policies.
+	PolicyNamePrefix string `yaml:"policy_name_prefix" envconfig:"ECO_CNF_CORE_UPGRADE_POLICY_NAME_PREFIX"`
 	// PoliciesNamespace is the namespace the hub renders the upgrade policies into.
 	PoliciesNamespace string `yaml:"policies_namespace" envconfig:"ECO_CNF_CORE_UPGRADE_POLICIES_NAMESPACE"`
 	// CguNamespace is the namespace the upgrade CGUs are created in.
@@ -100,7 +100,7 @@ func (upgradeConfig *UpgradeConfig) VersionSuffix() string {
 // PolicyName returns the rendered name of a versioned upgrade policy, so the "ocp" component
 // of a 5.0.1 upgrade becomes core-upgrade-ocp-5-0.
 func (upgradeConfig *UpgradeConfig) PolicyName(component string) string {
-	return fmt.Sprintf("%s-%s-%s", upgradeConfig.PolicyPrefix, component, upgradeConfig.VersionSuffix())
+	return fmt.Sprintf("%s-%s-%s", upgradeConfig.PolicyNamePrefix, component, upgradeConfig.VersionSuffix())
 }
 
 // UpgradePolicies are the control plane upgrade policies, in the order TALM remediates them.
@@ -136,17 +136,17 @@ func (upgradeConfig *UpgradeConfig) UpgradeVersionLabel() string {
 
 // UpgradeCguName is the name of the control plane upgrade CGU.
 func (upgradeConfig *UpgradeConfig) UpgradeCguName() string {
-	return fmt.Sprintf("%s-%s", upgradeConfig.PolicyPrefix, upgradeConfig.VersionSuffix())
+	return fmt.Sprintf("%s-%s", upgradeConfig.PolicyNamePrefix, upgradeConfig.VersionSuffix())
 }
 
 // PrecacheCguName is the name of the pre-caching CGU.
 func (upgradeConfig *UpgradeConfig) PrecacheCguName() string {
-	return upgradeConfig.PolicyPrefix + "-precache"
+	return upgradeConfig.PolicyNamePrefix + "-precache"
 }
 
 // UpgradeFinishCguName is the name of the worker upgrade CGU.
 func (upgradeConfig *UpgradeConfig) UpgradeFinishCguName() string {
-	return upgradeConfig.PolicyPrefix + "-finish"
+	return upgradeConfig.PolicyNamePrefix + "-finish"
 }
 
 func readFile(upgradeConfig *UpgradeConfig, cfgFile string) error {

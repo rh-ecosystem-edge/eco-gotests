@@ -5,7 +5,7 @@
 # upgrade-version cluster label are derived from its major.minor, so 5.0.1 yields the
 # core-upgrade-*-5-0 policies and the upgrade-version-5-0 label.
 target_version: 5.0.1
-policy_prefix: core-upgrade
+policy_name_prefix: core-upgrade
 policies_namespace: ztp-policies
 cgu_namespace: default
 # One entry per worker MachineConfigPool the upgrade rolls, with the policy that unpauses

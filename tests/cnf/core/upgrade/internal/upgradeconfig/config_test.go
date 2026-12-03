@@ -16,7 +16,7 @@ func TestNewUpgradeConfigDefaults(t *testing.T) {
 
 	assert.NotNil(t, upgradeConfig)
 	assert.Equal(t, "5.0.1", upgradeConfig.TargetVersion)
-	assert.Equal(t, "core-upgrade", upgradeConfig.PolicyPrefix)
+	assert.Equal(t, "core-upgrade", upgradeConfig.PolicyNamePrefix)
 	assert.Equal(t, "ztp-policies", upgradeConfig.PoliciesNamespace)
 	assert.Equal(t, "default", upgradeConfig.CguNamespace)
 	assert.Equal(t, []string{"worker"}, upgradeConfig.WorkerMcps)
@@ -49,9 +49,9 @@ func TestVersionSuffix(t *testing.T) {
 
 func TestDerivedNames(t *testing.T) {
 	upgradeConfig := &UpgradeConfig{
-		TargetVersion:  "5.0.1",
-		PolicyPrefix:   "core-upgrade",
-		WorkerPolicies: []string{"core-upgrade-workers-1", "core-upgrade-workers-2"},
+		TargetVersion:    "5.0.1",
+		PolicyNamePrefix: "core-upgrade",
+		WorkerPolicies:   []string{"core-upgrade-workers-1", "core-upgrade-workers-2"},
 	}
 
 	assert.Equal(t, "core-upgrade-ocp-5-0", upgradeConfig.PolicyName("ocp"))
