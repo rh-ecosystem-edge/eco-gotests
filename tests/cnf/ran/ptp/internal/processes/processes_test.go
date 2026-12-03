@@ -17,8 +17,9 @@ func TestPtp4lConfigSupport(t *testing.T) {
 		ptpVersion string
 		wantError  bool
 	}{
-		{name: "version before config labels", ptpVersion: "4.20.0-0"},
-		{name: "version with config labels", ptpVersion: "4.21.0-0", wantError: true},
+		{name: "version before config labels", ptpVersion: "4.19.0-0"},
+		{name: "version with config labels", ptpVersion: "4.20.0-0", wantError: true},
+		{name: "next version with config labels", ptpVersion: "4.21.0-0", wantError: true},
 		{name: "version after config labels", ptpVersion: "4.22.0-0", wantError: true},
 	}
 
