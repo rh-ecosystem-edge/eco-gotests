@@ -37,6 +37,7 @@ type imageCacheMonitor struct {
 	abandoned     bool
 	dropped       []policyTransition
 	transitions   []policyTransition
+	watchGaps     []time.Time
 }
 
 // startImageCacheMonitor captures initial spoke-node image inventories and starts an independent observation worker.
@@ -132,7 +133,12 @@ func (monitor *imageCacheMonitor) abandon(reason string) {
 func (monitor *imageCacheMonitor) enqueue(event policyTransition) {
 	monitor.mutex.Lock()
 
-	monitor.transitions = append(monitor.transitions, event)
+	switch event.Status {
+	case "observed":
+		monitor.transitions = append(monitor.transitions, event)
+	case "gap":
+		monitor.watchGaps = append(monitor.watchGaps, event.ObservedAt)
+	}
 
 	if monitor.abandoned {
 		monitor.dropped = append(monitor.dropped, event)
@@ -154,14 +160,28 @@ func (monitor *imageCacheMonitor) enqueue(event policyTransition) {
 	}
 }
 
-// crossesTransition reports whether another observed or missed boundary occurred before capturedAt.
+// crossesTransition reports whether another observed boundary occurred before capturedAt.
 // It identifies snapshots that cannot be attributed to only event's policy.
 func (monitor *imageCacheMonitor) crossesTransition(event policyTransition, capturedAt time.Time) bool {
 	monitor.mutex.Lock()
 	defer monitor.mutex.Unlock()
 
 	for _, next := range monitor.transitions {
-		if next.Status != "skipped" && next.ObservedAt.After(event.ObservedAt) && !next.ObservedAt.After(capturedAt) {
+		if next.Status == "observed" && next.ObservedAt.After(event.ObservedAt) && !next.ObservedAt.After(capturedAt) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// crossesWatchGap reports whether a watch gap occurred between two image snapshots.
+func (monitor *imageCacheMonitor) crossesWatchGap(from, to time.Time) bool {
+	monitor.mutex.Lock()
+	defer monitor.mutex.Unlock()
+
+	for _, gap := range monitor.watchGaps {
+		if !gap.Before(from) && !gap.After(to) {
 			return true
 		}
 	}
@@ -234,7 +254,7 @@ func (monitor *imageCacheMonitor) recordUnobserved(event policyTransition) {
 	for _, node := range monitor.nodes {
 		monitor.results = append(monitor.results, ImageCacheObservation{
 			Cluster: monitor.cluster, CGU: event.CGU, Policy: event.Policy, Node: node.Name,
-			Status: status, Confidence: "unknown", PolicyObserved: event.ObservedAt, Error: event.Reason,
+			Status: status, Confidence: "unknown", ObservationRecorded: &event.ObservedAt, Error: event.Reason,
 		})
 
 		if status == "unknown" {
@@ -320,6 +340,7 @@ func (monitor *imageCacheMonitor) compareAndRecord(
 	before, found := monitor.baselines[snapshot.Node]
 
 	overlaps := monitor.crossesTransition(event, snapshot.CapturedAt)
+	watchGap := found && monitor.crossesWatchGap(before.CapturedAt, snapshot.CapturedAt)
 
 	var comparisonErr error
 	if found {
@@ -342,6 +363,8 @@ func (monitor *imageCacheMonitor) compareAndRecord(
 		monitor.markUnknown(observation, comparisonErr)
 	case overlaps:
 		monitor.markUnknown(observation, fmt.Errorf("snapshot overlaps a later policy transition"))
+	case watchGap:
+		monitor.markUnknown(observation, fmt.Errorf("comparison spans a policy watch gap"))
 	case monitor.gaps[snapshot.Node]:
 		monitor.markUnknown(observation, fmt.Errorf("comparison spans one or more missed image observations"))
 	}
@@ -351,7 +374,7 @@ func (monitor *imageCacheMonitor) compareAndRecord(
 	}
 
 	monitor.baselines[snapshot.Node] = snapshot
-	monitor.gaps[snapshot.Node] = overlaps
+	monitor.gaps[snapshot.Node] = overlaps || watchGap
 	monitor.saveObservationSnapshot(observation, snapshot)
 }
 

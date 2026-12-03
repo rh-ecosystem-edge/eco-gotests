@@ -32,6 +32,7 @@ type rebootMonitor struct {
 	baselines        map[string]nodeBootSnapshot
 	initialBaselines map[string]nodeBootSnapshot
 	gaps             map[string]bool
+	overlaps         map[string]*rebootOverlap
 	events           chan rebootEvent
 	done             chan struct{}
 	cancel           context.CancelFunc
@@ -86,7 +87,7 @@ func startRebootMonitor(ctx context.Context, spoke *clients.Settings, cluster st
 // enqueue submits a policy transition and preserves dropped events as unknown if the queue is full.
 func (monitor *rebootMonitor) enqueue(event policyTransition) {
 	monitor.mutex.Lock()
-	if event.Status != "skipped" {
+	if event.Status == "observed" {
 		monitor.transitions = append(monitor.transitions, event)
 	}
 
@@ -189,10 +190,11 @@ func (monitor *rebootMonitor) recordUnobserved(event policyTransition) {
 	for _, node := range monitor.nodes {
 		monitor.results = append(monitor.results, RebootObservation{
 			Cluster: monitor.cluster, CGU: event.CGU, Policy: event.Policy, Node: node.Name,
-			Status: event.Status, Confidence: "unknown", PolicyObserved: event.ObservedAt, Error: event.Reason,
+			Status: event.Status, Confidence: "unknown", ObservationRecorded: &event.ObservedAt, Error: event.Reason,
 		})
 
 		if event.Status == "unknown" {
+			delete(monitor.overlaps, node.Name)
 			monitor.markGap(node.Name)
 		}
 	}
@@ -232,18 +234,10 @@ func (monitor *rebootMonitor) recordSnapshots(event policyTransition, snapshots 
 			observation.Error = result.err.Error()
 			monitor.notice(fmt.Sprintf("Reboot count for node %s, CGU %s, policy %s is unknown: %v",
 				node.Name, event.CGU, event.Policy, result.err))
+			delete(monitor.overlaps, node.Name)
 			monitor.markGap(node.Name)
-		case monitor.crossesTransition(event, result.snapshot.CapturedAt):
-			monitor.markIncompleteSnapshot(&observation, result.snapshot, "capture overlaps a later policy transition")
-			monitor.baselines[node.Name] = result.snapshot
-			monitor.markGap(node.Name)
-		case monitor.gaps[node.Name] || monitor.crossesWatchGap(before.CapturedAt, result.snapshot.CapturedAt):
-			monitor.markIncompleteSnapshot(&observation, result.snapshot, "comparison spans a missed or overlapping observation")
-			monitor.baselines[node.Name] = result.snapshot
-			delete(monitor.gaps, node.Name)
 		default:
-			monitor.applySnapshot(&observation, before, result.snapshot)
-			monitor.baselines[node.Name] = result.snapshot
+			monitor.processRebootSnapshot(&observation, event, before, result.snapshot)
 		}
 
 		monitor.results = append(monitor.results, observation)
@@ -296,18 +290,20 @@ func (monitor *rebootMonitor) markIncompleteSnapshot(
 		observation.Node, observation.CGU, observation.Policy, reason))
 }
 
-// crossesTransition reports whether a later observed boundary preceded the completion of this node snapshot.
-func (monitor *rebootMonitor) crossesTransition(event policyTransition, capturedAt time.Time) bool {
+// latestTransition returns the latest observed boundary after event and no later than capturedAt.
+func (monitor *rebootMonitor) latestTransition(event policyTransition, capturedAt time.Time) time.Time {
 	monitor.mutex.Lock()
 	defer monitor.mutex.Unlock()
 
+	var latest time.Time
 	for _, next := range monitor.transitions {
-		if next.ObservedAt.After(event.ObservedAt) && !next.ObservedAt.After(capturedAt) {
-			return true
+		if next.Status == "observed" && next.ObservedAt.After(event.ObservedAt) &&
+			!next.ObservedAt.After(capturedAt) && next.ObservedAt.After(latest) {
+			latest = next.ObservedAt
 		}
 	}
 
-	return false
+	return latest
 }
 
 // crossesWatchGap reports whether a watch or queue gap occurred between two node snapshots.

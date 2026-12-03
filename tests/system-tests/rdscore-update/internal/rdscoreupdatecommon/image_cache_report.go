@@ -24,7 +24,8 @@ func (report imageCacheReport) String() string {
 		first := report[start]
 
 		for end < len(report) && report[end].Cluster == first.Cluster && report[end].CGU == first.CGU &&
-			report[end].Policy == first.Policy && report[end].PolicyObserved.Equal(first.PolicyObserved) {
+			report[end].Policy == first.Policy && report[end].PolicyObserved.Equal(first.PolicyObserved) &&
+			sameObservationTime(report[end].ObservationRecorded, first.ObservationRecorded) {
 			end++
 		}
 
@@ -38,8 +39,9 @@ func (report imageCacheReport) String() string {
 // writeImageCacheGroup appends a node summary and details for a nonempty group of one policy transition.
 func writeImageCacheGroup(output *strings.Builder, observations []ImageCacheObservation) {
 	first := observations[0]
-	fmt.Fprintf(output, "\nCluster: %s\nCGU: %s\nPolicy: %s\nTransition observed: %s\n",
-		first.Cluster, first.CGU, first.Policy, reportTime(first.PolicyObserved))
+	label, timestamp := observationTimestamp(first.PolicyObserved, first.ObservationRecorded)
+	fmt.Fprintf(output, "\nCluster: %s\nCGU: %s\nPolicy: %s\n%s: %s\n",
+		first.Cluster, first.CGU, first.Policy, label, timestamp)
 
 	writer := tabwriter.NewWriter(output, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(writer, "  NODE\tSTATUS\tCONFIDENCE\tIMAGES BEFORE\tIMAGES AFTER\tPINNED BEFORE\tPINNED AFTER")

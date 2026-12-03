@@ -138,8 +138,13 @@ The suite records a warning when more than one reboot is observed for a node aro
 stop the upgrade. A policy can advance before collection finishes, so per-policy attribution is approximate. Missing
 or rotated boot history, replaced nodes, and unobserved policy transitions are reported as unknown rather than zero.
 Watch gaps also mark affected reboot observations unknown. The test fails after the workflow if reboot observations
-are incomplete. Failed node captures and captures overlapping a later policy transition mark affected comparisons
-unknown until a fresh baseline is established; already-compliant skipped policies do not invalidate the baseline.
+are incomplete. Failed node captures mark affected comparisons unknown until a fresh baseline is established.
+When policy transitions overlap, the suite compares the retained boot history across the complete overlapping window.
+If no reboot is observed, each covered policy is reported as zero with approximate confidence. If reboots are observed,
+their combined count is reported for the window and per-policy counts remain unknown. A count above one is highlighted;
+unknown reboot observations still fail the test after the workflow. Skipped policies do not invalidate the baseline.
+When an uninterrupted watch shows TALM advancing past a policy in an unchanged remediation plan, the suite reports it as
+skipped without assuming why. A watch gap or a changed plan prevents this inference.
 When TALM explicitly reports that all clusters were already compliant and no remediation or watch gap was observed,
 the suite skips an unobserved policy in `status.managedPoliciesForUpgrade` even if it is absent from the prior-compliant
 list. Policies absent from both lists remain unknown. After a watch gap, a policy in both lists is unknown because its

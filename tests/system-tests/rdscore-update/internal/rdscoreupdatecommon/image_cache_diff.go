@@ -16,7 +16,8 @@ type ImageCacheObservation struct {
 	Status               string           `json:"status"`
 	Confidence           string           `json:"confidence"`
 	From                 *time.Time       `json:"snapshot_from,omitempty"`
-	PolicyObserved       time.Time        `json:"policy_transition_observed"`
+	PolicyObserved       time.Time        `json:"policy_transition_observed,omitzero"`
+	ObservationRecorded  *time.Time       `json:"observation_recorded,omitempty"`
 	To                   *time.Time       `json:"snapshot_to,omitempty"`
 	TotalBefore          *int             `json:"total_before,omitempty"`
 	TotalAfter           *int             `json:"total_after,omitempty"`

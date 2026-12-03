@@ -67,7 +67,8 @@ func writeRebootObservations(output *strings.Builder, observations []RebootObser
 		first := observations[start]
 
 		for end < len(observations) && observations[end].CGU == first.CGU &&
-			observations[end].Policy == first.Policy && observations[end].PolicyObserved.Equal(first.PolicyObserved) {
+			observations[end].Policy == first.Policy && observations[end].PolicyObserved.Equal(first.PolicyObserved) &&
+			sameObservationTime(observations[end].ObservationRecorded, first.ObservationRecorded) {
 			end++
 		}
 
@@ -80,8 +81,8 @@ func writeRebootObservations(output *strings.Builder, observations []RebootObser
 // The supplied observations must be nonempty and share the same CGU, policy and transition time.
 func writeRebootObservationGroup(output *strings.Builder, observations []RebootObservation) {
 	first := observations[0]
-	fmt.Fprintf(output, "\n  CGU: %s\n  Policy: %s\n  Transition observed: %s\n",
-		first.CGU, first.Policy, reportTime(first.PolicyObserved))
+	label, timestamp := observationTimestamp(first.PolicyObserved, first.ObservationRecorded)
+	fmt.Fprintf(output, "\n  CGU: %s\n  Policy: %s\n  %s: %s\n", first.CGU, first.Policy, label, timestamp)
 
 	writer := tabwriter.NewWriter(output, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(writer, "    NODE\tREBOOTS IN INTERVAL\tREBOOTS SINCE BASELINE\tSTATUS\tCONFIDENCE\t"+
@@ -107,6 +108,14 @@ func writeRebootObservationGroup(output *strings.Builder, observations []RebootO
 			details += "Since-baseline count unavailable: " + observation.RebootsSinceBaselineError
 		}
 
+		if observation.RebootsAcrossPolicies != nil {
+			if details != "" {
+				details += "; "
+			}
+
+			details += fmt.Sprintf("Reboots across overlapping policies: %d", *observation.RebootsAcrossPolicies)
+		}
+
 		if len(observation.BootIDs) > 0 {
 			if details != "" {
 				details += "; "
@@ -122,6 +131,24 @@ func writeRebootObservationGroup(output *strings.Builder, observations []RebootO
 
 	// The underlying strings.Builder cannot return a write error.
 	_ = writer.Flush()
+}
+
+// observationTimestamp distinguishes a policy transition from a synthetic observation recorded later.
+func observationTimestamp(transition time.Time, recorded *time.Time) (string, string) {
+	if recorded != nil {
+		return "Observation recorded", reportTime(*recorded)
+	}
+
+	return "Transition observed", reportTime(transition)
+}
+
+// sameObservationTime reports whether two optional recorded timestamps refer to the same observation.
+func sameObservationTime(first, second *time.Time) bool {
+	if first == nil || second == nil {
+		return first == nil && second == nil
+	}
+
+	return first.Equal(*second)
 }
 
 // reportTime formats a timestamp in UTC and returns a dash when no timestamp is available.
