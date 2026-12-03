@@ -29,6 +29,8 @@ agents:
           image: ghcr.io/rh-ecosystem-edge/eco-gotests-fullsend-code@sha256:0bdb03c73675d8817e31238f8cb662cd90800ab751868d577a37587180c46d3e
           skills:
               - skills/eco-gotests-validation
+          env:
+              runner: { GITHUB_SIGNED_COMMITS: "true" }
     - name: review
       runtime: codex
       model: openai/gpt-6.1-terra
@@ -44,6 +46,8 @@ agents:
           image: ghcr.io/rh-ecosystem-edge/eco-gotests-fullsend-code@sha256:0bdb03c73675d8817e31238f8cb662cd90800ab751868d577a37587180c46d3e
           skills:
               - skills/eco-gotests-validation
+          env:
+              runner: { GITHUB_SIGNED_COMMITS: "true" }
 allowed_remote_resources:
     - https://raw.githubusercontent.com/fullsend-ai/fullsend/
     - https://raw.githubusercontent.com/fullsend-ai/agents/
