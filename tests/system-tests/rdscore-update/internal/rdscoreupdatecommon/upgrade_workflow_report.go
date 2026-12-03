@@ -84,7 +84,8 @@ func writeRebootObservationGroup(output *strings.Builder, observations []RebootO
 		first.CGU, first.Policy, reportTime(first.PolicyObserved))
 
 	writer := tabwriter.NewWriter(output, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(writer, "    NODE\tREBOOTS\tSTATUS\tCONFIDENCE\tSNAPSHOT FROM\tSNAPSHOT TO\tDETAILS")
+	fmt.Fprintln(writer, "    NODE\tREBOOTS IN INTERVAL\tREBOOTS SINCE BASELINE\tSTATUS\tCONFIDENCE\t"+
+		"SNAPSHOT FROM\tSNAPSHOT TO\tDETAILS")
 
 	for _, observation := range observations {
 		count := "-"
@@ -92,7 +93,20 @@ func writeRebootObservationGroup(output *strings.Builder, observations []RebootO
 			count = strconv.Itoa(*observation.Count)
 		}
 
+		sinceBaseline := "-"
+		if observation.RebootsSinceBaseline != nil {
+			sinceBaseline = strconv.Itoa(*observation.RebootsSinceBaseline)
+		}
+
 		details := observation.Error
+		if observation.RebootsSinceBaselineError != "" {
+			if details != "" {
+				details += "; "
+			}
+
+			details += "Since-baseline count unavailable: " + observation.RebootsSinceBaselineError
+		}
+
 		if len(observation.BootIDs) > 0 {
 			if details != "" {
 				details += "; "
@@ -101,7 +115,7 @@ func writeRebootObservationGroup(output *strings.Builder, observations []RebootO
 			details += "Boot IDs: " + strings.Join(observation.BootIDs, ", ")
 		}
 
-		fmt.Fprintf(writer, "    %s\t%s\t%s\t%s\t%s\t%s\t%s\n", observation.Node, count,
+		fmt.Fprintf(writer, "    %s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", observation.Node, count, sinceBaseline,
 			strings.ToUpper(observation.Status), observation.Confidence, reportTime(observation.From),
 			reportTime(observation.To), details)
 	}

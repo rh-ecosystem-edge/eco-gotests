@@ -45,15 +45,19 @@ func TestWorkflowReportFormatting(t *testing.T) {
 		Cluster: "ecore", StartedAt: transition.Add(-time.Minute), FinishedAt: transition.Add(time.Minute),
 		CGUs: []cguWatchResult{{CGU: "ztp/upgrade", Status: "succeeded", Reason: "Completed"}},
 		Observations: []RebootObservation{
-			{CGU: "ztp/upgrade", Policy: "policy-a", Node: "node-a", Count: &zero, Status: "ok",
+			{CGU: "ztp/upgrade", Policy: "policy-a", Node: "node-a", Count: &zero,
+				RebootsSinceBaseline: &zero, Status: "ok",
 				Confidence: "approximate", PolicyObserved: transition, From: transition.Add(-time.Minute),
 				To: transition.Add(time.Second)},
-			{CGU: "ztp/upgrade", Policy: "policy-a", Node: "node-b", Count: &two, Status: "warning",
+			{CGU: "ztp/upgrade", Policy: "policy-a", Node: "node-b", Count: &two,
+				RebootsSinceBaseline: &two, Status: "warning",
 				Confidence: "approximate", PolicyObserved: transition, BootIDs: []string{"boot-a", "boot-b"}},
 			{CGU: "ztp/upgrade", Policy: "policy-b", Node: "node-a", Status: "skipped",
 				Confidence: "unknown", PolicyObserved: transition, Error: "policy was already compliant"},
-			{CGU: "ztp/upgrade", Policy: "policy-c", Node: "node-b", Status: "unknown",
-				Confidence: "unknown", PolicyObserved: transition, Error: "capture failed"},
+			{CGU: "ztp/upgrade", Policy: "policy-c", Node: "node-b", RebootsSinceBaseline: &two, Status: "unknown",
+				Confidence: "unknown", PolicyObserved: transition, Error: "comparison spans a missed observation"},
+			{CGU: "ztp/upgrade", Policy: "policy-c", Node: "node-c", Count: &zero, Status: "ok",
+				RebootsSinceBaselineError: "initial boot rotated", Confidence: "approximate", PolicyObserved: transition},
 		},
 		Notices: []string{"capture incomplete"}, ImageCacheEnabled: true,
 	}
@@ -61,17 +65,21 @@ func TestWorkflowReportFormatting(t *testing.T) {
 	entry := types.WrapEntryValue(report)
 	formatted := entry.String()
 	require.Contains(t, formatted, "Cluster: ecore")
+	require.Contains(t, formatted, "REBOOTS IN INTERVAL")
+	require.Contains(t, formatted, "REBOOTS SINCE BASELINE")
 	require.Contains(t, formatted, "ztp/upgrade: succeeded")
 	require.Contains(t, formatted, "Reason: Completed")
 	require.Equal(t, 1, strings.Count(formatted, "Policy: policy-a"))
 	require.Contains(t, formatted, "Transition observed: 2026-12-02T16:00:52.77830399Z")
-	require.Regexp(t, `node-a\s+0\s+OK\s+approximate`, formatted)
-	require.Regexp(t, `node-b\s+2\s+WARNING\s+approximate`, formatted)
-	require.Regexp(t, `node-a\s+-\s+SKIPPED\s+unknown`, formatted)
-	require.Regexp(t, `node-b\s+-\s+UNKNOWN\s+unknown`, formatted)
+	require.Regexp(t, `node-a\s+0\s+0\s+OK\s+approximate`, formatted)
+	require.Regexp(t, `node-b\s+2\s+2\s+WARNING\s+approximate`, formatted)
+	require.Regexp(t, `node-a\s+-\s+-\s+SKIPPED\s+unknown`, formatted)
+	require.Regexp(t, `node-b\s+-\s+2\s+UNKNOWN\s+unknown`, formatted)
+	require.Regexp(t, `node-c\s+0\s+-\s+OK\s+approximate`, formatted)
 	require.Contains(t, formatted, "Boot IDs: boot-a, boot-b")
 	require.Contains(t, formatted, "policy was already compliant")
-	require.Contains(t, formatted, "capture failed")
+	require.Contains(t, formatted, "comparison spans a missed observation")
+	require.Contains(t, formatted, "Since-baseline count unavailable: initial boot rotated")
 	require.Contains(t, formatted, "capture incomplete")
 
 	encoded, err := json.Marshal(entry)
@@ -415,6 +423,71 @@ func TestRebootWatchGap(t *testing.T) {
 	monitor.recordSnapshots(transition, map[string]nodeBootResult{"node-a": {snapshot: after}})
 	require.Equal(t, "ok", monitor.results[3].Status)
 	require.Equal(t, 0, *monitor.results[3].Count)
+}
+
+// TestRebootsSinceBaseline tracks cumulative counts independently of policy attribution across a watch gap.
+func TestRebootsSinceBaseline(t *testing.T) {
+	start := time.Now().UTC()
+	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "node-uid"}}
+	baseline := nodeBootSnapshot{Node: node.Name, UID: node.UID, BootID: "boot-a",
+		BootIDs: []string{"boot-a"}, CapturedAt: start}
+	monitor := &rebootMonitor{nodes: []corev1.Node{node},
+		baselines:        map[string]nodeBootSnapshot{node.Name: baseline},
+		initialBaselines: map[string]nodeBootSnapshot{node.Name: baseline}, gaps: make(map[string]bool)}
+
+	event := policyTransition{CGU: "default/upgrade", Policy: "policy-a", ObservedAt: start.Add(time.Second)}
+	snapshot := baseline
+	snapshot.CapturedAt = start.Add(2 * time.Second)
+	monitor.recordSnapshots(event, map[string]nodeBootResult{node.Name: {snapshot: snapshot}})
+	require.Equal(t, 0, *monitor.results[0].Count)
+	require.Equal(t, 0, *monitor.results[0].RebootsSinceBaseline)
+
+	monitor.recordUnobserved(policyTransition{CGU: event.CGU, Policy: "watch-gap", Status: "gap"})
+	require.Nil(t, monitor.results[1].RebootsSinceBaseline)
+
+	event.Policy, event.ObservedAt = "policy-b", start.Add(3*time.Second)
+	snapshot.BootID, snapshot.BootIDs = "boot-b", []string{"boot-a", "boot-b"}
+	snapshot.CapturedAt = start.Add(4 * time.Second)
+	monitor.recordSnapshots(event, map[string]nodeBootResult{node.Name: {snapshot: snapshot}})
+	require.Equal(t, "unknown", monitor.results[2].Status)
+	require.Nil(t, monitor.results[2].Count)
+	require.Equal(t, 1, *monitor.results[2].RebootsSinceBaseline)
+
+	event.Policy, event.ObservedAt = "policy-c", start.Add(5*time.Second)
+	snapshot.CapturedAt = start.Add(6 * time.Second)
+	monitor.recordSnapshots(event, map[string]nodeBootResult{node.Name: {snapshot: snapshot}})
+	require.Equal(t, 0, *monitor.results[3].Count)
+	require.Equal(t, 1, *monitor.results[3].RebootsSinceBaseline)
+
+	event.Policy, event.ObservedAt = "policy-d", start.Add(7*time.Second)
+	snapshot.BootID, snapshot.BootIDs = "boot-c", []string{"boot-a", "boot-b", "boot-c"}
+	snapshot.CapturedAt = start.Add(8 * time.Second)
+	monitor.recordSnapshots(event, map[string]nodeBootResult{node.Name: {snapshot: snapshot}})
+	require.Equal(t, 1, *monitor.results[4].Count)
+	require.Equal(t, 2, *monitor.results[4].RebootsSinceBaseline)
+
+	event.Policy, event.ObservedAt = "policy-e", start.Add(9*time.Second)
+	monitor.recordSnapshots(event, map[string]nodeBootResult{node.Name: {err: errors.New("capture failed")}})
+	require.Equal(t, "unknown", monitor.results[5].Status)
+	require.Nil(t, monitor.results[5].RebootsSinceBaseline)
+}
+
+// TestRebootsSinceBaselineUnavailable preserves interval counts when the initial boot is no longer retained.
+func TestRebootsSinceBaselineUnavailable(t *testing.T) {
+	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "node-uid"}}
+	initial := nodeBootSnapshot{Node: node.Name, UID: node.UID, BootID: "boot-a"}
+	previous := nodeBootSnapshot{Node: node.Name, UID: node.UID, BootID: "boot-b"}
+	current := nodeBootSnapshot{Node: node.Name, UID: node.UID, BootID: "boot-b", BootIDs: []string{"boot-b"}}
+	monitor := &rebootMonitor{nodes: []corev1.Node{node},
+		baselines:        map[string]nodeBootSnapshot{node.Name: previous},
+		initialBaselines: map[string]nodeBootSnapshot{node.Name: initial}}
+
+	monitor.recordSnapshots(policyTransition{Policy: "policy-a"},
+		map[string]nodeBootResult{node.Name: {snapshot: current}})
+	require.Equal(t, "ok", monitor.results[0].Status)
+	require.Equal(t, 0, *monitor.results[0].Count)
+	require.Nil(t, monitor.results[0].RebootsSinceBaseline)
+	require.Contains(t, monitor.results[0].RebootsSinceBaselineError, "baseline boot is missing")
 }
 
 // TestRebootWatchGapQueueOverflow checks that a dropped gap is still reported as unknown.

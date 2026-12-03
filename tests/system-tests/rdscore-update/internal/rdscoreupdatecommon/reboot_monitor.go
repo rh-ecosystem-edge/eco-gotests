@@ -3,6 +3,7 @@ package rdscoreupdatecommon
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -25,20 +26,21 @@ type rebootEvent struct {
 }
 
 type rebootMonitor struct {
-	cluster     string
-	spoke       *clients.Settings
-	nodes       []corev1.Node
-	baselines   map[string]nodeBootSnapshot
-	gaps        map[string]bool
-	events      chan rebootEvent
-	done        chan struct{}
-	cancel      context.CancelFunc
-	results     []RebootObservation
-	mutex       sync.Mutex
-	notices     []string
-	watchGaps   []time.Time
-	transitions []policyTransition
-	dropped     []policyTransition
+	cluster          string
+	spoke            *clients.Settings
+	nodes            []corev1.Node
+	baselines        map[string]nodeBootSnapshot
+	initialBaselines map[string]nodeBootSnapshot
+	gaps             map[string]bool
+	events           chan rebootEvent
+	done             chan struct{}
+	cancel           context.CancelFunc
+	results          []RebootObservation
+	mutex            sync.Mutex
+	notices          []string
+	watchGaps        []time.Time
+	transitions      []policyTransition
+	dropped          []policyTransition
 }
 
 // startRebootMonitor captures boot baselines for all spoke nodes and starts a background observation worker.
@@ -61,14 +63,16 @@ func startRebootMonitor(ctx context.Context, spoke *clients.Settings, cluster st
 			return nil, fmt.Errorf("reboot baseline for node %q: %w", node.Name, result.err)
 		}
 
-		klog.V(90).Infof("Recorded reboot baseline for node %q on spoke %q", node.Name, cluster)
+		klog.Infof("Recorded reboot baseline for node %q on spoke %q: 0 reboots observed since baseline",
+			node.Name, cluster)
 
 		baselines[node.Name] = result.snapshot
 	}
 
 	monitorCtx, monitorCancel := context.WithCancel(ctx)
 	monitor := &rebootMonitor{
-		cluster: cluster, spoke: spoke, nodes: nodes, baselines: baselines, gaps: make(map[string]bool),
+		cluster: cluster, spoke: spoke, nodes: nodes, baselines: baselines, initialBaselines: maps.Clone(baselines),
+		gaps:   make(map[string]bool),
 		events: make(chan rebootEvent, 4096), done: make(chan struct{}), cancel: monitorCancel,
 	}
 
@@ -217,6 +221,10 @@ func (monitor *rebootMonitor) recordSnapshots(event policyTransition, snapshots 
 			Status: "ok", Confidence: "approximate", From: before.CapturedAt, PolicyObserved: event.ObservedAt,
 		}
 
+		if result.err == nil {
+			monitor.recordRebootsSinceBaseline(&observation, result.snapshot)
+		}
+
 		switch {
 		case result.err != nil:
 			observation.Status = "unknown"
@@ -240,6 +248,32 @@ func (monitor *rebootMonitor) recordSnapshots(event policyTransition, snapshots 
 
 		monitor.results = append(monitor.results, observation)
 	}
+}
+
+// recordRebootsSinceBaseline counts observed reboots from the initial node baseline to snapshot.
+// It records an unavailable count when the original node or its baseline boot history is no longer available.
+func (monitor *rebootMonitor) recordRebootsSinceBaseline(observation *RebootObservation, snapshot nodeBootSnapshot) {
+	baseline, found := monitor.initialBaselines[observation.Node]
+	if !found {
+		observation.RebootsSinceBaselineError = "initial reboot baseline is unavailable"
+		klog.Warningf("Cannot determine reboots since baseline for node %q: %s",
+			observation.Node, observation.RebootsSinceBaselineError)
+
+		return
+	}
+
+	count, err := countNodeReboots(baseline, snapshot)
+	if err != nil {
+		observation.RebootsSinceBaselineError = err.Error()
+		klog.Warningf("Cannot determine reboots since baseline for node %q, CGU %q, policy %q: %v",
+			observation.Node, observation.CGU, observation.Policy, err)
+
+		return
+	}
+
+	observation.RebootsSinceBaseline = &count
+	klog.Infof("Node %q has %d observed reboots since baseline at %s (CGU %q, policy %q)",
+		observation.Node, count, snapshot.CapturedAt.UTC().Format(time.RFC3339Nano), observation.CGU, observation.Policy)
 }
 
 // markGap records that nodeName needs a new baseline before policy-specific counts can resume.

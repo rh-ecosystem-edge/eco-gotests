@@ -148,8 +148,12 @@ If that wait times out, the final observation is skipped and the test reports th
 The results are logged, attached to the Ginkgo JUnit report, and saved in a unique
 `rdscore-update-reboots-*.json` file under `ECO_REPORTS_DUMP_DIR`. The log and Ginkgo report group reboot observations
 by CGU and policy, showing each node's count, status, confidence, capture times, and any explanation. A dash means the
-count or timestamp is unavailable. The suite reports incomplete observations after the
-configured CGUs finish. The custom reportxml output does not include the structured reboot observations.
+count or timestamp is unavailable. The interval count is the number of reboots observed between the node's snapshots:
+zero means none were observed, one is shown as one, and more than one is highlighted. The since-baseline count shows
+reboots observed from the initial snapshot up to the latest snapshot; it is not a node lifetime count. If the initial
+boot is no longer retained or the node was replaced, the since-baseline count is unavailable. The suite reports
+incomplete observations after the configured CGUs finish. The custom reportxml output does not include the structured
+reboot observations.
 
 Image cache monitoring is disabled by default. When enabled, the suite collects `crictl images -o json` from each spoke
 node before the first CGU, after observed policy transitions, and at the end of the workflow. It compares image IDs,
