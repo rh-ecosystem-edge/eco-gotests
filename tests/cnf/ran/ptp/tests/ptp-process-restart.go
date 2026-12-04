@@ -208,7 +208,7 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 					"Failed to wait for holdover timeout to be reset to original values")
 			})
 
-			By("waiting for the new holdover timeout to show up in the metrics")
+			By("waiting for the new holdover timeout to show up in the metrics (logs for hardwareconfig)")
 
 			err = profiles.WaitForHoldOverTimeouts(
 				RANConfig.Spoke1APIClient, prometheusAPI, nodeInfo.Name, nodeInfo.Profiles, 180, setSince,
@@ -280,7 +280,7 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 				RANConfig.Spoke1APIClient, nodeInfo.Profiles, oldHoldovers)
 			Expect(err).ToNot(HaveOccurred(), "Failed to reset holdover timeout for profiles on node %s", nodeInfo.Name)
 
-			By("waiting for the old holdover timeout to show up in the metrics")
+			By("waiting for the old holdover timeout to show up in the metrics (logs for hardwareconfig)")
 
 			err = profiles.WaitForOldHoldOverTimeouts(
 				RANConfig.Spoke1APIClient, prometheusAPI, nodeInfo.Name, nodeInfo.Profiles, oldHoldovers,
@@ -340,7 +340,7 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 					"Failed to wait for holdover timeout to be reset to original values")
 			})
 
-			By("waiting for the new holdover timeout to show up in the metrics")
+			By("waiting for the new holdover timeout to show up in the metrics (logs for hardwareconfig)")
 
 			err = profiles.WaitForHoldOverTimeouts(
 				RANConfig.Spoke1APIClient, prometheusAPI, nodeInfo.Name, nodeInfo.Profiles, 180, setSince,

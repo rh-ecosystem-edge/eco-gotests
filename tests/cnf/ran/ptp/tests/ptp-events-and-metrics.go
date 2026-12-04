@@ -209,7 +209,7 @@ var _ = Describe("PTP Events and Metrics", Label(tsparams.LabelEventsAndMetrics)
 					"Failed to wait for holdover timeout to be reset to original values")
 			})
 
-			By("waiting for the new holdover timeout to show up in the metrics")
+			By("waiting for the new holdover timeout to show up in the metrics (logs for hardwareconfig)")
 
 			err = profiles.WaitForHoldOverTimeouts(
 				RANConfig.Spoke1APIClient, prometheusAPI, nodeInfo.Name, holdoverProfiles, 60, setSince,
