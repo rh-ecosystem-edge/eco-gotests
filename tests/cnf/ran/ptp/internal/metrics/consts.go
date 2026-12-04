@@ -107,6 +107,8 @@ const (
 	// ThresholdHoldoverTimeout is the time a clock stays in holdover before transitioning to freerun after losing
 	// connection to a time source.
 	ThresholdHoldoverTimeout PtpThresholdType = "HoldOverTimeout"
+	// ThresholdLocalHoldoverTimeout is the DPLL-local holdover duration published on GNR-D HardwareConfig stacks.
+	ThresholdLocalHoldoverTimeout PtpThresholdType = "LocalHoldoverTimeout"
 	// ThresholdMaxOffset is the maximum offset allowed before the clock enters holdover. This is usually a positive
 	// value.
 	ThresholdMaxOffset PtpThresholdType = "MaxOffsetThreshold"

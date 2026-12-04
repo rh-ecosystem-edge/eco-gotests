@@ -315,6 +315,10 @@ func buildActualThresholds(
 		switch PtpThresholdType(threshold) {
 		case ThresholdHoldoverTimeout:
 			existing.HoldOverTimeout = convertSampleValueToInt64(sample.Value)
+		case ThresholdLocalHoldoverTimeout:
+			if existing.HoldOverTimeout == 0 {
+				existing.HoldOverTimeout = convertSampleValueToInt64(sample.Value)
+			}
 		case ThresholdMaxOffset:
 			existing.MaxOffsetThreshold = convertSampleValueToInt64(sample.Value)
 		case ThresholdMinOffset:
