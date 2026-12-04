@@ -70,7 +70,7 @@ In order to enable k8reporter the following needs to be done:
 * Generation XML reports
 
 We use reportxml library for generating compatible xml reports. 
-The reporter is enabled by default and stores reports under REPORTS_DUMP_DIR directory.
+The reporter is enabled by default and stores reports under `ECO_REPORTS_DUMP_DIR` directory.
 To disable `reportxml`, set `ECO_ENABLE_REPORT` to `false`.
 > export ECO_ENABLE_REPORT=false
 
