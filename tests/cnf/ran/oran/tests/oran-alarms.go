@@ -308,7 +308,10 @@ var _ = Describe("ORAN Alarms Tests", Label(tsparams.LabelPostProvision, tsparam
 		subscription, err := alarmsClient.CreateSubscription(oranapi.AlarmSubscriptionInfo{
 			ConsumerSubscriptionId: &subscriptionID,
 			Callback:               mocksmo.ObserverCallbackURL(mockSMOBaseURL, subscriptionID.String()),
-			Filter:                 ptr.To(oranapi.AlarmSubscriptionFilterNEW),
+			// Subscription filters are exclusionary: CLEAR means all event types except CLEAR, i.e. NEW,
+			// are sent. Using NEW here would send only non-NEW events and rely on CLEAR events generated
+			// when the alerts expire.
+			Filter: ptr.To(oranapi.AlarmSubscriptionFilterCLEAR),
 		})
 		Expect(err).ToNot(HaveOccurred(), "Failed to create test subscription")
 
