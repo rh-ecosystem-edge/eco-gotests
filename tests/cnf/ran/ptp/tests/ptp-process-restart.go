@@ -185,7 +185,12 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 				RANConfig.Spoke1APIClient, nodeInfo.Profiles, 180)
 			Expect(err).ToNot(HaveOccurred(), "Failed to set holdover timeout for profiles on node %s", nodeInfo.Name)
 
+			holdoverRestored := false
 			DeferCleanup(func() {
+				if holdoverRestored {
+					return
+				}
+
 				By("resetting the holdover timeout for all profiles on the node")
 
 				resetSince, resetErr := profiles.ResetHoldOverTimeouts(
@@ -280,6 +285,8 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 				RANConfig.Spoke1APIClient, prometheusAPI, nodeInfo.Name, nodeInfo.Profiles, oldHoldovers,
 				resetSince, 5*time.Minute, RANConfig.Spoke1OperatorVersions[ranparam.PTP])
 			Expect(err).ToNot(HaveOccurred(), "Failed to wait for old holdover timeout to be set after 5 minutes")
+
+			holdoverRestored = true
 		}
 
 		if !testRanAtLeastOnce {
@@ -309,7 +316,12 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 				RANConfig.Spoke1APIClient, nodeInfo.Profiles, 180)
 			Expect(err).ToNot(HaveOccurred(), "Failed to set holdover timeout for profiles on node %s", nodeInfo.Name)
 
+			holdoverRestored := false
 			DeferCleanup(func() {
+				if holdoverRestored {
+					return
+				}
+
 				By("resetting the holdover timeout for all profiles on the node")
 
 				resetSince, resetErr := profiles.ResetHoldOverTimeouts(
@@ -440,6 +452,8 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 				RANConfig.Spoke1APIClient, prometheusAPI, nodeInfo.Name, nodeInfo.Profiles, oldHoldovers,
 				resetSince, 5*time.Minute, RANConfig.Spoke1OperatorVersions[ranparam.PTP])
 			Expect(err).ToNot(HaveOccurred(), "Failed to wait for holdover timeout to be reset to original values")
+
+			holdoverRestored = true
 		}
 
 		if !testRanAtLeastOnce {

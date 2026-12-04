@@ -79,6 +79,25 @@ func TestHoldoverProfilesForChangePrefersHardwareConfigReceivers(t *testing.T) {
 	assert.Equal(t, []*ProfileInfo{receiver}, selected)
 }
 
+func TestHoldoverProfilesForChangeRedirectsHardwareConfigTransmitter(t *testing.T) {
+	t.Parallel()
+
+	hardwareConfig := &ptp.HardwareConfigBuilder{}
+	transmitter := &ProfileInfo{
+		ProfileType:    ProfileTypeTBCTransmitter,
+		Reference:      ProfileReference{ProfileName: "00-bc-tt"},
+		HardwareConfig: hardwareConfig,
+	}
+	receiver := &ProfileInfo{
+		ProfileType:    ProfileTypeTBCReceiver,
+		Reference:      ProfileReference{ProfileName: "01-bc-tr"},
+		HardwareConfig: hardwareConfig,
+	}
+
+	selected := HoldoverProfilesForChange(transmitter, []*ProfileInfo{transmitter, receiver})
+	assert.Equal(t, []*ProfileInfo{receiver}, selected)
+}
+
 func TestHoldoverProfilesForChangeKeepsPreferredWithoutHardwareConfigPeers(t *testing.T) {
 	t.Parallel()
 

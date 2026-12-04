@@ -189,6 +189,25 @@ var _ = Describe("PTP Events and Metrics", Label(tsparams.LabelEventsAndMetrics)
 				RANConfig.Spoke1APIClient, holdoverProfiles, 60)
 			Expect(err).ToNot(HaveOccurred(), "Failed to set holdover timeout")
 
+			holdoverRestored := false
+			DeferCleanup(func() {
+				if holdoverRestored {
+					return
+				}
+
+				By("resetting the holdover timeout after failure")
+
+				resetSince, resetErr := profiles.ResetHoldOverTimeouts(
+					RANConfig.Spoke1APIClient, holdoverProfiles, oldHoldovers)
+				Expect(resetErr).ToNot(HaveOccurred(), "Failed to reset holdover timeout")
+
+				resetErr = profiles.WaitForOldHoldOverTimeouts(
+					RANConfig.Spoke1APIClient, prometheusAPI, nodeInfo.Name, holdoverProfiles, oldHoldovers,
+					resetSince, 5*time.Minute, RANConfig.Spoke1OperatorVersions[ranparam.PTP])
+				Expect(resetErr).ToNot(HaveOccurred(),
+					"Failed to wait for holdover timeout to be reset to original values")
+			})
+
 			By("waiting for the new holdover timeout to show up in the metrics")
 
 			err = profiles.WaitForHoldOverTimeouts(
@@ -208,6 +227,8 @@ var _ = Describe("PTP Events and Metrics", Label(tsparams.LabelEventsAndMetrics)
 				RANConfig.Spoke1APIClient, prometheusAPI, nodeInfo.Name, holdoverProfiles, oldHoldovers,
 				resetSince, 5*time.Minute, RANConfig.Spoke1OperatorVersions[ranparam.PTP])
 			Expect(err).ToNot(HaveOccurred(), "Failed to wait for holdover timeout to be reset to original values")
+
+			holdoverRestored = true
 
 			By("ensuring the process status is UP for both phc2sys and ptp4l")
 

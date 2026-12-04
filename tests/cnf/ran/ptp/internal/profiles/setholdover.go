@@ -43,15 +43,15 @@ func (h HoldOverMap) String() string {
 }
 
 // HoldoverProfilesForChange returns the profiles whose holdover timeout should be mutated for a
-// config-change probe. When preferred has no HardwareConfig but the node has HC-backed receivers that
-// publish LocalHoldoverTimeout, those receivers are used so GNR-D T-BC selections such as
-// ptp4l.0.config (often the transmitter) still drive a real holdover change.
+// config-change probe. HC receivers that publish LocalHoldoverTimeout are preferred. When preferred is
+// an HC transmitter (or any non-receiver), sibling HC receivers are selected so GNR-D T-BC picks such as
+// ptp4l.0.config still drive an observable holdover change.
 func HoldoverProfilesForChange(preferred *ProfileInfo, nodeProfiles []*ProfileInfo) []*ProfileInfo {
 	if preferred == nil {
 		return nil
 	}
 
-	if usesHardwareConfigHoldover(preferred) {
+	if isHardwareConfigHoldoverReceiver(preferred) {
 		return []*ProfileInfo{preferred}
 	}
 
@@ -83,6 +83,17 @@ func SetHoldOverTimeouts(
 	oldHoldovers := make(HoldOverMap, len(profiles))
 	hwOriginals := make(map[*ptp.HardwareConfigBuilder]*int64)
 
+	fail := func(err error) (HoldOverMap, time.Time, error) {
+		if len(oldHoldovers) > 0 {
+			if _, resetErr := ResetHoldOverTimeouts(client, profiles, oldHoldovers); resetErr != nil {
+				klog.V(tsparams.LogLevel).Infof(
+					"failed to roll back holdover changes after set error: %v", resetErr)
+			}
+		}
+
+		return nil, since, err
+	}
+
 	for _, profile := range profiles {
 		if usesHardwareConfigHoldover(profile) {
 			if original, ok := hwOriginals[profile.HardwareConfig]; ok {
@@ -93,8 +104,8 @@ func SetHoldOverTimeouts(
 
 			settings, err := GetHoldoverHardwareConfigSettings(profile.HardwareConfig)
 			if err != nil {
-				return nil, since, fmt.Errorf("failed to read HardwareConfig holdover for profile %s: %w",
-					profile.Reference.ProfileName, err)
+				return fail(fmt.Errorf("failed to read HardwareConfig holdover for profile %s: %w",
+					profile.Reference.ProfileName, err))
 			}
 
 			original := int64(settings.LocalHoldoverTimeout)
@@ -105,8 +116,8 @@ func SetHoldOverTimeouts(
 			desired.LocalHoldoverTimeout = uint(holdoverTimeout)
 
 			if err = SetHoldoverHardwareConfigSettings(profile.HardwareConfig, desired); err != nil {
-				return nil, since, fmt.Errorf("failed to apply HardwareConfig holdover for profile %s: %w",
-					profile.Reference.ProfileName, err)
+				return fail(fmt.Errorf("failed to apply HardwareConfig holdover for profile %s: %w",
+					profile.Reference.ProfileName, err))
 			}
 
 			continue
@@ -114,13 +125,13 @@ func SetHoldOverTimeouts(
 
 		ptpConfig, err := profile.Reference.PullPtpConfig(client)
 		if err != nil {
-			return nil, since, fmt.Errorf("failed to pull PtpConfig for profile %s: %w", profile.Reference.ProfileName, err)
+			return fail(fmt.Errorf("failed to pull PtpConfig for profile %s: %w", profile.Reference.ProfileName, err))
 		}
 
 		profileIndex := profile.Reference.ProfileIndex
 		if profileIndex < 0 || profileIndex >= len(ptpConfig.Definition.Spec.Profile) {
-			return nil, since, fmt.Errorf("failed to reset profile %s at index %d: index out of bounds",
-				profile.Reference.ProfileName, profileIndex)
+			return fail(fmt.Errorf("failed to reset profile %s at index %d: index out of bounds",
+				profile.Reference.ProfileName, profileIndex))
 		}
 
 		if ptpConfig.Definition.Spec.Profile[profileIndex].PtpClockThreshold == nil {
@@ -135,7 +146,7 @@ func SetHoldOverTimeouts(
 
 		_, err = ptpConfig.Update()
 		if err != nil {
-			return nil, since, fmt.Errorf("failed to update PtpConfig for profile %s: %w", profile.Reference.ProfileName, err)
+			return fail(fmt.Errorf("failed to update PtpConfig for profile %s: %w", profile.Reference.ProfileName, err))
 		}
 	}
 
@@ -170,7 +181,13 @@ func WaitForHoldOverTimeouts(
 
 	metricProfiles := profilesPublishingHoldoverMetric(profiles)
 	if len(metricProfiles) == 0 {
-		return nil
+		if len(profiles) == 0 {
+			return nil
+		}
+
+		return fmt.Errorf(
+			"no profiles publish holdover timeout metrics among %d profiles on node %s",
+			len(profiles), nodeName)
 	}
 
 	expected := make(map[string]ptpv1.PtpClockThreshold, len(metricProfiles))
@@ -313,6 +330,13 @@ func WaitForOldHoldOverTimeouts(
 	}
 
 	if len(metricExpected) == 0 {
+		for _, oldHoldover := range oldHoldovers {
+			if oldHoldover != nil {
+				return fmt.Errorf(
+					"no profiles publish holdover timeout metrics to verify restore on node %s", nodeName)
+			}
+		}
+
 		return nil
 	}
 
