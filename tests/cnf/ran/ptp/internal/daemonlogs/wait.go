@@ -199,6 +199,10 @@ const allProfilesAppliedMinVersion = "4.22.0-0"
 // been successfully applied following a HardwareConfig-triggered PTP restart.
 const hardwareConfigLoadMessage = "Successfully applied profile"
 
+// hardwareConfigHoldoverMessage is logged when the daemon applies holdover parameters from a HardwareConfig CR.
+// Both 5.0 and 5.1 emit this line; 5.0 may not export LocalHoldoverTimeout in Prometheus.
+const hardwareConfigHoldoverMessage = "Using holdover parameters from HardwareConfig"
+
 // resolveProfileLoadMessage returns the most accurate daemon log barrier for the given PTP operator version.
 // For PTP 4.22+ it returns [allProfilesAppliedMessage]; otherwise it falls back to the legacy [profileLoadMessage].
 func resolveProfileLoadMessage(ptpVersion string) string {
@@ -247,6 +251,53 @@ func WaitForHardwareConfigLoad(client *clients.Settings, nodeName string, option
 	err := WaitForPodLog(client, nodeName, options...)
 	if err != nil {
 		return fmt.Errorf("failed to wait for hardware config load on node %s: %w", nodeName, err)
+	}
+
+	return nil
+}
+
+// HardwareConfigHoldoverTimeoutMatcher matches the daemon line that records HardwareConfig holdover
+// parameters for the given timeout in seconds, e.g. Timeout=180s.
+//
+// When timeoutSeconds is <= 0 (CR LocalHoldoverTimeout 0 / unset), the daemon applies its default
+// and logs Timeout=<default>s (commonly Timeout=14400s), not Timeout=0s. In that case any
+// "Using holdover parameters from HardwareConfig" line is a successful apply signal.
+func HardwareConfigHoldoverTimeoutMatcher(timeoutSeconds int64) LogMatcher {
+	if timeoutSeconds <= 0 {
+		return func(line string) bool {
+			return strings.Contains(line, hardwareConfigHoldoverMessage)
+		}
+	}
+
+	timeoutToken := fmt.Sprintf("Timeout=%ds", timeoutSeconds)
+
+	return func(line string) bool {
+		return strings.Contains(line, hardwareConfigHoldoverMessage) && strings.Contains(line, timeoutToken)
+	}
+}
+
+// WaitForHardwareConfigHoldoverTimeout waits for the daemon to log that HardwareConfig holdover
+// parameters were applied with the expected Timeout=<N>s. This is the cross-release observability
+// signal for HC holdover changes (5.0 and 5.1); do not require LocalHoldoverTimeout metrics alone.
+//
+// Pass timeoutSeconds <= 0 when restoring a CR value of 0: the wait accepts the daemon default
+// Timeout=<N>s line rather than requiring a literal Timeout=0s.
+func WaitForHardwareConfigHoldoverTimeout(
+	client *clients.Settings, nodeName string, timeoutSeconds int64, options ...WaitForPodLogOption,
+) error {
+	options = append(options, WithMatcher(HardwareConfigHoldoverTimeoutMatcher(timeoutSeconds)))
+
+	err := WaitForPodLog(client, nodeName, options...)
+	if err != nil {
+		if timeoutSeconds <= 0 {
+			return fmt.Errorf(
+				"failed to wait for HardwareConfig holdover parameters (LocalHoldoverTimeout=0 uses daemon default) on node %s: %w",
+				nodeName, err)
+		}
+
+		return fmt.Errorf(
+			"failed to wait for HardwareConfig holdover Timeout=%ds on node %s: %w",
+			timeoutSeconds, nodeName, err)
 	}
 
 	return nil
