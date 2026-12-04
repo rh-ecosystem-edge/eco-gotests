@@ -30,15 +30,18 @@ func TestIsHardwareConfigHoldoverReceiver(t *testing.T) {
 func TestProfilesPublishingHoldoverMetricWithHardwareConfigIgnoresTransmittersAndLegacy(t *testing.T) {
 	t.Parallel()
 
-	hw := &ptp.HardwareConfigBuilder{}
+	hardwareConfig := &ptp.HardwareConfigBuilder{}
 	profiles := []*ProfileInfo{
 		{ProfileType: ProfileTypeTBCTransmitter, Reference: ProfileReference{ProfileName: "00-bc-tt"}},
 		{
 			ProfileType:    ProfileTypeTBCReceiver,
 			Reference:      ProfileReference{ProfileName: "01-bc-tr"},
-			HardwareConfig: hw,
+			HardwareConfig: hardwareConfig,
 		},
-		{ProfileType: ProfileTypeTBCTransmitter, HardwareConfig: hw, Reference: ProfileReference{ProfileName: "tt-hc"}},
+		{
+			ProfileType: ProfileTypeTBCTransmitter, HardwareConfig: hardwareConfig,
+			Reference: ProfileReference{ProfileName: "tt-hc"},
+		},
 	}
 
 	filtered := profilesPublishingHoldoverMetric(profiles)
@@ -61,7 +64,7 @@ func TestProfilesPublishingHoldoverMetricWithoutHardwareConfigKeepsAll(t *testin
 func TestHoldoverProfilesForChangePrefersHardwareConfigReceivers(t *testing.T) {
 	t.Parallel()
 
-	hw := &ptp.HardwareConfigBuilder{}
+	hardwareConfig := &ptp.HardwareConfigBuilder{}
 	transmitter := &ProfileInfo{
 		ProfileType: ProfileTypeTBCTransmitter,
 		Reference:   ProfileReference{ProfileName: "00-bc-tt"},
@@ -69,7 +72,7 @@ func TestHoldoverProfilesForChangePrefersHardwareConfigReceivers(t *testing.T) {
 	receiver := &ProfileInfo{
 		ProfileType:    ProfileTypeTBCReceiver,
 		Reference:      ProfileReference{ProfileName: "01-bc-tr"},
-		HardwareConfig: hw,
+		HardwareConfig: hardwareConfig,
 	}
 
 	selected := HoldoverProfilesForChange(transmitter, []*ProfileInfo{transmitter, receiver})
