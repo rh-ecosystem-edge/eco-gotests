@@ -454,6 +454,12 @@ func waitForHardwareHoldoverReloads(
 
 // waitForHardwareConfigHoldoverTimeouts waits for Timeout=<N>s daemon logs for each unique
 // HardwareConfig. timeoutFor returns the expected seconds for a profile; nil skips that profile.
+//
+// A returned value of 0 means CR LocalHoldoverTimeout was unset/zero. The daemon then logs its
+// default (e.g. Timeout=14400s), not Timeout=0s, so an exact Timeout wait is skipped here and the
+// preceding waitForHardwareHoldoverReloads barrier is the apply signal. Waiting for any
+// "Using holdover parameters from HardwareConfig" line would also match a stale Timeout=<probe>s
+// re-log and add little beyond the reload wait.
 func waitForHardwareConfigHoldoverTimeouts(
 	client *clients.Settings,
 	nodeName string,
@@ -480,6 +486,13 @@ func waitForHardwareConfigHoldoverTimeouts(
 
 		holdoverTimeout := timeoutFor(profile)
 		if holdoverTimeout == nil {
+			continue
+		}
+
+		// Spec 0 → daemon default Timeout=<N>s; reload wait already confirmed apply.
+		if *holdoverTimeout <= 0 {
+			seen[profile.HardwareConfig] = true
+
 			continue
 		}
 
