@@ -186,6 +186,7 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 			Expect(err).ToNot(HaveOccurred(), "Failed to set holdover timeout for profiles on node %s", nodeInfo.Name)
 
 			holdoverRestored := false
+
 			DeferCleanup(func() {
 				if holdoverRestored {
 					return
@@ -317,6 +318,7 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 			Expect(err).ToNot(HaveOccurred(), "Failed to set holdover timeout for profiles on node %s", nodeInfo.Name)
 
 			holdoverRestored := false
+
 			DeferCleanup(func() {
 				if holdoverRestored {
 					return

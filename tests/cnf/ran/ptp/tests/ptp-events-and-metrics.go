@@ -190,6 +190,7 @@ var _ = Describe("PTP Events and Metrics", Label(tsparams.LabelEventsAndMetrics)
 			Expect(err).ToNot(HaveOccurred(), "Failed to set holdover timeout")
 
 			holdoverRestored := false
+
 			DeferCleanup(func() {
 				if holdoverRestored {
 					return
