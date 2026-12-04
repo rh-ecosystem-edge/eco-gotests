@@ -27,76 +27,16 @@ func TestIsHardwareConfigHoldoverReceiver(t *testing.T) {
 	assert.False(t, isHardwareConfigHoldoverReceiver(legacy))
 }
 
-func TestProfilesPublishingHoldoverMetricWithHardwareConfigIgnoresTransmittersAndLegacy(t *testing.T) {
+func TestHasHardwareConfigHoldover(t *testing.T) {
 	t.Parallel()
 
-	hardwareConfig := &ptp.HardwareConfigBuilder{}
-	profiles := []*ProfileInfo{
-		{ProfileType: ProfileTypeTBCTransmitter, Reference: ProfileReference{ProfileName: "00-bc-tt"}},
-		{
-			ProfileType:    ProfileTypeTBCReceiver,
-			Reference:      ProfileReference{ProfileName: "01-bc-tr"},
-			HardwareConfig: hardwareConfig,
-		},
-		{
-			ProfileType: ProfileTypeTBCTransmitter, HardwareConfig: hardwareConfig,
-			Reference: ProfileReference{ProfileName: "tt-hc"},
-		},
-	}
-
-	filtered := profilesPublishingHoldoverMetric(profiles)
-	assert.Len(t, filtered, 1)
-	assert.Equal(t, "01-bc-tr", filtered[0].Reference.ProfileName)
-}
-
-func TestProfilesPublishingHoldoverMetricWithoutHardwareConfigKeepsAll(t *testing.T) {
-	t.Parallel()
-
-	profiles := []*ProfileInfo{
-		{ProfileType: ProfileTypeTBCTransmitter, Reference: ProfileReference{ProfileName: "tt"}},
-		{ProfileType: ProfileTypeOC, Reference: ProfileReference{ProfileName: "oc"}},
-	}
-
-	filtered := profilesPublishingHoldoverMetric(profiles)
-	assert.Len(t, filtered, 2)
-}
-
-func TestProfilesPublishingHoldoverMetricHardwareConfigTransmitterOnlyIsEmpty(t *testing.T) {
-	t.Parallel()
-
-	profiles := []*ProfileInfo{
-		{
-			ProfileType:    ProfileTypeTBCTransmitter,
-			Reference:      ProfileReference{ProfileName: "00-bc-tt"},
-			HardwareConfig: &ptp.HardwareConfigBuilder{},
-		},
-	}
-
-	filtered := profilesPublishingHoldoverMetric(profiles)
-	assert.Empty(t, filtered)
-}
-
-func TestProfilesPublishingHoldoverMetricMixedKeepsOnlyHardwareConfigReceiver(t *testing.T) {
-	t.Parallel()
-
-	hardwareConfig := &ptp.HardwareConfigBuilder{}
-	profiles := []*ProfileInfo{
-		{ProfileType: ProfileTypeOC, Reference: ProfileReference{ProfileName: "legacy-oc"}},
-		{
-			ProfileType:    ProfileTypeTBCReceiver,
-			Reference:      ProfileReference{ProfileName: "01-bc-tr"},
-			HardwareConfig: hardwareConfig,
-		},
-		{
-			ProfileType:    ProfileTypeTBCTransmitter,
-			Reference:      ProfileReference{ProfileName: "00-bc-tt"},
-			HardwareConfig: hardwareConfig,
-		},
-	}
-
-	filtered := profilesPublishingHoldoverMetric(profiles)
-	assert.Len(t, filtered, 1)
-	assert.Equal(t, "01-bc-tr", filtered[0].Reference.ProfileName)
+	assert.False(t, hasHardwareConfigHoldover(nil))
+	assert.False(t, hasHardwareConfigHoldover([]*ProfileInfo{
+		{ProfileType: ProfileTypeOC},
+	}))
+	assert.True(t, hasHardwareConfigHoldover([]*ProfileInfo{
+		{ProfileType: ProfileTypeTBCReceiver, HardwareConfig: &ptp.HardwareConfigBuilder{}},
+	}))
 }
 
 func TestHoldoverProfilesForChangePrefersHardwareConfigReceivers(t *testing.T) {
