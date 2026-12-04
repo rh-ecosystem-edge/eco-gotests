@@ -52,3 +52,28 @@ func TestBuildActualThresholdsPreferHoldOverTimeoutOverLocal(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(60), actual["profile-a"].HoldOverTimeout)
 }
+
+func TestBuildActualThresholdsKeepsCanonicalZeroHoldOverTimeout(t *testing.T) {
+	t.Parallel()
+
+	vector := model.Vector{
+		&model.Sample{
+			Metric: model.Metric{
+				model.LabelName(KeyProfile):   "profile-a",
+				model.LabelName(KeyThreshold): model.LabelValue(ThresholdHoldoverTimeout),
+			},
+			Value: 0,
+		},
+		&model.Sample{
+			Metric: model.Metric{
+				model.LabelName(KeyProfile):   "profile-a",
+				model.LabelName(KeyThreshold): model.LabelValue(ThresholdLocalHoldoverTimeout),
+			},
+			Value: 14400,
+		},
+	}
+
+	actual, err := buildActualThresholds(vector, nil)
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), actual["profile-a"].HoldOverTimeout)
+}

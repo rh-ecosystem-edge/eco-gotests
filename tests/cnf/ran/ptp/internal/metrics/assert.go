@@ -289,6 +289,9 @@ func AssertThresholds(
 func buildActualThresholds(
 	result model.Vector, keyNormalizer func(string) string) (map[string]ptpv1.PtpClockThreshold, error) {
 	actual := make(map[string]ptpv1.PtpClockThreshold)
+	// Track whether canonical HoldOverTimeout was seen so a legitimate 0 is not overwritten by
+	// LocalHoldoverTimeout (GNR-D publishes LocalHoldoverTimeout when HoldOverTimeout is absent).
+	hasHoldOverTimeout := make(map[string]bool)
 
 	for _, sample := range result {
 		if sample == nil {
@@ -315,8 +318,9 @@ func buildActualThresholds(
 		switch PtpThresholdType(threshold) {
 		case ThresholdHoldoverTimeout:
 			existing.HoldOverTimeout = convertSampleValueToInt64(sample.Value)
+			hasHoldOverTimeout[normalizedProfile] = true
 		case ThresholdLocalHoldoverTimeout:
-			if existing.HoldOverTimeout == 0 {
+			if !hasHoldOverTimeout[normalizedProfile] {
 				existing.HoldOverTimeout = convertSampleValueToInt64(sample.Value)
 			}
 		case ThresholdMaxOffset:

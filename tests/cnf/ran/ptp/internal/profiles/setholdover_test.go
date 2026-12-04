@@ -39,7 +39,26 @@ func TestHasHardwareConfigHoldover(t *testing.T) {
 	}))
 }
 
-func TestHoldoverProfilesForChangePrefersHardwareConfigReceivers(t *testing.T) {
+func TestPublishesLegacyHoldOverTimeoutMetric(t *testing.T) {
+	t.Parallel()
+
+	assert.False(t, publishesLegacyHoldOverTimeoutMetric(nil))
+	assert.False(t, publishesLegacyHoldOverTimeoutMetric(&ProfileInfo{
+		ProfileType:    ProfileTypeTBCReceiver,
+		HardwareConfig: &ptp.HardwareConfigBuilder{},
+	}))
+	assert.False(t, publishesLegacyHoldOverTimeoutMetric(&ProfileInfo{
+		ProfileType: ProfileTypeTBCTransmitter,
+	}))
+	assert.True(t, publishesLegacyHoldOverTimeoutMetric(&ProfileInfo{
+		ProfileType: ProfileTypeOC,
+	}))
+	assert.True(t, publishesLegacyHoldOverTimeoutMetric(&ProfileInfo{
+		ProfileType: ProfileTypeTBCReceiver,
+	}))
+}
+
+func TestHoldOverProfilesForChangePrefersHardwareConfigReceivers(t *testing.T) {
 	t.Parallel()
 
 	hardwareConfig := &ptp.HardwareConfigBuilder{}
@@ -53,11 +72,11 @@ func TestHoldoverProfilesForChangePrefersHardwareConfigReceivers(t *testing.T) {
 		HardwareConfig: hardwareConfig,
 	}
 
-	selected := HoldoverProfilesForChange(transmitter, []*ProfileInfo{transmitter, receiver})
+	selected := HoldOverProfilesForChange(transmitter, []*ProfileInfo{transmitter, receiver})
 	assert.Equal(t, []*ProfileInfo{receiver}, selected)
 }
 
-func TestHoldoverProfilesForChangeRedirectsHardwareConfigTransmitter(t *testing.T) {
+func TestHoldOverProfilesForChangeRedirectsHardwareConfigTransmitter(t *testing.T) {
 	t.Parallel()
 
 	hardwareConfig := &ptp.HardwareConfigBuilder{}
@@ -72,11 +91,11 @@ func TestHoldoverProfilesForChangeRedirectsHardwareConfigTransmitter(t *testing.
 		HardwareConfig: hardwareConfig,
 	}
 
-	selected := HoldoverProfilesForChange(transmitter, []*ProfileInfo{transmitter, receiver})
+	selected := HoldOverProfilesForChange(transmitter, []*ProfileInfo{transmitter, receiver})
 	assert.Equal(t, []*ProfileInfo{receiver}, selected)
 }
 
-func TestHoldoverProfilesForChangeKeepsPreferredWithoutHardwareConfigPeers(t *testing.T) {
+func TestHoldOverProfilesForChangeKeepsPreferredWithoutHardwareConfigPeers(t *testing.T) {
 	t.Parallel()
 
 	preferred := &ProfileInfo{
@@ -84,11 +103,11 @@ func TestHoldoverProfilesForChangeKeepsPreferredWithoutHardwareConfigPeers(t *te
 		Reference:   ProfileReference{ProfileName: "oc"},
 	}
 
-	selected := HoldoverProfilesForChange(preferred, []*ProfileInfo{preferred})
+	selected := HoldOverProfilesForChange(preferred, []*ProfileInfo{preferred})
 	assert.Equal(t, []*ProfileInfo{preferred}, selected)
 }
 
-func TestHoldoverProfilesForChangeKeepsPreferredWithHardwareConfig(t *testing.T) {
+func TestHoldOverProfilesForChangeKeepsPreferredWithHardwareConfig(t *testing.T) {
 	t.Parallel()
 
 	preferred := &ProfileInfo{
@@ -97,6 +116,6 @@ func TestHoldoverProfilesForChangeKeepsPreferredWithHardwareConfig(t *testing.T)
 		HardwareConfig: &ptp.HardwareConfigBuilder{},
 	}
 
-	selected := HoldoverProfilesForChange(preferred, []*ProfileInfo{preferred})
+	selected := HoldOverProfilesForChange(preferred, []*ProfileInfo{preferred})
 	assert.Equal(t, []*ProfileInfo{preferred}, selected)
 }

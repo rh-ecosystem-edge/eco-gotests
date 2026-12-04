@@ -42,12 +42,12 @@ func (h HoldOverMap) String() string {
 	return stringBuilder.String()
 }
 
-// HoldoverProfilesForChange returns the profiles whose holdover timeout should be mutated for a
+// HoldOverProfilesForChange returns the profiles whose holdover timeout should be mutated for a
 // config-change probe. HC receivers are preferred because they apply LocalHoldoverTimeout and are
 // verified via daemon Timeout=<N>s logs. When preferred is an HC transmitter (or any non-receiver),
 // sibling HC receivers are selected so GNR-D T-BC picks such as ptp4l.0.config still drive an
 // observable holdover change.
-func HoldoverProfilesForChange(preferred *ProfileInfo, nodeProfiles []*ProfileInfo) []*ProfileInfo {
+func HoldOverProfilesForChange(preferred *ProfileInfo, nodeProfiles []*ProfileInfo) []*ProfileInfo {
 	if preferred == nil {
 		return nil
 	}
@@ -190,22 +190,22 @@ func WaitForHoldOverTimeouts(
 		return err
 	}
 
-	// On GNR-D, callers often Set all node profiles (HC receiver + legacy TX). HC is verified by
-	// Timeout=<N>s logs; legacy TX siblings typically do not publish HoldOverTimeout and must not
-	// fail the wait. Prometheus asserts are only for legacy-only probe sets.
-	if hasHardwareConfigHoldover(profiles) {
-		return nil
-	}
-
-	if len(profiles) == 0 {
-		return nil
-	}
-
+	// HC profiles are verified by Timeout=<N>s logs above. Legacy T-BC transmitters typically do
+	// not publish HoldOverTimeout and must not fail the wait (GNR-D mixed HC+TX). Other legacy
+	// profiles (e.g. OC / receivers) still go through Prometheus.
 	expected := make(map[string]ptpv1.PtpClockThreshold, len(profiles))
 	for _, profile := range profiles {
+		if !publishesLegacyHoldOverTimeoutMetric(profile) {
+			continue
+		}
+
 		expected[profile.Reference.ProfileName] = ptpv1.PtpClockThreshold{
 			HoldOverTimeout: holdoverTimeout,
 		}
+	}
+
+	if len(expected) == 0 {
+		return nil
 	}
 
 	remaining := time.Until(deadline)
@@ -334,13 +334,13 @@ func WaitForOldHoldOverTimeouts(
 		return err
 	}
 
-	if hasHardwareConfigHoldover(profiles) {
-		return nil
-	}
-
 	metricExpected := make(map[string]ptpv1.PtpClockThreshold, len(profiles))
 
 	for _, profile := range profiles {
+		if !publishesLegacyHoldOverTimeoutMetric(profile) {
+			continue
+		}
+
 		oldHoldover, ok := oldHoldovers[profile.Reference]
 		if !ok || oldHoldover == nil {
 			continue
@@ -410,6 +410,17 @@ func hasHardwareConfigHoldover(profiles []*ProfileInfo) bool {
 	return false
 }
 
+// publishesLegacyHoldOverTimeoutMetric reports whether a profile should be verified via Prometheus
+// HoldOverTimeout. HardwareConfig profiles use daemon Timeout=<N>s logs instead. Legacy T-BC
+// transmitters typically do not publish the metric and must not fail mixed GNR-D waits.
+func publishesLegacyHoldOverTimeoutMetric(profile *ProfileInfo) bool {
+	if profile == nil || usesHardwareConfigHoldover(profile) {
+		return false
+	}
+
+	return profile.ProfileType != ProfileTypeTBCTransmitter
+}
+
 func waitForHardwareHoldoverReloads(
 	client *clients.Settings,
 	nodeName string,
@@ -418,8 +429,16 @@ func waitForHardwareHoldoverReloads(
 	timeout time.Duration,
 	ptpVersion string,
 ) error {
-	if client == nil || timeout <= 0 {
+	if !hasHardwareConfigHoldover(profiles) {
 		return nil
+	}
+
+	if client == nil {
+		return fmt.Errorf("cannot wait for HardwareConfig reload on node %s: client is nil", nodeName)
+	}
+
+	if timeout <= 0 {
+		return fmt.Errorf("timed out waiting for HardwareConfig reload on node %s", nodeName)
 	}
 
 	seen := make(map[*ptp.HardwareConfigBuilder]bool)
@@ -468,8 +487,32 @@ func waitForHardwareConfigHoldoverTimeouts(
 	since time.Time,
 	timeout time.Duration,
 ) error {
-	if client == nil || timeout <= 0 {
+	needsTimeoutWait := false
+
+	for _, profile := range profiles {
+		if !usesHardwareConfigHoldover(profile) {
+			continue
+		}
+
+		holdoverTimeout := timeoutFor(profile)
+		if holdoverTimeout != nil && *holdoverTimeout > 0 {
+			needsTimeoutWait = true
+
+			break
+		}
+	}
+
+	if !needsTimeoutWait {
 		return nil
+	}
+
+	if client == nil {
+		return fmt.Errorf(
+			"cannot wait for HardwareConfig holdover Timeout logs on node %s: client is nil", nodeName)
+	}
+
+	if timeout <= 0 {
+		return fmt.Errorf("timed out waiting for HardwareConfig holdover Timeout logs on node %s", nodeName)
 	}
 
 	seen := make(map[*ptp.HardwareConfigBuilder]bool)

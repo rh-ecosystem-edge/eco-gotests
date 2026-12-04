@@ -179,7 +179,7 @@ var _ = Describe("PTP Events and Metrics", Label(tsparams.LabelEventsAndMetrics)
 
 			// On GNR-D T-BC, ptp4l.0.config is often the transmitter, which has no holdover metric.
 			// Prefer HardwareConfig-backed receivers so the probe still drives a real holdover change.
-			holdoverProfiles := profiles.HoldoverProfilesForChange(profile, nodeInfo.Profiles)
+			holdoverProfiles := profiles.HoldOverProfilesForChange(profile, nodeInfo.Profiles)
 
 			By("updating the holdover timeout")
 
