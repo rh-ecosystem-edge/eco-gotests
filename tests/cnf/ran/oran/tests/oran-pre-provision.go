@@ -51,7 +51,7 @@ var _ = Describe("ORAN Pre-provision Tests", Label(tsparams.LabelPreProvision), 
 
 			clusterTemplateName := fmt.Sprintf("%s.%s-%s",
 				clusterTemplateBaseName, RANConfig.ClusterTemplateAffix, tsparams.TemplateUndefinedHwProvisioning)
-			clusterTemplateNamespace := clusterTemplateBaseName + "-" + RANConfig.ClusterTemplateAffix
+			clusterTemplateNamespace := helper.GetClusterTemplateNamespace(clusterTemplateBaseName)
 
 			By("pulling the ClusterTemplate that defines neither hwMgmtDefaults.nodeGroupData nor hwMgmtParameters")
 
