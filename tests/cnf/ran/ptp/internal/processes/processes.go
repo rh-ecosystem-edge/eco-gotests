@@ -10,6 +10,7 @@ import (
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clients"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/ptpdaemon"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/tsparams"
+	"github.com/rh-ecosystem-edge/eco-gotests/tests/internal/execoutput"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
 )
@@ -31,18 +32,46 @@ const (
 	Gpsd PtpProcess = "gpsd"
 	// CloudEventProxy represents the cloud-event-proxy process.
 	CloudEventProxy PtpProcess = "cloud-event-pro"
+	// Chronyd represents the chronyd process used for NTP fallback when PTP sync is unavailable.
+	Chronyd PtpProcess = "chronyd"
 )
+
+// knownPtpProcesses is the allowlist of process names that may be interpolated into daemon-pod shell commands.
+var knownPtpProcesses = map[PtpProcess]struct{}{
+	Ptp4l:           {},
+	Phc2sys:         {},
+	Ts2phc:          {},
+	Gpsd:            {},
+	CloudEventProxy: {},
+	Chronyd:         {},
+}
 
 // ptpProcessRegex is a regular expression that matches the name of any socket or config file in the ptp daemon pod. It
 // is setup so that the first capture group is the process name, the second is the config index, and the third is config
 // or socket.
 var ptpProcessRegex = regexp.MustCompile(`/var/run/(ptp4l|ts2phc|phc2sys)\.(\d+)\.(config|socket)`)
 
+// ptp4lSocketIndexRegex matches HA phc2sys -z paths such as "/var/run/ptp4l.0.socket".
+var ptp4lSocketIndexRegex = regexp.MustCompile(`/var/run/ptp4l\.(\d+)\.socket`)
+
+// validatePtpProcess rejects values that are not known process constants before they are used in shell commands.
+func validatePtpProcess(process PtpProcess) error {
+	if _, known := knownPtpProcesses[process]; !known {
+		return fmt.Errorf("unsupported PTP process %q", process)
+	}
+
+	return nil
+}
+
 // GetPtp4lConfigByRelatedProcess returns the ptp4l.<index>.config associated with the provided related process
 // (e.g., ts2phc).
 // When relatedProcess is Ptp4l, it returns an error.
 func GetPtp4lConfigByRelatedProcess(
 	client *clients.Settings, nodeName string, relatedProcess PtpProcess) (string, error) {
+	if err := validatePtpProcess(relatedProcess); err != nil {
+		return "", err
+	}
+
 	if relatedProcess == Ptp4l {
 		return "", fmt.Errorf("cannot get ptp4l config related to ptp4l itself")
 	}
@@ -56,8 +85,12 @@ func GetPtp4lConfigByRelatedProcess(
 }
 
 // GetPID returns the PID of a PTP process on a node by executing a pgrep command in the ptp daemon pod. This function
-// will return an error if the process is not running.
+// will return an error if the process is not running or the output cannot be parsed as a numeric PID.
 func GetPID(client *clients.Settings, nodeName string, process PtpProcess) (string, error) {
+	if err := validatePtpProcess(process); err != nil {
+		return "", err
+	}
+
 	command := fmt.Sprintf("pgrep %s", process)
 
 	output, err := ptpdaemon.ExecuteCommandInPtpDaemonPod(client, nodeName, command,
@@ -69,7 +102,12 @@ func GetPID(client *clients.Settings, nodeName string, process PtpProcess) (stri
 		return "", err
 	}
 
-	return strings.TrimSpace(output), nil
+	pid, ok := execoutput.LeadingPID(output)
+	if !ok {
+		return "", fmt.Errorf("failed to parse PID for process %s on node %s from output %q", process, nodeName, output)
+	}
+
+	return pid, nil
 }
 
 // WaitForProcessPID waits up to timeout for a PTP process to start running on a node by executing a pgrep command in
@@ -109,8 +147,16 @@ func WaitForProcessPID(
 // ptp4l process.
 func GetPtp4lPIDsByRelatedProcess(
 	client *clients.Settings, nodeName string, relatedProcess PtpProcess, related bool) ([]string, error) {
+	if err := validatePtpProcess(relatedProcess); err != nil {
+		return nil, err
+	}
+
 	if relatedProcess == Ptp4l {
 		return nil, fmt.Errorf("cannot get ptp4l PIDs related or not related to itself")
+	}
+
+	if _, err := GetPID(client, nodeName, relatedProcess); err != nil {
+		return nil, fmt.Errorf("related process %s is not running on node %s: %w", relatedProcess, nodeName, err)
 	}
 
 	indices, err := getRelatedIndices(client, nodeName, relatedProcess)
@@ -118,30 +164,60 @@ func GetPtp4lPIDsByRelatedProcess(
 		return nil, err
 	}
 
-	grepFlag := ""
-	if !related {
-		grepFlag = "-v"
+	indicesPattern := strings.Join(indices, "|")
+
+	// Resolve PIDs via ptp4l -f /var/run/ptp4l.<index>.config and execoutput.LinesAsPIDs instead of
+	// pgrep -a | grep | cut. MCO-prefixed pod exec output can make that pipeline exit successfully while
+	// yielding non-numeric tokens (or missing a process that never started), so we match the ptp4l
+	// executable plus config path explicitly and parse PIDs from noise.
+	var getPIDsCommand string
+	if related {
+		getPIDsCommand = fmt.Sprintf(
+			"pgrep -f 'ptp4l -f /var/run/ptp4l\\.(%s)\\.config'", indicesPattern)
+	} else {
+		// Treat pgrep "no match" (exit 1) as success so a missing process on the last config does not
+		// fail the whole loop and discard PIDs found for earlier configs.
+		getPIDsCommand = fmt.Sprintf(
+			"ls -1 /var/run/ptp4l.*.config 2>/dev/null | grep -vE 'ptp4l\\.(%s)\\.config$' | "+
+				"while read -r cfg; do pgrep -f \"ptp4l -f $cfg\" || [ $? -eq 1 ]; done",
+			indicesPattern)
 	}
 
-	// Match any ptp4l.<index>.config derived from the related process indices.
-	grepPattern := fmt.Sprintf("\\/var\\/run\\/ptp4l\\.(%s)\\.config", strings.Join(indices, "|"))
-	getPIDsCommand := fmt.Sprintf("pgrep -a ptp4l | grep -E %s '%s' | cut -d' ' -f1", grepFlag, grepPattern)
+	execOpts := []ptpdaemon.ExecCommandOption{ptpdaemon.WithRetries(3)}
+	// Unrelated lookup legitimately returns no output on single-profile nodes. Related lookup retries on
+	// empty output and on pgrep exit 1 (no match / transient miss) so a process that is about to appear
+	// is not treated as a hard failure on the first attempt.
+	if related {
+		execOpts = append(execOpts,
+			ptpdaemon.WithRetryOnEmptyOutput(true),
+			ptpdaemon.WithRetryOnError(true),
+			ptpdaemon.WithRetryDelay(3*time.Second),
+		)
+	}
 
-	output, err := ptpdaemon.ExecuteCommandInPtpDaemonPod(client, nodeName, getPIDsCommand,
-		ptpdaemon.WithRetries(3), ptpdaemon.WithRetryOnEmptyOutput(true))
+	output, err := ptpdaemon.ExecuteCommandInPtpDaemonPod(client, nodeName, getPIDsCommand, execOpts...)
 	if err != nil {
 		return nil, err
 	}
 
-	pidStrings := strings.Split(strings.TrimSpace(output), "\n")
+	pids := execoutput.LinesAsPIDs(output)
+	if related && len(pids) == 0 {
+		return nil, fmt.Errorf(
+			"no ptp4l PIDs related to %s found on node %s from output %q", relatedProcess, nodeName, output)
+	}
 
-	return pidStrings, nil
+	return pids, nil
 }
 
 // KillProcessByPID kills a process on a node by executing a kill -9 command in the ptp daemon pod. Unlike
 // [KillPtpProcess] this function accepts the PID, not the process name.
 func KillProcessByPID(client *clients.Settings, nodeName string, pid string) error {
-	command := fmt.Sprintf("kill -9 %s", strings.TrimSpace(pid))
+	pid = strings.TrimSpace(pid)
+	if !execoutput.IsNumericPID(pid) {
+		return fmt.Errorf("invalid PID %q for kill on node %s", pid, nodeName)
+	}
+
+	command := fmt.Sprintf("kill -9 %s", pid)
 
 	_, err := ptpdaemon.ExecuteCommandInPtpDaemonPod(client, nodeName, command)
 	if err != nil {
@@ -153,6 +229,10 @@ func KillProcessByPID(client *clients.Settings, nodeName string, pid string) err
 
 // KillPtpProcess kills a PTP process on a node by executing a kill command in the ptp daemon pod.
 func KillPtpProcess(client *clients.Settings, nodeName string, process PtpProcess) error {
+	if err := validatePtpProcess(process); err != nil {
+		return err
+	}
+
 	command := fmt.Sprintf("pkill %s", string(process))
 
 	_, err := ptpdaemon.ExecuteCommandInPtpDaemonPod(client, nodeName, command)
@@ -182,6 +262,10 @@ func KillPtpProcessMultipleTimes(client *clients.Settings, nodeName string, proc
 // returns true if the process is running, false if it is not, and an error if the command fails. It will retry the
 // command up to 3 times.
 func IsProcessRunning(client *clients.Settings, nodeName string, process PtpProcess) (bool, error) {
+	if err := validatePtpProcess(process); err != nil {
+		return false, err
+	}
+
 	const notFoundOutput = "not found"
 
 	command := fmt.Sprintf("pgrep %s || echo \"%s\"", process, notFoundOutput)
@@ -221,10 +305,102 @@ func WaitForProcessRunning(
 	return nil
 }
 
-// getRelatedIndices returns the indices of the related processes for a given process.
-// error is nil if the matches are found.
+// getRelatedIndices returns the ptp4l config index numbers associated with relatedProcess on a node.
+// For phc2sys, HA profiles reference related ptp4l instances via -z /var/run/ptp4l.<n>.socket on the cmdline; those
+// socket indices are preferred. Same-index /var/run/phc2sys.*.config fallback is used only when the cmdline was
+// successfully read and contains no -z sockets (non-HA). Cmdline/pgrep failures are returned so HA nodes are not
+// silently remapped to the wrong ptp4l index. Other processes always use the same-index config lookup.
 func getRelatedIndices(client *clients.Settings, nodeName string, relatedProcess PtpProcess) ([]string, error) {
-	getIndexCommand := fmt.Sprintf("pgrep -a %s | grep /var/run |  head -n 1", relatedProcess)
+	if err := validatePtpProcess(relatedProcess); err != nil {
+		return nil, err
+	}
+
+	if relatedProcess == Phc2sys {
+		indices, err := getPhc2sysRelatedPtp4lIndicesFromSockets(client, nodeName)
+
+		useIndices, fallbackToConfig, err := classifyPhc2sysSocketLookup(indices, err)
+		if err != nil {
+			return nil, err
+		}
+
+		if !fallbackToConfig {
+			return useIndices, nil
+		}
+
+		klog.V(tsparams.LogLevel).Infof(
+			"phc2sys cmdline on node %s has no -z ptp4l sockets; using same-index config fallback",
+			nodeName)
+	}
+
+	return getRelatedIndicesFromConfig(client, nodeName, relatedProcess)
+}
+
+// classifyPhc2sysSocketLookup distinguishes HA socket indices, confirmed non-HA (empty successful lookup), and hard
+// failures that must not fall back to same-index config.
+func classifyPhc2sysSocketLookup(
+	indices []string, err error) (useIndices []string, fallbackToConfig bool, outErr error) {
+	if err != nil {
+		return nil, false, err
+	}
+
+	if len(indices) == 0 {
+		return nil, true, nil
+	}
+
+	return indices, false, nil
+}
+
+// getPhc2sysRelatedPtp4lIndicesFromSockets reads the phc2sys cmdline and returns ptp4l indices from -z socket paths.
+// A successful read with no socket paths returns an empty slice and a nil error (non-HA). Exec or cmdline read
+// failures return an error and must not be treated as non-HA.
+func getPhc2sysRelatedPtp4lIndicesFromSockets(client *clients.Settings, nodeName string) ([]string, error) {
+	// Read /proc/<pid>/cmdline after resolving PID with pgrep -n so we avoid pgrep -a pipelines that MCO log
+	// prefixes can pollute, while still seeing HA socket arguments on the process command line.
+	getCmdlineCommand := `pid=$(pgrep -n phc2sys) && tr '\0' ' ' < /proc/$pid/cmdline`
+
+	output, err := ptpdaemon.ExecuteCommandInPtpDaemonPod(client, nodeName, getCmdlineCommand,
+		ptpdaemon.WithRetries(3),
+		ptpdaemon.WithRetryOnEmptyOutput(true),
+		ptpdaemon.WithRetryOnError(true),
+		ptpdaemon.WithRetryDelay(3*time.Second))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read phc2sys cmdline on node %s: %w", nodeName, err)
+	}
+
+	return ptp4lSocketIndicesFromCmdline(output), nil
+}
+
+// ptp4lSocketIndicesFromCmdline returns unique ptp4l config indices referenced by /var/run/ptp4l.<n>.socket paths.
+func ptp4lSocketIndicesFromCmdline(cmdline string) []string {
+	matches := ptp4lSocketIndexRegex.FindAllStringSubmatch(cmdline, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+
+	seen := make(map[string]struct{}, len(matches))
+	indices := make([]string, 0, len(matches))
+
+	for _, match := range matches {
+		if len(match) < 2 {
+			continue
+		}
+
+		index := match[1]
+		if _, exists := seen[index]; exists {
+			continue
+		}
+
+		seen[index] = struct{}{}
+		indices = append(indices, index)
+	}
+
+	return indices
+}
+
+// getRelatedIndicesFromConfig returns the config index from /var/run/<process>.*.config (same-index relation).
+func getRelatedIndicesFromConfig(
+	client *clients.Settings, nodeName string, relatedProcess PtpProcess) ([]string, error) {
+	getIndexCommand := fmt.Sprintf("ls -1 /var/run/%s.*.config 2>/dev/null | head -n 1", relatedProcess)
 
 	output, err := ptpdaemon.ExecuteCommandInPtpDaemonPod(client, nodeName, getIndexCommand,
 		ptpdaemon.WithRetries(3), ptpdaemon.WithRetryOnEmptyOutput(true))
