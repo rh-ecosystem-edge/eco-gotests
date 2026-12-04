@@ -157,7 +157,10 @@ func SetHoldOverTimeouts(
 }
 
 // WaitForHoldOverTimeouts waits for the holdover timeout for the provided profiles to reach the
-// provided value. Reload and metric polling share the same overall deadline.
+// provided value. HardwareConfig-backed profiles are verified via daemon logs (reload +
+// "Using holdover parameters from HardwareConfig … Timeout=<N>s"), which both 5.0 and 5.1 emit.
+// Legacy PtpConfig profiles are verified via Prometheus HoldOverTimeout. Reload, log, and metric
+// polling share the same overall deadline.
 func WaitForHoldOverTimeouts(
 	client *clients.Settings,
 	prometheusAPI prometheusv1.API,
@@ -179,15 +182,21 @@ func WaitForHoldOverTimeouts(
 		return err
 	}
 
-	metricProfiles := profilesPublishingHoldoverMetric(profiles)
-	if len(metricProfiles) == 0 {
-		if len(profiles) == 0 {
-			return nil
-		}
+	if err := waitForHardwareConfigHoldoverTimeouts(
+		client, nodeName, profiles, holdoverTimeout, since, time.Until(deadline)); err != nil {
+		return err
+	}
 
+	legacyProfiles := legacyHoldoverProfiles(profiles)
+	if len(legacyProfiles) == 0 {
+		return nil
+	}
+
+	metricProfiles := profilesPublishingHoldoverMetric(legacyProfiles)
+	if len(metricProfiles) == 0 {
 		return fmt.Errorf(
-			"no profiles publish holdover timeout metrics among %d profiles on node %s",
-			len(profiles), nodeName)
+			"no profiles publish holdover timeout metrics among %d legacy profiles on node %s",
+			len(legacyProfiles), nodeName)
 	}
 
 	expected := make(map[string]ptpv1.PtpClockThreshold, len(metricProfiles))
@@ -293,7 +302,8 @@ func ResetHoldOverTimeouts(
 }
 
 // WaitForOldHoldOverTimeouts waits for holdover timeouts to return to the values in oldHoldovers.
-// Reload and metric polling share the same overall deadline.
+// HardwareConfig-backed profiles are verified via daemon Timeout=<N>s logs; legacy profiles via
+// Prometheus HoldOverTimeout. Reload, log, and metric polling share the same overall deadline.
 func WaitForOldHoldOverTimeouts(
 	client *clients.Settings,
 	prometheusAPI prometheusv1.API,
@@ -315,7 +325,13 @@ func WaitForOldHoldOverTimeouts(
 		return err
 	}
 
-	metricProfiles := profilesPublishingHoldoverMetric(profiles)
+	if err := waitForHardwareConfigHoldoverTimeoutsFromMap(
+		client, nodeName, profiles, oldHoldovers, since, time.Until(deadline)); err != nil {
+		return err
+	}
+
+	legacyProfiles := legacyHoldoverProfiles(profiles)
+	metricProfiles := profilesPublishingHoldoverMetric(legacyProfiles)
 	metricExpected := make(map[string]ptpv1.PtpClockThreshold, len(metricProfiles))
 
 	for _, profile := range metricProfiles {
@@ -330,13 +346,6 @@ func WaitForOldHoldOverTimeouts(
 	}
 
 	if len(metricExpected) == 0 {
-		for _, oldHoldover := range oldHoldovers {
-			if oldHoldover != nil {
-				return fmt.Errorf(
-					"no profiles publish holdover timeout metrics to verify restore on node %s", nodeName)
-			}
-		}
-
 		return nil
 	}
 
@@ -385,13 +394,25 @@ func isHardwareConfigHoldoverReceiver(profile *ProfileInfo) bool {
 		(profile.ProfileType == ProfileTypeTBCReceiver || profile.ProfileType == ProfileTypeDualTBCReceiver)
 }
 
-// profilesPublishingHoldoverMetric returns profiles whose holdover timeout should be asserted in
-// Prometheus. When any profile in the set is HardwareConfig-backed, only HC receivers are included:
-// sibling transmitters and legacy PtpConfig profiles may still be mutated by SetHoldOverTimeouts but
-// do not publish HoldOverTimeout / LocalHoldoverTimeout on GNR-D. Callers such as
-// WaitForHoldOverTimeouts treat an empty result with a non-empty input as an error so
-// transmitter-only sets cannot pass vacuously. Without HardwareConfig, every profile is expected to
-// publish HoldOverTimeout (legacy path).
+// legacyHoldoverProfiles returns profiles that use PtpClockThreshold.HoldOverTimeout rather than
+// HardwareConfig LocalHoldoverTimeout.
+func legacyHoldoverProfiles(profiles []*ProfileInfo) []*ProfileInfo {
+	legacy := make([]*ProfileInfo, 0, len(profiles))
+
+	for _, profile := range profiles {
+		if !usesHardwareConfigHoldover(profile) {
+			legacy = append(legacy, profile)
+		}
+	}
+
+	return legacy
+}
+
+// profilesPublishingHoldoverMetric returns legacy profiles whose HoldOverTimeout should be asserted
+// in Prometheus. When any profile in the set is HardwareConfig-backed, only HC receivers are
+// included for callers that still pass mixed lists; HardwareConfig verification itself uses daemon
+// Timeout=<N>s logs (compatible with 5.0 and 5.1) rather than requiring LocalHoldoverTimeout.
+// Without HardwareConfig, every profile is expected to publish HoldOverTimeout.
 func profilesPublishingHoldoverMetric(profiles []*ProfileInfo) []*ProfileInfo {
 	hasHardwareConfig := false
 
@@ -456,6 +477,105 @@ func waitForHardwareHoldoverReloads(
 		if err != nil {
 			return fmt.Errorf("daemon did not reload after HardwareConfig holdover change for profile %s: %w",
 				profile.Reference.ProfileName, err)
+		}
+	}
+
+	return nil
+}
+
+func waitForHardwareConfigHoldoverTimeouts(
+	client *clients.Settings,
+	nodeName string,
+	profiles []*ProfileInfo,
+	holdoverTimeout int64,
+	since time.Time,
+	timeout time.Duration,
+) error {
+	if client == nil || timeout <= 0 {
+		return nil
+	}
+
+	seen := make(map[*ptp.HardwareConfigBuilder]bool)
+	deadline := time.Now().Add(timeout)
+
+	for _, profile := range profiles {
+		if !usesHardwareConfigHoldover(profile) {
+			continue
+		}
+
+		if seen[profile.HardwareConfig] {
+			continue
+		}
+
+		seen[profile.HardwareConfig] = true
+
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return fmt.Errorf(
+				"timed out waiting for HardwareConfig holdover Timeout=%ds for profile %s on node %s",
+				holdoverTimeout, profile.Reference.ProfileName, nodeName)
+		}
+
+		err := daemonlogs.WaitForHardwareConfigHoldoverTimeout(
+			client, nodeName, holdoverTimeout,
+			daemonlogs.WithStartTime(since),
+			daemonlogs.WithTimeout(remaining))
+		if err != nil {
+			return fmt.Errorf(
+				"daemon did not apply HardwareConfig holdover Timeout=%ds for profile %s: %w",
+				holdoverTimeout, profile.Reference.ProfileName, err)
+		}
+	}
+
+	return nil
+}
+
+func waitForHardwareConfigHoldoverTimeoutsFromMap(
+	client *clients.Settings,
+	nodeName string,
+	profiles []*ProfileInfo,
+	oldHoldovers HoldOverMap,
+	since time.Time,
+	timeout time.Duration,
+) error {
+	if client == nil || timeout <= 0 {
+		return nil
+	}
+
+	seen := make(map[*ptp.HardwareConfigBuilder]bool)
+	deadline := time.Now().Add(timeout)
+
+	for _, profile := range profiles {
+		if !usesHardwareConfigHoldover(profile) {
+			continue
+		}
+
+		if seen[profile.HardwareConfig] {
+			continue
+		}
+
+		oldHoldover, ok := oldHoldovers[profile.Reference]
+		if !ok || oldHoldover == nil {
+			continue
+		}
+
+		seen[profile.HardwareConfig] = true
+
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return fmt.Errorf(
+				"timed out waiting for HardwareConfig holdover restore Timeout=%ds for profile %s on node %s",
+				*oldHoldover, profile.Reference.ProfileName, nodeName)
+		}
+
+		err := daemonlogs.WaitForHardwareConfigHoldoverTimeout(
+			client, nodeName, *oldHoldover,
+			daemonlogs.WithStartTime(since),
+			daemonlogs.WithTimeout(remaining))
+		if err != nil {
+			return fmt.Errorf(
+				"daemon did not restore HardwareConfig holdover Timeout=%ds for profile %s: %w",
+				*oldHoldover, profile.Reference.ProfileName, err)
 		}
 	}
 
