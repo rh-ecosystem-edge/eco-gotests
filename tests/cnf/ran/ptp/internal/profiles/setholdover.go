@@ -387,9 +387,11 @@ func isHardwareConfigHoldoverReceiver(profile *ProfileInfo) bool {
 
 // profilesPublishingHoldoverMetric returns profiles whose holdover timeout should be asserted in
 // Prometheus. When any profile in the set is HardwareConfig-backed, only HC receivers are included:
-// sibling transmitters still get PtpClockThreshold writes but do not publish HoldOverTimeout /
-// LocalHoldoverTimeout on GNR-D. Without HardwareConfig, every profile is expected to publish
-// HoldOverTimeout (legacy path).
+// sibling transmitters and legacy PtpConfig profiles may still be mutated by SetHoldOverTimeouts but
+// do not publish HoldOverTimeout / LocalHoldoverTimeout on GNR-D. Callers such as
+// WaitForHoldOverTimeouts treat an empty result with a non-empty input as an error so
+// transmitter-only sets cannot pass vacuously. Without HardwareConfig, every profile is expected to
+// publish HoldOverTimeout (legacy path).
 func profilesPublishingHoldoverMetric(profiles []*ProfileInfo) []*ProfileInfo {
 	hasHardwareConfig := false
 
