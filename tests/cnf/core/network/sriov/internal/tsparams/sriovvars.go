@@ -3,6 +3,7 @@ package tsparams
 import (
 	"time"
 
+	nadv1 "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/apis/k8s.cni.cncf.io/v1"
 	sriovv1 "github.com/k8snetworkplumbingwg/sriov-network-operator/api/v1"
 	nmstateV1 "github.com/nmstate/kubernetes-nmstate/api/v1"
 	nmstateV1beta1 "github.com/nmstate/kubernetes-nmstate/api/v1beta1"
@@ -40,13 +41,17 @@ var (
 		{Cr: &nmstateV1.NodeNetworkConfigurationPolicyList{}},
 		{Cr: &nmstateV1beta1.NodeNetworkStateList{}},
 		{Cr: &nmstateV1beta1.NodeNetworkConfigurationEnactmentList{}},
+		{Cr: &nadv1.NetworkAttachmentDefinitionList{}},
 	}
 
 	// ReporterNamespacesToDump tells to the reporter what namespaces to dump.
 	ReporterNamespacesToDump = map[string]string{
-		NetConfig.SriovOperatorNamespace: NetConfig.SriovOperatorNamespace,
-		TestNamespaceName:                "other",
-		"openshift-nmstate":              "nmstate operator",
+		NetConfig.SriovOperatorNamespace:   "sriov",
+		NetConfig.MultusNamesapce:          "multus",
+		NetConfig.NMStateOperatorNamespace: "nmstate",
+		NetConfig.MCONamespace:             "machine-config",
+		TestNamespaceName:                  "other",
+		"openshift-nmstate":                "nmstate operator",
 	}
 	// ClientIPv4IPAddress represents the IPv4 address (with CIDR range) for test pods.
 	ClientIPv4IPAddress = "192.168.0.1/24"
