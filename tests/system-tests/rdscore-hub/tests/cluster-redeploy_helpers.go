@@ -5,10 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/argocd"
+	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/bmh"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clients"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clusterversion"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/configmap"
@@ -32,6 +36,68 @@ import (
 )
 
 const siteConfigOperatorConfigMapName = "siteconfig-operator-configuration"
+
+// recordSpokeBaseline validates the spoke preconditions and records its baseline into the provided
+// pointers: the OpenShift version, the Ready node count, and the ClusterDeployment ClusterID/InfraID.
+// It skips the suite for a single-node spoke and fails if any precondition (provisioned
+// ClusterInstance, bare-metal hosts, Available ManagedCluster) is not met.
+func recordSpokeBaseline(version *string, nodeCount *int, clusterID, infraID *string) {
+	By("checking the spoke is a multi-node cluster and recording its baseline")
+
+	count, err := readySpokeNodeCount()
+	Expect(err).ToNot(HaveOccurred(), "Spoke nodes are not all Ready")
+
+	if count < 2 {
+		Skip("CNF-24973 applies only to a multi-node spoke")
+	}
+
+	ocpVersion, err := spokeOCPVersion(APIClient)
+	Expect(err).ToNot(HaveOccurred(), "Spoke API is unavailable")
+	waitSpokeNodesReady()
+
+	*version = ocpVersion
+	*nodeCount = count
+
+	klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+		"Baseline recorded for spoke %q: OCP version %s, %d nodes Ready",
+		RDSCoreHubConfig.SpokeName, ocpVersion, count)
+
+	By("checking the ClusterInstance is provisioned on the hub")
+
+	clusterInstance, err := siteconfig.PullClusterInstance(
+		HubAPIClient, RDSCoreHubConfig.SpokeName, RDSCoreHubConfig.SpokeName)
+	Expect(err).ToNot(HaveOccurred(), "Failed to find spoke ClusterInstance")
+	_, err = clusterInstance.WaitForCondition(metav1.Condition{
+		Type: string(siteconfigv1alpha1.ClusterProvisioned), Reason: string(siteconfigv1alpha1.Completed),
+	}, 5*time.Minute)
+	Expect(err).ToNot(HaveOccurred(), "Spoke ClusterInstance is not provisioned")
+
+	By("checking the spoke uses bare-metal hosts")
+
+	hosts, err := bmh.List(HubAPIClient, RDSCoreHubConfig.SpokeName)
+	Expect(err).ToNot(HaveOccurred(), "Failed to list spoke BareMetalHosts")
+	Expect(hosts).ToNot(BeEmpty(), "CNF-24973 requires bare-metal hosts")
+
+	clusterDeployment, err := hive.PullClusterDeployment(
+		HubAPIClient, RDSCoreHubConfig.SpokeName, RDSCoreHubConfig.SpokeName)
+	Expect(err).ToNot(HaveOccurred(), "Failed to find spoke ClusterDeployment")
+
+	*clusterID = clusterDeployment.Object.Spec.ClusterMetadata.ClusterID
+	*infraID = clusterDeployment.Object.Spec.ClusterMetadata.InfraID
+
+	Expect(*clusterID).ToNot(BeEmpty(), "ClusterDeployment has no cluster ID")
+	Expect(*infraID).ToNot(BeEmpty(), "ClusterDeployment has no infra ID")
+
+	klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+		"Baseline ClusterDeployment identity: ClusterID=%s InfraID=%s", *clusterID, *infraID)
+
+	managedCluster, err := ocm.PullManagedCluster(HubAPIClient, RDSCoreHubConfig.SpokeName)
+	Expect(err).ToNot(HaveOccurred(), "Failed to find the spoke ManagedCluster")
+	_, err = managedCluster.WaitForCondition(metav1.Condition{
+		Type: "ManagedClusterConditionAvailable", Status: metav1.ConditionTrue,
+	}, 5*time.Minute)
+	Expect(err).ToNot(HaveOccurred(), "Spoke ManagedCluster is not Available before the redeploy")
+}
 
 // spokeOCPVersion returns the spoke cluster's desired OpenShift version via the ClusterVersion CR.
 func spokeOCPVersion(apiClient *clients.Settings) (string, error) {
@@ -175,10 +241,242 @@ func deleteSpokeClusterInstance(timeout time.Duration) error {
 	return nil
 }
 
+// resourceRef identifies a hub-side resource in the spoke namespace by kind and name.
+type resourceRef struct {
+	kind string // "secret" or "configmap"
+	name string
+}
+
+// backedUpResource holds a deep copy of a hub-side resource in the spoke namespace that is
+// created out-of-band (not from the GitOps repo), so the test can recreate it after the
+// ClusterInstance is deleted. Removing the spoke's hub-side namespace takes such resources with
+// it, Argo CD cannot recreate them from Git, and without them the recreated ClusterInstance
+// fails SiteConfig validation (for example "failed to validate Pull Secret").
+type backedUpResource struct {
+	resourceRef
+	object goclient.Object
+}
+
+// parseBackupResources parses a comma-separated "kind/name" list (kinds: secret, configmap) into
+// resource references. Empty entries are ignored.
+func parseBackupResources(spec string) ([]resourceRef, error) {
+	var refs []resourceRef
+
+	for _, entry := range strings.Split(spec, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+
+		kind, name, found := strings.Cut(entry, "/")
+		if !found {
+			return nil, fmt.Errorf("invalid backup resource %q: expected kind/name", entry)
+		}
+
+		kind, name = strings.TrimSpace(kind), strings.TrimSpace(name)
+		if kind == "" || name == "" {
+			return nil, fmt.Errorf("invalid backup resource %q: empty kind or name", entry)
+		}
+
+		kind = strings.ToLower(kind)
+		if kind != "secret" && kind != "configmap" {
+			return nil, fmt.Errorf(
+				"invalid backup resource %q: unsupported kind %q (want secret or configmap)", entry, kind)
+		}
+
+		refs = append(refs, resourceRef{kind: kind, name: name})
+	}
+
+	return refs, nil
+}
+
+// newSpokeNamespaceObject returns an empty object of the given kind to fetch from or create in
+// the spoke namespace.
+func newSpokeNamespaceObject(kind string) goclient.Object {
+	if kind == "configmap" {
+		return &corev1.ConfigMap{}
+	}
+
+	return &corev1.Secret{}
+}
+
+// backupSpokePrerequisites deep-copies the out-of-band resources the recreated ClusterInstance
+// needs but Argo CD cannot recreate from the GitOps repo: the pull secret referenced by the
+// ClusterInstance (discovered automatically - this is the resource SiteConfig validation checks
+// before provisioning) plus any extra resources the user listed in
+// ECO_RDSCORE_HUB_BACKUP_RESOURCES.
+func backupSpokePrerequisites(extraResourcesSpec string) ([]backedUpResource, error) {
+	var refs []resourceRef
+
+	clusterInstance, err := siteconfig.PullClusterInstance(
+		HubAPIClient, RDSCoreHubConfig.SpokeName, RDSCoreHubConfig.SpokeName)
+	if err != nil {
+		return nil, fmt.Errorf("get ClusterInstance %s to discover its pull secret: %w",
+			RDSCoreHubConfig.SpokeName, err)
+	}
+
+	if pullSecretName := clusterInstance.Object.Spec.PullSecretRef.Name; pullSecretName != "" {
+		refs = append(refs, resourceRef{kind: "secret", name: pullSecretName})
+	}
+
+	extraRefs, err := parseBackupResources(extraResourcesSpec)
+	if err != nil {
+		return nil, err
+	}
+
+	refs = append(refs, extraRefs...)
+
+	spokeNamespace := RDSCoreHubConfig.SpokeName
+
+	var backups []backedUpResource
+
+	for _, ref := range refs {
+		duplicate := false
+
+		for _, backup := range backups {
+			if backup.resourceRef == ref {
+				duplicate = true
+
+				break
+			}
+		}
+
+		if duplicate {
+			continue
+		}
+
+		object := newSpokeNamespaceObject(ref.kind)
+		if err = HubAPIClient.Get(context.Background(),
+			types.NamespacedName{Name: ref.name, Namespace: spokeNamespace}, object); err != nil {
+			return nil, fmt.Errorf("back up %s %s/%s: %w", ref.kind, spokeNamespace, ref.name, err)
+		}
+
+		backups = append(backups, backedUpResource{resourceRef: ref, object: object})
+
+		klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+			"Backed up out-of-band spoke prerequisite %s %s/%s for recreation after the redeploy",
+			ref.kind, spokeNamespace, ref.name)
+	}
+
+	if len(backups) == 0 {
+		klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+			"No out-of-band spoke prerequisites to back up (ClusterInstance has no pull secret "+
+				"reference and %q is unset)", "ECO_RDSCORE_HUB_BACKUP_RESOURCES")
+	}
+
+	return backups, nil
+}
+
+// resetResourceMetadata strips the fields the API server owns from a copied object so it can be
+// re-created as a new object.
+func resetResourceMetadata(object goclient.Object) {
+	object.SetResourceVersion("")
+	object.SetUID("")
+	object.SetGeneration(0)
+	object.SetCreationTimestamp(metav1.Time{})
+	object.SetManagedFields(nil)
+}
+
+// ensureBackedUpResources recreates the backed-up out-of-band resources in the spoke namespace if
+// they are missing. It is idempotent: resources that still exist are left untouched.
+func ensureBackedUpResources(backups []backedUpResource) error {
+	spokeNamespace := RDSCoreHubConfig.SpokeName
+
+	for _, backup := range backups {
+		live := newSpokeNamespaceObject(backup.kind)
+
+		err := HubAPIClient.Get(context.Background(),
+			types.NamespacedName{Name: backup.name, Namespace: spokeNamespace}, live)
+		if err == nil {
+			continue
+		}
+
+		if !apierrors.IsNotFound(err) {
+			return fmt.Errorf("check %s %s/%s: %w", backup.kind, spokeNamespace, backup.name, err)
+		}
+
+		recreated, ok := backup.object.DeepCopyObject().(goclient.Object)
+		if !ok {
+			return fmt.Errorf("deep copy %s %s/%s for recreation", backup.kind, spokeNamespace, backup.name)
+		}
+
+		resetResourceMetadata(recreated)
+
+		if err = HubAPIClient.Create(context.Background(), recreated); err != nil &&
+			!apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("recreate %s %s/%s: %w", backup.kind, spokeNamespace, backup.name, err)
+		}
+
+		klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+			"Recreated out-of-band spoke prerequisite %s %s/%s (Argo CD cannot recreate it from Git)",
+			backup.kind, spokeNamespace, backup.name)
+	}
+
+	return nil
+}
+
+// retriggerClustersAppSync re-triggers Argo CD syncs of the clusters application until the
+// ClusterInstance reappears, recreating the out-of-band prerequisites along the way. A single
+// sync can fail transiently (for example the spoke namespace is still terminating from the
+// delete), and with automated sync paused Argo CD does not retry on its own, so the sync is
+// re-requested on each poll until the ClusterInstance exists. The app stays OutOfSync for the
+// whole ~1h reinstall, so its Synced status is intentionally not used as a gate.
+func retriggerClustersAppSync(timeout time.Duration, backups []backedUpResource) error {
+	syncAttempts := 0
+
+	syncErr := wait.PollUntilContextTimeout(context.Background(), time.Minute, timeout, true,
+		func(_ context.Context) (bool, error) {
+			// Recreate the out-of-band prerequisites (pull secret, ...) as soon as the spoke
+			// namespace accepts them: Argo CD cannot recreate them from Git, and without them the
+			// recreated ClusterInstance fails SiteConfig validation. Failures are tolerated here
+			// (the namespace may still be terminating from the delete) and retried on the next poll.
+			if ensureErr := ensureBackedUpResources(backups); ensureErr != nil {
+				klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+					"Out-of-band spoke prerequisites not recreatable yet: %v", ensureErr)
+			}
+
+			if _, pullErr := siteconfig.PullClusterInstance(
+				HubAPIClient, RDSCoreHubConfig.SpokeName, RDSCoreHubConfig.SpokeName); pullErr == nil {
+				return true, nil
+			}
+
+			syncAttempts++
+
+			app, pullErr := argocd.PullApplication(
+				HubAPIClient, RDSCoreHubConfig.ClustersAppName, RDSCoreHubConfig.GitOpsNamespace)
+			if pullErr != nil {
+				klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+					"ClusterInstance %q not present in namespace %q yet, but the clusters application "+
+						"cannot be pulled to re-trigger a sync (attempt %d): %v",
+					RDSCoreHubConfig.SpokeName, RDSCoreHubConfig.SpokeName, syncAttempts, pullErr)
+
+				return false, nil
+			}
+
+			app.Definition.Operation = &argocdtypes.Operation{Sync: &argocdtypes.SyncOperation{Prune: false}}
+			_, _ = app.Update(false)
+
+			klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+				"ClusterInstance %q not present in namespace %q yet; re-triggered Argo CD sync of "+
+					"%q (attempt %d, polling every minute)",
+				RDSCoreHubConfig.SpokeName, RDSCoreHubConfig.SpokeName,
+				RDSCoreHubConfig.ClustersAppName, syncAttempts)
+
+			return false, nil
+		})
+	if syncErr != nil {
+		logClusterRedeployDiagnostics("ClusterInstance was not recreated by Argo CD")
+
+		return fmt.Errorf("wait for ClusterInstance %s to be recreated: %w", RDSCoreHubConfig.SpokeName, syncErr)
+	}
+
+	return nil
+}
+
 // syncClustersApplication triggers an Argo CD sync of the clusters application and waits for the
 // spoke to be fully (re)deployed: the ClusterInstance is recreated, reports ClusterProvisioned/
 // Completed, and the ManagedCluster becomes Available.
-func syncClustersApplication(timeout time.Duration) error {
+func syncClustersApplication(timeout time.Duration, backups []backedUpResource) error {
 	if err := HubAPIClient.AttachScheme(siteconfigv1alpha1.AddToScheme); err != nil {
 		return err
 	}
@@ -187,34 +485,17 @@ func syncClustersApplication(timeout time.Duration) error {
 		"Triggering Argo CD syncs of %q until ClusterInstance %q is recreated",
 		RDSCoreHubConfig.ClustersAppName, RDSCoreHubConfig.SpokeName)
 
-	// Re-trigger the sync until the ClusterInstance reappears. A single sync can fail transiently
-	// (for example the spoke namespace is still terminating from the delete), and with automated sync
-	// paused Argo CD does not retry on its own, so re-request the sync on each poll until the
-	// ClusterInstance exists. The long reprovision is then tracked through the ClusterInstance
-	// conditions and the ManagedCluster status below; the app stays OutOfSync for the whole ~1h
-	// reinstall, so its Synced status is intentionally not used as a gate.
-	syncErr := wait.PollUntilContextTimeout(context.Background(), time.Minute, timeout, true,
-		func(_ context.Context) (bool, error) {
-			if _, pullErr := siteconfig.PullClusterInstance(
-				HubAPIClient, RDSCoreHubConfig.SpokeName, RDSCoreHubConfig.SpokeName); pullErr == nil {
-				return true, nil
-			}
+	if err := retriggerClustersAppSync(timeout, backups); err != nil {
+		return err
+	}
 
-			app, pullErr := argocd.PullApplication(
-				HubAPIClient, RDSCoreHubConfig.ClustersAppName, RDSCoreHubConfig.GitOpsNamespace)
-			if pullErr != nil {
-				return false, nil
-			}
+	// The spoke namespace exists again (the ClusterInstance is in it), so any out-of-band
+	// prerequisite that is still missing must be recreated now: without it the reinstall never
+	// passes validation and never provisions.
+	if err := ensureBackedUpResources(backups); err != nil {
+		logClusterRedeployDiagnostics("Out-of-band spoke prerequisites could not be recreated")
 
-			app.Definition.Operation = &argocdtypes.Operation{Sync: &argocdtypes.SyncOperation{Prune: false}}
-			_, _ = app.Update(false)
-
-			return false, nil
-		})
-	if syncErr != nil {
-		logClusterRedeployDiagnostics("ClusterInstance was not recreated by Argo CD")
-
-		return fmt.Errorf("wait for ClusterInstance %s to be recreated: %w", RDSCoreHubConfig.SpokeName, syncErr)
+		return fmt.Errorf("recreate out-of-band spoke prerequisites after the ClusterInstance: %w", err)
 	}
 
 	klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
@@ -311,6 +592,10 @@ func logClusterRedeployDiagnostics(stage string) {
 // spoke.
 func refreshSpokeAPIClientFromClusterDeployment() error {
 	var lastErr error
+
+	klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+		"Waiting for the redeployed spoke admin kubeconfig Secret to be published and valid " +
+			"(polling every 15s, up to 10m); the reinstall rotates the spoke CA so the old client fails")
 
 	pollErr := wait.PollUntilContextTimeout(context.Background(), 15*time.Second, 10*time.Minute, true,
 		func(ctx context.Context) (bool, error) {
@@ -471,6 +756,7 @@ func waitForClusterInstance(name, namespace string, present bool, timeout time.D
 	}
 
 	return waitForHubObject(
+		"ClusterInstance",
 		&siteconfigv1alpha1.ClusterInstance{},
 		types.NamespacedName{Name: name, Namespace: namespace}, present, timeout)
 }
@@ -481,13 +767,34 @@ func waitForManagedCluster(name string, present bool, timeout time.Duration) err
 	}
 
 	return waitForHubObject(
+		"ManagedCluster",
 		&ocmclusterv1.ManagedCluster{},
 		types.NamespacedName{Name: name}, present, timeout)
 }
 
-func waitForHubObject(object goclient.Object, key types.NamespacedName, present bool, timeout time.Duration) error {
+// waitForHubObject polls the hub API until the object is present or absent, logging what object
+// and state is being waited for on every check so a timeout is actionable.
+func waitForHubObject(
+	objectKind string, object goclient.Object, key types.NamespacedName, present bool, timeout time.Duration) error {
+	expectedState := "absent"
+	if present {
+		expectedState = "present"
+	}
+
+	objectScope := fmt.Sprintf("namespace %s", key.Namespace)
+	if key.Namespace == "" {
+		objectScope = "cluster scope"
+	}
+
+	klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+		"Waiting for %s %s in %s to be %s (polling every 5s, timeout %s)",
+		objectKind, key.Name, objectScope, expectedState, timeout)
+
 	return wait.PollUntilContextTimeout(context.Background(), 5*time.Second, timeout, true,
 		func(ctx context.Context) (bool, error) {
+			klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+				"Checking %s %s in %s is %s", objectKind, key.Name, objectScope, expectedState)
+
 			err := HubAPIClient.Get(ctx, key, object)
 			if apierrors.IsNotFound(err) {
 				return !present, nil
