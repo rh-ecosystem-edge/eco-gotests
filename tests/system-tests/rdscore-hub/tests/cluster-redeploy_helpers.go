@@ -2,7 +2,9 @@ package tests
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -705,11 +707,13 @@ func tryRefreshSpokeAPIClientFromClusterDeployment() error {
 	}
 
 	kubeconfigPath := os.Getenv("KUBECONFIG")
-	if err = replaceKubeconfigFile(kubeconfigPath, kubeconfig); err != nil {
+
+	effectiveKubeconfigPath, err := replaceKubeconfigFile(kubeconfigPath, kubeconfig)
+	if err != nil {
 		return fmt.Errorf("refresh spoke kubeconfig at %s: %w", kubeconfigPath, err)
 	}
 
-	spokeClient := clients.New(kubeconfigPath)
+	spokeClient := clients.New(effectiveKubeconfigPath)
 	if spokeClient == nil {
 		return fmt.Errorf("create spoke API client from ClusterDeployment kubeconfig")
 	}
@@ -724,17 +728,81 @@ func tryRefreshSpokeAPIClientFromClusterDeployment() error {
 	return nil
 }
 
-func replaceKubeconfigFile(path string, data []byte) error {
+// replaceKubeconfigFile persists the refreshed spoke kubeconfig and returns the path clients
+// should load it from. It prefers an atomic in-place replacement of the existing kubeconfig.
+// When the kubeconfig directory is not writable (for example a read-only mount in the test
+// pod), it falls back to writing the kubeconfig to a temporary file and repointing the
+// KUBECONFIG environment variable at it, so anything resolving the kubeconfig through the
+// environment picks up the refreshed credentials.
+func replaceKubeconfigFile(path string, data []byte) (string, error) {
 	paths := filepath.SplitList(path)
 	if len(paths) != 1 || paths[0] == "" {
-		return fmt.Errorf("expected one kubeconfig file path, got %q", path)
+		return "", fmt.Errorf("expected one kubeconfig file path, got %q", path)
 	}
 
 	resolvedPath, err := filepath.EvalSymlinks(paths[0])
 	if err != nil {
-		return fmt.Errorf("resolve kubeconfig path: %w", err)
+		return "", fmt.Errorf("resolve kubeconfig path: %w", err)
 	}
 
+	err = replaceKubeconfigAtomically(resolvedPath, data)
+	if err == nil {
+		return resolvedPath, nil
+	}
+
+	if !isPermissionOrReadOnlyError(err) {
+		return "", err
+	}
+
+	klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+		"Kubeconfig directory %s is not writable (%v); writing the refreshed kubeconfig to a "+
+			"temporary file and repointing KUBECONFIG at it",
+		filepath.Dir(resolvedPath), err)
+
+	temporaryFile, err := os.CreateTemp("", ".kubeconfig-*")
+	if err != nil {
+		return "", fmt.Errorf("create fallback kubeconfig: %w", err)
+	}
+
+	temporaryPath := temporaryFile.Name()
+
+	keepTemporaryFile := false
+	defer func() {
+		if !keepTemporaryFile {
+			_ = os.Remove(temporaryPath)
+		}
+	}()
+
+	if _, err = temporaryFile.Write(data); err != nil {
+		_ = temporaryFile.Close()
+
+		return "", fmt.Errorf("write fallback kubeconfig: %w", err)
+	}
+
+	// The kubeconfig grants admin access to the spoke; os.CreateTemp already creates it
+	// with 0600, keep it that way.
+	if err = temporaryFile.Sync(); err != nil {
+		_ = temporaryFile.Close()
+
+		return "", fmt.Errorf("sync fallback kubeconfig: %w", err)
+	}
+
+	if err = temporaryFile.Close(); err != nil {
+		return "", fmt.Errorf("close fallback kubeconfig: %w", err)
+	}
+
+	if err = os.Setenv("KUBECONFIG", temporaryPath); err != nil {
+		return "", fmt.Errorf("repoint KUBECONFIG at %s: %w", temporaryPath, err)
+	}
+
+	keepTemporaryFile = true
+
+	return temporaryPath, nil
+}
+
+// replaceKubeconfigAtomically swaps the kubeconfig at resolvedPath with data via a temporary
+// file in the same directory followed by a rename.
+func replaceKubeconfigAtomically(resolvedPath string, data []byte) error {
 	fileInfo, err := os.Stat(resolvedPath)
 	if err != nil {
 		return fmt.Errorf("stat kubeconfig: %w", err)
@@ -794,6 +862,12 @@ func replaceKubeconfigFile(path string, data []byte) error {
 	keepTemporaryFile = true
 
 	return nil
+}
+
+// isPermissionOrReadOnlyError reports whether err indicates the filesystem rejected the
+// operation because of permissions or a read-only mount.
+func isPermissionOrReadOnlyError(err error) bool {
+	return err != nil && (errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS))
 }
 
 func setClustersSyncPolicy(policy *argocdtypes.SyncPolicy) error {
