@@ -9,7 +9,11 @@ Currently covered:
 
 - **Cluster redeploy** (CNF-24973 / Polarion `OCP-91190`): delete the `ClusterInstance` to
   detach the running spoke from the hub, confirm the spoke keeps running, then recreate the
-  `ClusterInstance` to reinstall and re-attach it.
+  `ClusterInstance` to reinstall and re-attach it. The default run executes both test cases in
+  order; each can also run on its own via its label (`rdscore-hub-cluster-detach` /
+  `rdscore-hub-cluster-reinstall`). A standalone reinstall deletes a still-existing
+  `ClusterInstance` first and can also start from an already-detached spoke; a detach-only run
+  deliberately leaves the spoke detached with automated sync paused.
 
 ## Environment variables
 

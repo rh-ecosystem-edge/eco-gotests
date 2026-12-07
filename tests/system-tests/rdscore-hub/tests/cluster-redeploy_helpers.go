@@ -37,11 +37,11 @@ import (
 
 const siteConfigOperatorConfigMapName = "siteconfig-operator-configuration"
 
-// recordSpokeBaseline validates the spoke preconditions and records its baseline into the provided
-// pointers: the OpenShift version, the Ready node count, and the ClusterDeployment ClusterID/InfraID.
-// It skips the suite for a single-node spoke and fails if any precondition (provisioned
-// ClusterInstance, bare-metal hosts, Available ManagedCluster) is not met.
-func recordSpokeBaseline(version *string, nodeCount *int, clusterID, infraID *string) {
+// recordSpokeBaseline validates the spoke-side preconditions and records the baseline the redeploy
+// must preserve: the OpenShift version and the Ready node count. It skips the suite for a
+// single-node spoke. It only talks to the spoke API, so it also works for a detached spoke, letting
+// the reinstall test case start from the state the detach test case leaves behind.
+func recordSpokeBaseline(version *string, nodeCount *int) {
 	By("checking the spoke is a multi-node cluster and recording its baseline")
 
 	count, err := readySpokeNodeCount()
@@ -61,7 +61,13 @@ func recordSpokeBaseline(version *string, nodeCount *int, clusterID, infraID *st
 	klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
 		"Baseline recorded for spoke %q: OCP version %s, %d nodes Ready",
 		RDSCoreHubConfig.SpokeName, ocpVersion, count)
+}
 
+// verifyAttachedSpokeBaseline checks the hub-side preconditions of the detach test case and records
+// the ClusterDeployment identity baseline: a provisioned ClusterInstance, bare-metal hosts, and an
+// Available ManagedCluster. These hub objects only exist while the spoke is attached, so they are
+// skipped when the suite starts from an already-detached spoke.
+func verifyAttachedSpokeBaseline(clusterID, infraID *string) {
 	By("checking the ClusterInstance is provisioned on the hub")
 
 	clusterInstance, err := siteconfig.PullClusterInstance(
@@ -99,6 +105,38 @@ func recordSpokeBaseline(version *string, nodeCount *int, clusterID, infraID *st
 	Expect(err).ToNot(HaveOccurred(), "Spoke ManagedCluster is not Available before the redeploy")
 }
 
+// spokeClusterInstancePresent reports whether the spoke ClusterInstance currently exists on the
+// hub, distinguishing an attached spoke from one left detached by a previous detach run.
+func spokeClusterInstancePresent() bool {
+	if err := HubAPIClient.AttachScheme(siteconfigv1alpha1.AddToScheme); err != nil {
+		return false
+	}
+
+	_, err := siteconfig.PullClusterInstance(
+		HubAPIClient, RDSCoreHubConfig.SpokeName, RDSCoreHubConfig.SpokeName)
+
+	return err == nil
+}
+
+// pauseClustersAutoSync disables automated sync on the clusters application so Argo CD does not
+// immediately recreate a deleted ClusterInstance. It returns whether the sync policy was changed,
+// so the caller can restore the original policy later.
+func pauseClustersAutoSync(clustersApp *argocd.ApplicationBuilder) (bool, error) {
+	if clustersApp.Definition.Spec.SyncPolicy == nil ||
+		clustersApp.Definition.Spec.SyncPolicy.Automated == nil {
+		return false, nil
+	}
+
+	pausedPolicy := clustersApp.Definition.Spec.SyncPolicy.DeepCopy()
+	pausedPolicy.Automated = nil
+
+	if err := setClustersSyncPolicy(pausedPolicy); err != nil {
+		return false, fmt.Errorf("pause clusters app auto-sync: %w", err)
+	}
+
+	return true, nil
+}
+
 // spokeOCPVersion returns the spoke cluster's desired OpenShift version via the ClusterVersion CR.
 func spokeOCPVersion(apiClient *clients.Settings) (string, error) {
 	clusterVersion, err := clusterversion.Pull(apiClient)
@@ -132,9 +170,15 @@ func readySpokeNodeCount() (int, error) {
 		}
 
 		if !ready {
+			klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+				"Spoke node %s is not Ready; waiting for it to become Ready", node.Object.Name)
+
 			return 0, fmt.Errorf("spoke node %s is not Ready", node.Object.Name)
 		}
 	}
+
+	klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+		"Checked spoke nodes: %d nodes, all Ready", len(nodeList))
 
 	return len(nodeList), nil
 }
@@ -159,6 +203,10 @@ func findSiteConfigOperatorConfigMapNamespace() (string, error) {
 	case 0:
 		return "", fmt.Errorf("ConfigMap %s was not found in any namespace", siteConfigOperatorConfigMapName)
 	case 1:
+		klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+			"SiteConfig operator configuration ConfigMap %s found in namespace %s",
+			siteConfigOperatorConfigMapName, namespaces[0])
+
 		return namespaces[0], nil
 	default:
 		return "", fmt.Errorf("found %s in multiple namespaces: %v", siteConfigOperatorConfigMapName, namespaces)
@@ -179,6 +227,9 @@ func enableSiteConfigReinstalls(namespace string) (string, bool, bool, error) {
 
 	originalValue, originallySet := config.Definition.Data["allowReinstalls"]
 	if originalValue == "true" {
+		klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+			"SiteConfig allowReinstalls already enabled in namespace %s", namespace)
+
 		return originalValue, originallySet, false, nil
 	}
 
@@ -186,6 +237,10 @@ func enableSiteConfigReinstalls(namespace string) (string, bool, bool, error) {
 	if _, err = config.Update(); err != nil {
 		return originalValue, originallySet, true, fmt.Errorf("enable SiteConfig reinstallation: %w", err)
 	}
+
+	klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+		"SiteConfig allowReinstalls enabled in namespace %s (originally set=%t, value=%q)",
+		namespace, originallySet, originalValue)
 
 	return originalValue, originallySet, true, nil
 }
@@ -211,6 +266,10 @@ func restoreSiteConfigReinstalls(namespace, originalValue string, originallySet 
 		return fmt.Errorf("restore SiteConfig allowReinstalls setting: %w", err)
 	}
 
+	klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+		"SiteConfig allowReinstalls restored in namespace %s (value=%q, originally set=%t)",
+		namespace, originalValue, originallySet)
+
 	return nil
 }
 
@@ -226,6 +285,10 @@ func deleteSpokeClusterInstance(timeout time.Duration) error {
 	if err != nil {
 		return fmt.Errorf("get ClusterInstance %s to delete: %w", RDSCoreHubConfig.SpokeName, err)
 	}
+
+	klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+		"Deleting ClusterInstance %s/%s to detach the spoke",
+		RDSCoreHubConfig.SpokeName, RDSCoreHubConfig.SpokeName)
 
 	if err = HubAPIClient.Delete(context.Background(), clusterInstance.Object); err != nil &&
 		!apierrors.IsNotFound(err) {
@@ -368,13 +431,16 @@ func backupSpokePrerequisites(extraResourcesSpec string) ([]backedUpResource, er
 }
 
 // resetResourceMetadata strips the fields the API server owns from a copied object so it can be
-// re-created as a new object.
+// re-created as a new object. Owner references are cleared as well: they point at owners by UID,
+// and after the spoke namespace is recreated those owners have new UIDs, so a restored object
+// keeping the old references would be garbage-collected.
 func resetResourceMetadata(object goclient.Object) {
 	object.SetResourceVersion("")
 	object.SetUID("")
 	object.SetGeneration(0)
 	object.SetCreationTimestamp(metav1.Time{})
 	object.SetManagedFields(nil)
+	object.SetOwnerReferences(nil)
 }
 
 // ensureBackedUpResources recreates the backed-up out-of-band resources in the spoke namespace if
