@@ -18,6 +18,11 @@ type HubConfig struct {
 	ClustersAppName string `envconfig:"ECO_RDSCORE_HUB_CLUSTERS_APP_NAME" default:"clusters"`
 	// GitOpsNamespace is the namespace of the OpenShift GitOps (Argo CD) applications.
 	GitOpsNamespace string `envconfig:"ECO_RDSCORE_HUB_GITOPS_NS" default:"openshift-gitops"`
+	// BackupResources lists extra hub-side resources in the spoke namespace that are created
+	// out-of-band (not managed by Argo CD), as a comma-separated "kind/name" list with kind
+	// being "secret" or "configmap". The test backs them up before deleting the ClusterInstance
+	// and recreates them after, because Argo CD cannot recreate them from the GitOps repo.
+	BackupResources string `envconfig:"ECO_RDSCORE_HUB_BACKUP_RESOURCES"`
 }
 
 // NewHubConfig returns a new HubConfig populated from environment variables.

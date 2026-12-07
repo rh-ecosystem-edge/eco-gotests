@@ -9,8 +9,12 @@ import (
 const (
 	// Label is the top-level label for all rdscore-hub tests.
 	Label = "rdscore-hub"
-	// LabelClusterRedeploy selects the cluster redeploy test case.
+	// LabelClusterRedeploy selects both cluster redeploy test cases (detach and reinstall).
 	LabelClusterRedeploy = "rdscore-hub-cluster-redeploy"
+	// LabelClusterDetach selects the standalone detach test case.
+	LabelClusterDetach = "rdscore-hub-cluster-detach"
+	// LabelClusterReinstall selects the standalone reinstall/redeploy test case.
+	LabelClusterReinstall = "rdscore-hub-cluster-reinstall"
 	// RDSCoreHubLogLevel is the klog verbosity level used by the suite.
 	RDSCoreHubLogLevel = 90
 )

@@ -19,6 +19,7 @@ Currently covered:
 | `ECO_RDSCORE_HUB_SPOKE_NAME` | Name (and namespace) of the spoke `ClusterInstance` on the hub. |
 | `ECO_RDSCORE_HUB_CLUSTERS_APP_NAME` | Name of the clusters Argo CD application that manages the spoke. Defaults to `clusters`. |
 | `ECO_RDSCORE_HUB_GITOPS_NS` | Namespace of the OpenShift GitOps (Argo CD) applications. Defaults to `openshift-gitops`. |
+| `ECO_RDSCORE_HUB_BACKUP_RESOURCES` | Optional comma-separated list of extra out-of-band hub-side resources in the spoke namespace to back up before the redeploy and recreate after, as `kind/name` with kind `secret` or `configmap` (for example `secret/spoke00-pull-secret,configmap/my-cm`). The pull secret referenced by the `ClusterInstance` is always backed up automatically. |
 
 The default cluster `KUBECONFIG` must point at the spoke (RDS Core) cluster, which the suite
 uses for spoke health checks and refreshes automatically after a reinstall.
