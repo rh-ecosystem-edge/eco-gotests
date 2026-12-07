@@ -3,7 +3,6 @@
 package config
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -14,17 +13,31 @@ import (
 func TestGeneralConfigGetJunitReportPath(t *testing.T) {
 	t.Parallel()
 
-	cfg := GeneralConfig{ReportsDirAbsPath: "/tmp/reports"}
+	reportsDir := filepath.Join(t.TempDir(), "reports")
+	cfg := GeneralConfig{ReportsDirAbsPath: reportsDir}
+	tests := []struct {
+		name         string
+		input        string
+		expectedFile string
+	}{
+		{name: "path with extension", input: "tests/system/test.go", expectedFile: "test_junit.xml"},
+		{name: "without extension", input: "test", expectedFile: "test_junit.xml"},
+		{name: "different basename", input: "tests/system/other.go", expectedFile: "other_junit.xml"},
+	}
 
-	assert.Equal(t, filepath.Join("/tmp/reports", "test_junit.xml"),
-		cfg.GetJunitReportPath("tests/system/test.go"))
-	assert.Equal(t, filepath.Join("/tmp/reports", "test_junit.xml"),
-		cfg.GetJunitReportPath("test"))
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, filepath.Join(reportsDir, test.expectedFile), cfg.GetJunitReportPath(test.input))
+		})
+	}
 }
 
 func TestGeneralConfigGetReportPath(t *testing.T) {
 	t.Parallel()
 
+	reportsDir := filepath.Join(t.TempDir(), "reports")
 	tests := []struct {
 		name         string
 		enableReport bool
@@ -34,12 +47,12 @@ func TestGeneralConfigGetReportPath(t *testing.T) {
 		{
 			name:         "enabled",
 			enableReport: true,
-			reportsDir:   "/tmp/reports",
-			expectedPath: filepath.Join("/tmp/reports", "report_testrun.xml"),
+			reportsDir:   reportsDir,
+			expectedPath: filepath.Join(reportsDir, "report_testrun.xml"),
 		},
 		{
 			name:       "disabled",
-			reportsDir: "/tmp/reports",
+			reportsDir: reportsDir,
 		},
 	}
 
@@ -63,12 +76,10 @@ func TestGeneralConfigGetDumpFailedTestReportLocation(t *testing.T) {
 	tests := []struct {
 		name            string
 		dumpFailedTests bool
-		expectsLocation bool
 	}{
 		{
 			name:            "enabled creates report directory",
 			dumpFailedTests: true,
-			expectsLocation: true,
 		},
 		{
 			name:            "disabled does not create report directory",
@@ -87,7 +98,7 @@ func TestGeneralConfigGetDumpFailedTestReportLocation(t *testing.T) {
 			}
 
 			location := cfg.GetDumpFailedTestReportLocation("tests/system/test.go")
-			if !test.expectsLocation {
+			if !test.dumpFailedTests {
 				assert.Empty(t, location)
 				assert.NoDirExists(t, reportsDir)
 
@@ -96,8 +107,6 @@ func TestGeneralConfigGetDumpFailedTestReportLocation(t *testing.T) {
 
 			require.DirExists(t, reportsDir)
 			assert.Equal(t, filepath.Join(reportsDir, "failed_test"), location)
-			_, err := os.Stat(reportsDir)
-			require.NoError(t, err)
 		})
 	}
 }
