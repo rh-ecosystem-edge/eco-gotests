@@ -32,8 +32,7 @@ vars_from_code() {
     {
         grep -ohP 'envconfig:"ECO_[A-Z0-9_]+"' "$file" 2>/dev/null \
             | sed 's/envconfig:"//;s/"//' || true
-        grep -ohP 'os\.Getenv\("ECO_[A-Z0-9_]+"\)' "$file" 2>/dev/null \
-            | sed 's/os\.Getenv("//;s/")//' || true
+        grep -ohP 'os\.(?:Getenv|LookupEnv)\("\KECO_[A-Z0-9_]+(?="\))' "$file" 2>/dev/null || true
     } | sort -u
 }
 
@@ -45,7 +44,7 @@ vars_from_readme() {
     grep -ohP 'ECO_[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![_*A-Z0-9])' "$file" | sort -u
 }
 
-config_files=$(grep -rl 'envconfig:"ECO_\|os\.Getenv("ECO_' "$TESTS_DIR" --include="*.go" \
+config_files=$(grep -rlE 'envconfig:"ECO_|os\.(Getenv|LookupEnv)\("ECO_' "$TESTS_DIR" --include="*.go" \
     | grep -E '(config|env).*\.go$' \
     | sort -u)
 

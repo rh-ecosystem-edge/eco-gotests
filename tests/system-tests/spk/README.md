@@ -4,6 +4,7 @@
 
 | Variable | Default | Description |
 |----------|---------|-------------|
+| `ECO_SYSTEM_SPK_CONFIG_FILE_PATH` | Suite `default.yaml` | Path to the SPK configuration file |
 | `ECO_SYSTEM_SPK_WORKLOAD_NS` | `spk-test` | Namespace for SPK workload deployment |
 | `ECO_SYSTEM_SPK_INGRESS_TCP_IPV4_URL` | _(empty)_ | IPv4 URL for TCP ingress testing |
 | `ECO_SYSTEM_SPK_INGRESS_UDP_IPV4_URL` | _(empty)_ | IPv4 URL for UDP ingress testing |
