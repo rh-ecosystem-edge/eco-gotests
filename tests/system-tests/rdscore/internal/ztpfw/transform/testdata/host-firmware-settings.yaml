@@ -1,0 +1,12 @@
+apiVersion: metal3.io/v1alpha1
+kind: HostFirmwareSettings
+metadata:
+  # MUST be named after the node (== BMH name): SiteConfig renders templateRefs
+  # ConfigMap CRs verbatim, and BMO associates HFS to BMH by name. A template
+  # named after the cluster renders an orphan (found live 2026-11-05).
+  name: "worker-1.oai-cwl.ebc3.bos2.lab"
+  namespace: "oai-cwl"
+spec:
+  settings:
+    ProcCStates: "Enabled"
+    ProcC1E: "Enabled"
