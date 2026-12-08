@@ -12,6 +12,7 @@ import (
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/pod"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/reportxml"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/serviceaccount"
+	"github.com/rh-ecosystem-edge/eco-gotests/tests/hw-accel/kmm/internal/await"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/hw-accel/kmm/internal/define"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/hw-accel/kmm/internal/get"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/hw-accel/kmm/internal/kmmparams"
@@ -61,6 +62,11 @@ var _ = BeforeSuite(func() {
 
 		return
 	}
+
+	By("Verify Hub and spoke APIs are stable before starting tests")
+	Expect(await.APIStable(APIClient, 2*time.Minute)).ToNot(HaveOccurred(), "Hub API is not stable")
+	Expect(await.APIStable(ModulesConfig.SpokeAPIClient, 2*time.Minute)).ToNot(HaveOccurred(),
+		"spoke API is not stable")
 
 	By("Resolve DRA driver image for spoke k8s version")
 

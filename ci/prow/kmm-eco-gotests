@@ -15,6 +15,9 @@ export ECO_DUMP_FAILED_TESTS="${ECO_DUMP_FAILED_TESTS:-true}"
 export ECO_REPORTS_DUMP_DIR="${REPORT_ROOT}"
 export ECO_HWACCEL_KMM_REGISTRY="${ECO_HWACCEL_KMM_REGISTRY:-quay.io/ocp-edge-qe}"
 export ECO_HWACCEL_KMM_DEVICE_PLUGIN_IMAGE="${ECO_HWACCEL_KMM_DEVICE_PLUGIN_IMAGE:-quay.io/cvultur/device-plugin:latest-%s}"
+if [[ -z "${ECO_HWACCEL_KMM_DRA_DRIVER_IMAGE_REPO+x}" ]]; then
+  export ECO_HWACCEL_KMM_DRA_DRIVER_IMAGE_REPO="quay.io/ocp-edge-qe/dra-example-driver"
+fi
 export ECO_HWACCEL_KMM_SUBSCRIPTION_NAME="${ECO_HWACCEL_KMM_SUBSCRIPTION_NAME:-kernel-module-management-subscription}"
 export ECO_TEST_TIMEOUT="${ECO_TEST_TIMEOUT:-12h}"
 
@@ -48,7 +51,36 @@ collect_diagnostics() {
   oc get pods --all-namespaces -o wide > "${ARTIFACT_ROOT}/pods.txt"
   oc get events --all-namespaces --sort-by=.lastTimestamp > "${ARTIFACT_ROOT}/events.txt"
   oc get modules.kmm.sigs.x-k8s.io --all-namespaces -o yaml > "${ARTIFACT_ROOT}/modules.yaml"
+  oc get managedclustermodules.hub.kmm.sigs.x-k8s.io --all-namespaces -o yaml \
+    > "${ARTIFACT_ROOT}/managedclustermodules.yaml"
+  oc get moduleimagesconfigs.kmm.sigs.x-k8s.io --all-namespaces -o yaml \
+    > "${ARTIFACT_ROOT}/moduleimagesconfigs.yaml"
+  oc get modulebuildsignconfigs.kmm.sigs.x-k8s.io --all-namespaces -o yaml \
+    > "${ARTIFACT_ROOT}/modulebuildsignconfigs.yaml"
+  # ManifestWork workloads can embed Secret objects. Keep readiness diagnostics,
+  # but omit the workload manifests so credentials cannot enter CI artifacts.
+  oc get manifestworks.work.open-cluster-management.io --all-namespaces -o json |
+    jq '{apiVersion, kind, items: [.items[] | {
+      metadata: {
+        name: .metadata.name,
+        namespace: .metadata.namespace,
+        labels: .metadata.labels
+      },
+      status: .status
+    }]}' > "${ARTIFACT_ROOT}/manifestworks.json"
   oc get daemonsets,deployments --all-namespaces -o wide > "${ARTIFACT_ROOT}/workloads.txt"
+
+  if [[ -n "${ECO_HWACCEL_KMM_SPOKE_KUBECONFIG:-}" &&
+        -f "${ECO_HWACCEL_KMM_SPOKE_KUBECONFIG}" ]]; then
+    oc --kubeconfig="${ECO_HWACCEL_KMM_SPOKE_KUBECONFIG}" get pods --all-namespaces -o wide \
+      > "${ARTIFACT_ROOT}/spoke-pods.txt"
+    oc --kubeconfig="${ECO_HWACCEL_KMM_SPOKE_KUBECONFIG}" get events --all-namespaces \
+      --sort-by=.lastTimestamp > "${ARTIFACT_ROOT}/spoke-events.txt"
+    oc --kubeconfig="${ECO_HWACCEL_KMM_SPOKE_KUBECONFIG}" get modules.kmm.sigs.x-k8s.io \
+      --all-namespaces -o yaml > "${ARTIFACT_ROOT}/spoke-modules.yaml"
+    oc --kubeconfig="${ECO_HWACCEL_KMM_SPOKE_KUBECONFIG}" get daemonsets,deployments \
+      --all-namespaces -o wide > "${ARTIFACT_ROOT}/spoke-workloads.txt"
+  fi
   return "${rc}"
 }
 
