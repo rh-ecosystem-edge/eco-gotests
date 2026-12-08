@@ -140,8 +140,13 @@ var _ = Describe("KMM-Hub", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Await driver container deployment on Spoke")
 
+			err = await.ManagedClusterModuleReady(APIClient, ModulesConfig.SpokeAPIClient, moduleName,
+				ModulesConfig.SpokeClusterName, kmmparams.KmmHubOperatorNamespace,
+				kmmparams.KmmOperatorNamespace, 10*time.Minute)
+			Expect(err).ToNot(HaveOccurred(), "error while waiting for Hub image and spoke ManifestWork")
+
 			err = await.ModuleDeployment(ModulesConfig.SpokeAPIClient, moduleName, kmmparams.KmmOperatorNamespace,
-				5*time.Minute, GeneralConfig.ControlPlaneLabelMap)
+				10*time.Minute, GeneralConfig.ControlPlaneLabelMap)
 			Expect(err).ToNot(HaveOccurred(), "error while waiting on driver deployment")
 
 			By("Check label is set on all nodes")
