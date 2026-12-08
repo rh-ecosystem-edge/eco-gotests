@@ -249,7 +249,7 @@ route-rules:
 
 // VerifyRouteRuleModify tests modifying a route-rule using remove-then-add pattern (NGC-52 Scenario #9).
 //
-//nolint:funlen
+//nolint:funlen,gocognit
 func VerifyRouteRuleModify(ctx SpecContext) {
 	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("===== TEST: Modify IP rules (NGC-52 Scenario #9) =====")
 
@@ -568,7 +568,7 @@ route-rules:
 
 // VerifyRouteRuleNegative tests in-place modification creates duplicates (NGC-52 limitation).
 //
-//nolint:funlen
+//nolint:funlen,gocognit
 func VerifyRouteRuleNegative(ctx SpecContext) {
 	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("===== TEST: In-place modification (NGC-52 Limitation) =====")
 
@@ -801,7 +801,7 @@ route-rules:
 
 // VerifyRouteRuleDelete tests deleting a route-rule.
 //
-//nolint:funlen
+//nolint:funlen,gocognit
 func VerifyRouteRuleDelete(ctx SpecContext) {
 	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("===== TEST: Delete IP rules =====")
 
