@@ -55,6 +55,8 @@ const (
 	// LabelWebhookInjector represents sriov webhook injector match conditions tests that can be used
 	// for test cases selection.
 	LabelWebhookInjector = "webhook-resource-injector"
+	// LabelMlxSecureBoot represents Mellanox secure boot tests that can be used for test cases selection.
+	LabelMlxSecureBoot = "mlxsecureboot"
 	// SCTPMachineConfigName is the MachineConfig that loads the SCTP kernel module on workers.
 	SCTPMachineConfigName = "load-sctp-module"
 	// SriovResourceNameExManagedTrue is the SR-IOV policy and network name for ExternallyManaged tests.

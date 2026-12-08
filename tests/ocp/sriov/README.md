@@ -61,6 +61,9 @@ export ECO_OCP_SRIOV_INTERFACE_LIST="ens2f0,ens3f0"
 | `ECO_OCP_SRIOV_SWITCH_INTERFACES` | Switch interfaces for switch-based tests (comma-separated `name:port` pairs) | -- |
 | `ECO_OCP_SRIOV_SWITCH_LAGS` | Switch LAG interface names for switch-based tests (comma-separated pair) | -- |
 | `ECO_OCP_SRIOV_VLAN` | VLAN ID for switch-based tests (1-4094) | -- |
+| `ECO_OCP_SRIOV_BMC_HOST_NAMES` | BMC addresses for the Mellanox secure boot test (comma-separated; the first address is used) | -- |
+| `ECO_OCP_SRIOV_BMC_HOST_USER` | BMC username for Redfish and SSH | -- |
+| `ECO_OCP_SRIOV_BMC_HOST_PASS` | BMC password for Redfish and SSH | -- |
 
 ## Directory Structure
 
