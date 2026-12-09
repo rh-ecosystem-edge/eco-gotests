@@ -25,6 +25,19 @@ const (
 	clusterDetachTimeout = 30 * time.Minute
 	// spokeHealthTimeout bounds how long to wait for all spoke nodes to be Ready.
 	spokeHealthTimeout = 25 * time.Minute
+	// hubPollInterval is the delay between hub API polls. A longer interval keeps the test log
+	// readable during the multi-hour waits.
+	hubPollInterval = 15 * time.Second
+	// clustersAppSyncRetryInterval is the delay between Argo CD sync re-requests while the
+	// ClusterInstance is being recreated.
+	clustersAppSyncRetryInterval = time.Minute
+	// spokeKubeconfigRefreshTimeout bounds the wait for the redeployed spoke admin kubeconfig to be
+	// published and validate.
+	spokeKubeconfigRefreshTimeout = 10 * time.Minute
+	// cleanupLookupAttempts and cleanupLookupRetryDelay bound the retries of the cleanup-time
+	// ClusterInstance presence lookup before the recovery decision is abandoned.
+	cleanupLookupAttempts   = 3
+	cleanupLookupRetryDelay = 10 * time.Second
 )
 
 // waitSpokeNodesReady polls until every spoke node reports Ready, equivalent to the rdscore
@@ -153,18 +166,18 @@ var _ = Describe("RDS Core Hub - Cluster Redeploy", Ordered,
 
 				var presentErr error
 
-				for attempt := 1; attempt <= 3; attempt++ {
+				for attempt := 1; attempt <= cleanupLookupAttempts; attempt++ {
 					present, presentErr = spokeClusterInstancePresent()
 					if presentErr == nil {
 						break
 					}
 
 					klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
-						"ClusterInstance %s presence lookup failed during cleanup (attempt %d/3): %v",
-						RDSCoreHubConfig.SpokeName, attempt, presentErr)
+						"ClusterInstance %s presence lookup failed during cleanup (attempt %d/%d): %v",
+						RDSCoreHubConfig.SpokeName, attempt, cleanupLookupAttempts, presentErr)
 
-					if attempt < 3 {
-						time.Sleep(10 * time.Second)
+					if attempt < cleanupLookupAttempts {
+						time.Sleep(cleanupLookupRetryDelay)
 					}
 				}
 
