@@ -1102,7 +1102,10 @@ func waitForHubObject(
 			return present, nil
 		})
 	if pollErr != nil {
-		if lastErr != nil {
+		// A permanent callback error stops the poll and is returned as-is; the last transient
+		// error is only supplementary context for a deadline expiry, never a replacement for
+		// the error that actually stopped the wait.
+		if lastErr != nil && wait.Interrupted(pollErr) {
 			return fmt.Errorf("wait for %s %s to be %s: last transient error: %w",
 				objectKind, key.Name, expectedState, lastErr)
 		}
