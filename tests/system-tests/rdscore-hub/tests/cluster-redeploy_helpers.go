@@ -12,6 +12,7 @@ import (
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
+	ginkgotypes "github.com/onsi/ginkgo/v2/types"
 	. "github.com/onsi/gomega"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/argocd"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/bmh"
@@ -90,8 +91,13 @@ func verifyAttachedSpokeBaseline(clusterID, infraID *string) {
 		HubAPIClient, RDSCoreHubConfig.SpokeName, RDSCoreHubConfig.SpokeName)
 	Expect(err).ToNot(HaveOccurred(), "Failed to find spoke ClusterDeployment")
 
-	*clusterID = clusterDeployment.Object.Spec.ClusterMetadata.ClusterID
-	*infraID = clusterDeployment.Object.Spec.ClusterMetadata.InfraID
+	// Hive populates ClusterMetadata only once provisioning starts; guard the optional pointer
+	// so a missing value is reported instead of panicking.
+	clusterMetadata := clusterDeployment.Object.Spec.ClusterMetadata
+	Expect(clusterMetadata).ToNot(BeNil(), "Spoke ClusterDeployment has no ClusterMetadata")
+
+	*clusterID = clusterMetadata.ClusterID
+	*infraID = clusterMetadata.InfraID
 
 	Expect(*clusterID).ToNot(BeEmpty(), "ClusterDeployment has no cluster ID")
 	Expect(*infraID).ToNot(BeEmpty(), "ClusterDeployment has no infra ID")
@@ -108,35 +114,125 @@ func verifyAttachedSpokeBaseline(clusterID, infraID *string) {
 }
 
 // spokeClusterInstancePresent reports whether the spoke ClusterInstance currently exists on the
-// hub, distinguishing an attached spoke from one left detached by a previous detach run.
-func spokeClusterInstancePresent() bool {
+// hub, distinguishing an attached spoke from one left detached by a previous detach run. The
+// lookup goes through the typed API client so a missing object surfaces as a NotFound status
+// error (siteconfig.PullClusterInstance wraps it in a plain error, which cannot be classified).
+// Only NotFound selects the detached path; any other lookup error is returned so a transient
+// failure is not mistaken for an absent ClusterInstance.
+func spokeClusterInstancePresent() (bool, error) {
 	if err := HubAPIClient.AttachScheme(siteconfigv1alpha1.AddToScheme); err != nil {
-		return false
+		return false, fmt.Errorf("attach siteconfig scheme: %w", err)
 	}
 
-	_, err := siteconfig.PullClusterInstance(
-		HubAPIClient, RDSCoreHubConfig.SpokeName, RDSCoreHubConfig.SpokeName)
+	clusterInstance := &siteconfigv1alpha1.ClusterInstance{}
 
-	return err == nil
-}
+	err := HubAPIClient.Get(context.Background(),
+		types.NamespacedName{Name: RDSCoreHubConfig.SpokeName, Namespace: RDSCoreHubConfig.SpokeName},
+		clusterInstance)
+	if err == nil {
+		return true, nil
+	}
 
-// pauseClustersAutoSync disables automated sync on the clusters application so Argo CD does not
-// immediately recreate a deleted ClusterInstance. It returns whether the sync policy was changed,
-// so the caller can restore the original policy later.
-func pauseClustersAutoSync(clustersApp *argocd.ApplicationBuilder) (bool, error) {
-	if clustersApp.Definition.Spec.SyncPolicy == nil ||
-		clustersApp.Definition.Spec.SyncPolicy.Automated == nil {
+	if apierrors.IsNotFound(err) {
 		return false, nil
 	}
 
-	pausedPolicy := clustersApp.Definition.Spec.SyncPolicy.DeepCopy()
-	pausedPolicy.Automated = nil
+	return false, fmt.Errorf("look up ClusterInstance %s: %w", RDSCoreHubConfig.SpokeName, err)
+}
 
-	if err := setClustersSyncPolicy(pausedPolicy); err != nil {
-		return false, fmt.Errorf("pause clusters app auto-sync: %w", err)
+// pauseClustersAutoSync disables automated sync on the live clusters application so Argo CD does
+// not immediately recreate a deleted ClusterInstance. It changes only the Automated field, so
+// unrelated live sync-policy settings (for example Retry) survive both the pause and the later
+// restore. It returns the original Automated setting so the caller can restore it; nil means
+// automated sync was already disabled and nothing was changed. The update and its observation
+// are tracked separately: if the write succeeds but the wait fails, the original setting is
+// still returned, so the caller keeps its restoration obligation for cleanup.
+func pauseClustersAutoSync() (*argocdtypes.SyncPolicyAutomated, error) {
+	app, err := argocd.PullApplication(
+		HubAPIClient, RDSCoreHubConfig.ClustersAppName, RDSCoreHubConfig.GitOpsNamespace)
+	if err != nil {
+		return nil, fmt.Errorf("get clusters application to pause auto-sync: %w", err)
 	}
 
-	return true, nil
+	policy := app.Definition.Spec.SyncPolicy
+	if policy == nil || policy.Automated == nil {
+		klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+			"Clusters application automated sync is already disabled; nothing to pause")
+
+		return nil, nil
+	}
+
+	original := policy.Automated.DeepCopy()
+
+	policy.Automated = nil
+
+	if _, err = app.Update(false); err != nil {
+		return nil, fmt.Errorf("pause clusters app auto-sync: %w", err)
+	}
+
+	klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+		"Paused clusters application automated sync (was: prune=%t selfHeal=%t)",
+		original.Prune, original.SelfHeal)
+
+	if err = app.WaitForSourceUpdate(false, 10*time.Minute); err != nil {
+		// The write was applied; keep returning the original setting so cleanup still restores it.
+		return original, fmt.Errorf("wait for the clusters app auto-sync pause: %w", err)
+	}
+
+	return original, nil
+}
+
+// restoreClustersAutoSync restores the Automated sync setting previously removed by
+// pauseClustersAutoSync, changing only that field on the live policy so unrelated changes made
+// while automation was paused survive the restore.
+func restoreClustersAutoSync(original *argocdtypes.SyncPolicyAutomated) error {
+	app, err := argocd.PullApplication(
+		HubAPIClient, RDSCoreHubConfig.ClustersAppName, RDSCoreHubConfig.GitOpsNamespace)
+	if err != nil {
+		return fmt.Errorf("get clusters application to restore auto-sync: %w", err)
+	}
+
+	if app.Definition.Spec.SyncPolicy == nil {
+		app.Definition.Spec.SyncPolicy = &argocdtypes.SyncPolicy{Automated: original.DeepCopy()}
+	} else {
+		app.Definition.Spec.SyncPolicy.Automated = original.DeepCopy()
+	}
+
+	if _, err = app.Update(false); err != nil {
+		return fmt.Errorf("restore clusters app auto-sync: %w", err)
+	}
+
+	klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+		"Restored clusters application automated sync (prune=%t selfHeal=%t)",
+		original.Prune, original.SelfHeal)
+
+	return app.WaitForSourceUpdate(false, 10*time.Minute)
+}
+
+// reinstallSpecFocused reports whether the reinstall test case is part of the effective spec
+// selection, approximating Ginkgo's focus and skip strings against the spec text. Label filters
+// matching is evaluated separately by the caller. File-based focus (-g.focus=file.go:line)
+// cannot be evaluated here and is assumed to select the spec.
+func reinstallSpecFocused(config ginkgotypes.SuiteConfig) bool {
+	const specText = "reinstalls and redeploys the MNO spoke"
+
+	for _, skip := range config.SkipStrings {
+		if strings.Contains(specText, skip) {
+			return false
+		}
+	}
+
+	if len(config.FocusStrings) == 0 {
+		return true
+	}
+
+	for _, focus := range config.FocusStrings {
+		if strings.Contains(specText, focus) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // spokeOCPVersion returns the spoke cluster's desired OpenShift version via the ClusterVersion CR.
@@ -689,7 +785,14 @@ func tryRefreshSpokeAPIClientFromClusterDeployment() error {
 		return fmt.Errorf("get spoke ClusterDeployment: %w", err)
 	}
 
-	secretName := clusterDeployment.Object.Spec.ClusterMetadata.AdminKubeconfigSecretRef.Name
+	// Hive declares ClusterMetadata as an optional pointer and populates it only once
+	// provisioning starts; treat a missing value as retryable instead of dereferencing it.
+	clusterMetadata := clusterDeployment.Object.Spec.ClusterMetadata
+	if clusterMetadata == nil {
+		return fmt.Errorf("spoke ClusterDeployment has no ClusterMetadata yet; retrying")
+	}
+
+	secretName := clusterMetadata.AdminKubeconfigSecretRef.Name
 	if secretName == "" {
 		return fmt.Errorf("spoke ClusterDeployment has no admin kubeconfig Secret reference")
 	}
@@ -708,18 +811,30 @@ func tryRefreshSpokeAPIClientFromClusterDeployment() error {
 
 	kubeconfigPath := os.Getenv("KUBECONFIG")
 
-	effectiveKubeconfigPath, err := replaceKubeconfigFile(kubeconfigPath, kubeconfig)
+	// Stage the candidate and validate it before publishing it, so a kubeconfig that fails
+	// validation never replaces the working one.
+	stagingPath, publish, err := stageKubeconfig(kubeconfigPath, kubeconfig)
 	if err != nil {
 		return fmt.Errorf("refresh spoke kubeconfig at %s: %w", kubeconfigPath, err)
 	}
 
-	spokeClient := clients.New(effectiveKubeconfigPath)
+	spokeClient := clients.New(stagingPath)
 	if spokeClient == nil {
-		return fmt.Errorf("create spoke API client from ClusterDeployment kubeconfig")
+		_ = os.Remove(stagingPath)
+
+		return fmt.Errorf("create spoke API client from the staged kubeconfig")
 	}
 
 	if _, err = spokeOCPVersion(spokeClient); err != nil {
+		_ = os.Remove(stagingPath)
+
 		return fmt.Errorf("validate refreshed spoke API client: %w", err)
+	}
+
+	if err = publish(); err != nil {
+		_ = os.Remove(stagingPath)
+
+		return fmt.Errorf("publish refreshed spoke kubeconfig: %w", err)
 	}
 
 	// Point the suite's spoke client at the fresh spoke so later health checks target the new cluster.
@@ -728,40 +843,98 @@ func tryRefreshSpokeAPIClientFromClusterDeployment() error {
 	return nil
 }
 
-// replaceKubeconfigFile persists the refreshed spoke kubeconfig and returns the path clients
-// should load it from. It prefers an atomic in-place replacement of the existing kubeconfig.
-// When the kubeconfig directory is not writable (for example a read-only mount in the test
-// pod), it falls back to writing the kubeconfig to a temporary file and repointing the
-// KUBECONFIG environment variable at it, so anything resolving the kubeconfig through the
-// environment picks up the refreshed credentials.
-func replaceKubeconfigFile(path string, data []byte) (string, error) {
+// fallbackKubeconfigPath records the temporary kubeconfig published when the original kubeconfig
+// location is not writable, so suite cleanup can remove it once the run ends.
+var fallbackKubeconfigPath string
+
+// removeFallbackKubeconfig removes the temporary fallback kubeconfig published by stageKubeconfig,
+// if any. The original (for example mounted) kubeconfig is never removed.
+func removeFallbackKubeconfig() {
+	if fallbackKubeconfigPath == "" {
+		return
+	}
+
+	if err := os.Remove(fallbackKubeconfigPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+			"Failed to remove the temporary fallback kubeconfig %s: %v", fallbackKubeconfigPath, err)
+	}
+
+	fallbackKubeconfigPath = ""
+}
+
+// stageKubeconfig writes the candidate kubeconfig to a staging file and returns the staging path
+// together with a publish function. The caller validates the candidate before publish runs, so a
+// broken kubeconfig never replaces the working one. Publishing either renames the staging file
+// over the original kubeconfig (atomic in-place replacement) or, when the kubeconfig directory is
+// not writable (for example a read-only mount in the test pod), records the staging file as the
+// fallback kubeconfig and repoints KUBECONFIG at it, so anything resolving the kubeconfig through
+// the environment picks up the refreshed credentials. When publish is not called, the caller owns
+// removing the staging file.
+func stageKubeconfig(path string, data []byte) (string, func() error, error) {
 	paths := filepath.SplitList(path)
 	if len(paths) != 1 || paths[0] == "" {
-		return "", fmt.Errorf("expected one kubeconfig file path, got %q", path)
+		return "", nil, fmt.Errorf("expected one kubeconfig file path, got %q", path)
 	}
 
 	resolvedPath, err := filepath.EvalSymlinks(paths[0])
 	if err != nil {
-		return "", fmt.Errorf("resolve kubeconfig path: %w", err)
+		return "", nil, fmt.Errorf("resolve kubeconfig path: %w", err)
 	}
 
-	err = replaceKubeconfigAtomically(resolvedPath, data)
+	stagingPath, err := writeStagedKubeconfig(filepath.Dir(resolvedPath), data, resolvedPath)
 	if err == nil {
-		return resolvedPath, nil
+		return stagingPath, func() error {
+			if renameErr := os.Rename(stagingPath, resolvedPath); renameErr != nil {
+				return fmt.Errorf("replace kubeconfig: %w", renameErr)
+			}
+
+			return nil
+		}, nil
 	}
 
 	if !isPermissionOrReadOnlyError(err) {
-		return "", err
+		return "", nil, err
 	}
 
 	klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
-		"Kubeconfig directory %s is not writable (%v); writing the refreshed kubeconfig to a "+
+		"Kubeconfig directory %s is not writable (%v); staging the refreshed kubeconfig in a "+
 			"temporary file and repointing KUBECONFIG at it",
 		filepath.Dir(resolvedPath), err)
 
-	temporaryFile, err := os.CreateTemp("", ".kubeconfig-*")
+	stagingPath, err = writeStagedKubeconfig("", data, "")
 	if err != nil {
-		return "", fmt.Errorf("create fallback kubeconfig: %w", err)
+		return "", nil, err
+	}
+
+	return stagingPath, func() error {
+		if setErr := os.Setenv("KUBECONFIG", stagingPath); setErr != nil {
+			return fmt.Errorf("repoint KUBECONFIG at %s: %w", stagingPath, setErr)
+		}
+
+		fallbackKubeconfigPath = stagingPath
+
+		return nil
+	}, nil
+}
+
+// writeStagedKubeconfig writes data to a new staging file in dir (the system temporary directory
+// when empty) and returns its path. When mirrorPath is set, the staging file copies its
+// permissions and ownership so it can atomically replace that file.
+func writeStagedKubeconfig(dir string, data []byte, mirrorPath string) (string, error) {
+	var fileInfo os.FileInfo
+
+	if mirrorPath != "" {
+		var err error
+
+		fileInfo, err = os.Stat(mirrorPath)
+		if err != nil {
+			return "", fmt.Errorf("stat kubeconfig: %w", err)
+		}
+	}
+
+	temporaryFile, err := os.CreateTemp(dir, ".kubeconfig-*")
+	if err != nil {
+		return "", fmt.Errorf("create staging kubeconfig: %w", err)
 	}
 
 	temporaryPath := temporaryFile.Name()
@@ -776,23 +949,41 @@ func replaceKubeconfigFile(path string, data []byte) (string, error) {
 	if _, err = temporaryFile.Write(data); err != nil {
 		_ = temporaryFile.Close()
 
-		return "", fmt.Errorf("write fallback kubeconfig: %w", err)
+		return "", fmt.Errorf("write staging kubeconfig: %w", err)
 	}
 
-	// The kubeconfig grants admin access to the spoke; os.CreateTemp already creates it
-	// with 0600, keep it that way.
+	if mirrorPath != "" {
+		fileOwner, ok := fileInfo.Sys().(*syscall.Stat_t)
+		if !ok {
+			_ = temporaryFile.Close()
+
+			return "", fmt.Errorf("read kubeconfig file ownership")
+		}
+
+		if err = temporaryFile.Chown(int(fileOwner.Uid), int(fileOwner.Gid)); err != nil {
+			_ = temporaryFile.Close()
+
+			return "", fmt.Errorf("preserve kubeconfig ownership: %w", err)
+		}
+
+		if err = temporaryFile.Chmod(fileInfo.Mode().Perm()); err != nil {
+			_ = temporaryFile.Close()
+
+			return "", fmt.Errorf("preserve kubeconfig permissions: %w", err)
+		}
+	}
+
+	// The kubeconfig grants admin access to the spoke. os.CreateTemp already creates the file
+	// with 0600, and a mirrored path keeps its own (typically identical) mode.
+
 	if err = temporaryFile.Sync(); err != nil {
 		_ = temporaryFile.Close()
 
-		return "", fmt.Errorf("sync fallback kubeconfig: %w", err)
+		return "", fmt.Errorf("sync staging kubeconfig: %w", err)
 	}
 
 	if err = temporaryFile.Close(); err != nil {
-		return "", fmt.Errorf("close fallback kubeconfig: %w", err)
-	}
-
-	if err = os.Setenv("KUBECONFIG", temporaryPath); err != nil {
-		return "", fmt.Errorf("repoint KUBECONFIG at %s: %w", temporaryPath, err)
+		return "", fmt.Errorf("close staging kubeconfig: %w", err)
 	}
 
 	keepTemporaryFile = true
@@ -800,94 +991,10 @@ func replaceKubeconfigFile(path string, data []byte) (string, error) {
 	return temporaryPath, nil
 }
 
-// replaceKubeconfigAtomically swaps the kubeconfig at resolvedPath with data via a temporary
-// file in the same directory followed by a rename.
-func replaceKubeconfigAtomically(resolvedPath string, data []byte) error {
-	fileInfo, err := os.Stat(resolvedPath)
-	if err != nil {
-		return fmt.Errorf("stat kubeconfig: %w", err)
-	}
-
-	fileOwner, ok := fileInfo.Sys().(*syscall.Stat_t)
-	if !ok {
-		return fmt.Errorf("read kubeconfig file ownership")
-	}
-
-	temporaryFile, err := os.CreateTemp(filepath.Dir(resolvedPath), ".kubeconfig-*")
-	if err != nil {
-		return fmt.Errorf("create temporary kubeconfig: %w", err)
-	}
-
-	temporaryPath := temporaryFile.Name()
-
-	keepTemporaryFile := false
-	defer func() {
-		if !keepTemporaryFile {
-			_ = os.Remove(temporaryPath)
-		}
-	}()
-
-	if _, err = temporaryFile.Write(data); err != nil {
-		_ = temporaryFile.Close()
-
-		return fmt.Errorf("write temporary kubeconfig: %w", err)
-	}
-
-	if err = temporaryFile.Chown(int(fileOwner.Uid), int(fileOwner.Gid)); err != nil {
-		_ = temporaryFile.Close()
-
-		return fmt.Errorf("preserve kubeconfig ownership: %w", err)
-	}
-
-	if err = temporaryFile.Chmod(fileInfo.Mode().Perm()); err != nil {
-		_ = temporaryFile.Close()
-
-		return fmt.Errorf("preserve kubeconfig permissions: %w", err)
-	}
-
-	if err = temporaryFile.Sync(); err != nil {
-		_ = temporaryFile.Close()
-
-		return fmt.Errorf("sync temporary kubeconfig: %w", err)
-	}
-
-	if err = temporaryFile.Close(); err != nil {
-		return fmt.Errorf("close temporary kubeconfig: %w", err)
-	}
-
-	if err = os.Rename(temporaryPath, resolvedPath); err != nil {
-		return fmt.Errorf("replace kubeconfig: %w", err)
-	}
-
-	keepTemporaryFile = true
-
-	return nil
-}
-
 // isPermissionOrReadOnlyError reports whether err indicates the filesystem rejected the
 // operation because of permissions or a read-only mount.
 func isPermissionOrReadOnlyError(err error) bool {
 	return err != nil && (errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS))
-}
-
-func setClustersSyncPolicy(policy *argocdtypes.SyncPolicy) error {
-	app, err := argocd.PullApplication(
-		HubAPIClient, RDSCoreHubConfig.ClustersAppName, RDSCoreHubConfig.GitOpsNamespace)
-	if err != nil {
-		return err
-	}
-
-	if policy == nil {
-		app.Definition.Spec.SyncPolicy = nil
-	} else {
-		app.Definition.Spec.SyncPolicy = policy.DeepCopy()
-	}
-
-	if _, err = app.Update(false); err != nil {
-		return err
-	}
-
-	return app.WaitForSourceUpdate(true, 10*time.Minute)
 }
 
 func waitForClusterInstance(name, namespace string, present bool, timeout time.Duration) error {
