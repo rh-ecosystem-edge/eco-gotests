@@ -129,6 +129,7 @@ var _ = Describe("KMM-Hub", Ordered, Label(tsparams.LabelSuite), func() {
 
 			moduleSpec, err := kmm.NewModuleBuilder(APIClient, moduleName, kmmparams.KmmOperatorNamespace).
 				WithNodeSelector(GeneralConfig.ControlPlaneLabelMap).
+				WithToleration("node-role.kubernetes.io/control-plane", "Exists", "", "NoSchedule", nil).
 				WithModuleLoaderContainer(moduleLoaderContainerCfg).
 				WithImageRepoSecret(secretName).
 				BuildModuleSpec()
