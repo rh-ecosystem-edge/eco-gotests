@@ -606,8 +606,8 @@ github.com/red-hat-storage/odf-operator v0.0.0-20260930105922-effed015aa23 h1:qf
 github.com/red-hat-storage/odf-operator v0.0.0-20260930105922-effed015aa23/go.mod h1:dqXnIfZrII4za/cbPkS2iTq2XogfBLsy8WDUeVr0gIs=
 github.com/redhat-cne/sdk-go v1.23.6 h1:L+Rs12UihwDBJc/tj1eEMc4Otf7Lxf0bkFjdsg7FPGA=
 github.com/redhat-cne/sdk-go v1.23.6/go.mod h1:5hK1sILdB33pdMsNYTyBKV/v5GjjibmQZcyRtVrVfvs=
-github.com/rh-ecosystem-edge/eco-goinfra v0.0.0-20261207173228-444ee1aeed59 h1:XjzROSjUf9ND/g+fAZLuy8byRTMQCuL8O0JR8a/NwWs=
-github.com/rh-ecosystem-edge/eco-goinfra v0.0.0-20261207173228-444ee1aeed59/go.mod h1:U8VF20qto4txOG5lpU6qBspu1aUa/rpc21wskK+UJa0=
+github.com/rh-ecosystem-edge/eco-goinfra v0.0.0-20261208133558-930ff4f74199 h1:MfC5WcEWXfkmBpJkC5xzoaF8ZPs4z9Zwo/217NMqyak=
+github.com/rh-ecosystem-edge/eco-goinfra v0.0.0-20261208133558-930ff4f74199/go.mod h1:U8VF20qto4txOG5lpU6qBspu1aUa/rpc21wskK+UJa0=
 github.com/rogpeppe/go-internal v1.9.0/go.mod h1:WtVeX8xhTBvf0smdhujwtBcq4Qrzq/fJaraNFVN+nFs=
 github.com/rogpeppe/go-internal v1.14.1/go.mod h1:MaRKkUm5W0goXpeCfT7UZI6fk/L7L7so1lCWt35ZSgc=
 github.com/rogpeppe/go-internal v1.15.0 h1:D0RCU5rMAp+SpgkiNdrjfJ+LX4J1M32V2NeCY7EJ6hc=
