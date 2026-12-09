@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"time"
@@ -47,12 +48,17 @@ const siteConfigOperatorConfigMapName = "siteconfig-operator-configuration"
 func recordSpokeBaseline(version *string, nodeCount *int) {
 	By("checking the spoke is a multi-node cluster and recording its baseline")
 
-	count, err := readySpokeNodeCount()
-	Expect(err).ToNot(HaveOccurred(), "Spoke nodes are not all Ready")
+	// Count the nodes without a readiness requirement first, so a single-node spoke is
+	// skipped even when its only node is not Ready yet.
+	nodeList, err := nodes.List(APIClient, metav1.ListOptions{})
+	Expect(err).ToNot(HaveOccurred(), "Failed to list spoke nodes")
 
-	if count < 2 {
+	if len(nodeList) < 2 {
 		Skip("CNF-24973 applies only to a multi-node spoke")
 	}
+
+	count, err := readySpokeNodeCount()
+	Expect(err).ToNot(HaveOccurred(), "Spoke nodes are not all Ready")
 
 	ocpVersion, err := spokeOCPVersion(APIClient)
 	Expect(err).ToNot(HaveOccurred(), "Spoke API is unavailable")
@@ -143,15 +149,16 @@ func spokeClusterInstancePresent() (bool, error) {
 // pauseClustersAutoSync disables automated sync on the live clusters application so Argo CD does
 // not immediately recreate a deleted ClusterInstance. It changes only the Automated field, so
 // unrelated live sync-policy settings (for example Retry) survive both the pause and the later
-// restore. It returns the original Automated setting so the caller can restore it; nil means
-// automated sync was already disabled and nothing was changed. The update and its observation
-// are tracked separately: if the write succeeds but the wait fails, the original setting is
-// still returned, so the caller keeps its restoration obligation for cleanup.
-func pauseClustersAutoSync() (*argocdtypes.SyncPolicyAutomated, error) {
+// restore. It returns the original Automated setting (for the later restore) and whether the
+// pause was applied; automated sync that is already disabled reports applied=false with no
+// error. The update and its observation are tracked separately: if the write succeeds but the
+// read-back fails, the original setting is still returned with applied=true, so the caller
+// keeps its restoration obligation for cleanup.
+func pauseClustersAutoSync() (*argocdtypes.SyncPolicyAutomated, bool, error) {
 	app, err := argocd.PullApplication(
 		HubAPIClient, RDSCoreHubConfig.ClustersAppName, RDSCoreHubConfig.GitOpsNamespace)
 	if err != nil {
-		return nil, fmt.Errorf("get clusters application to pause auto-sync: %w", err)
+		return nil, false, fmt.Errorf("get clusters application to pause auto-sync: %w", err)
 	}
 
 	policy := app.Definition.Spec.SyncPolicy
@@ -159,7 +166,7 @@ func pauseClustersAutoSync() (*argocdtypes.SyncPolicyAutomated, error) {
 		klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
 			"Clusters application automated sync is already disabled; nothing to pause")
 
-		return nil, nil
+		return nil, false, nil
 	}
 
 	original := policy.Automated.DeepCopy()
@@ -167,19 +174,19 @@ func pauseClustersAutoSync() (*argocdtypes.SyncPolicyAutomated, error) {
 	policy.Automated = nil
 
 	if _, err = app.Update(false); err != nil {
-		return nil, fmt.Errorf("pause clusters app auto-sync: %w", err)
+		return nil, false, fmt.Errorf("pause clusters app auto-sync: %w", err)
 	}
 
 	klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
 		"Paused clusters application automated sync (was: prune=%t selfHeal=%t)",
 		original.Prune, original.SelfHeal)
 
-	if err = app.WaitForSourceUpdate(false, 10*time.Minute); err != nil {
-		// The write was applied; keep returning the original setting so cleanup still restores it.
-		return original, fmt.Errorf("wait for the clusters app auto-sync pause: %w", err)
+	if err = verifyClustersAutoSync(nil); err != nil {
+		// The write was applied; keep reporting it so cleanup still restores automated sync.
+		return original, true, fmt.Errorf("verify the clusters app auto-sync pause: %w", err)
 	}
 
-	return original, nil
+	return original, true, nil
 }
 
 // restoreClustersAutoSync restores the Automated sync setting previously removed by
@@ -206,7 +213,31 @@ func restoreClustersAutoSync(original *argocdtypes.SyncPolicyAutomated) error {
 		"Restored clusters application automated sync (prune=%t selfHeal=%t)",
 		original.Prune, original.SelfHeal)
 
-	return app.WaitForSourceUpdate(false, 10*time.Minute)
+	return verifyClustersAutoSync(original)
+}
+
+// verifyClustersAutoSync reads back the live clusters application and confirms its automated
+// sync setting matches the expected one (nil means disabled). A read-back is used instead of
+// the application builder's WaitForSourceUpdate because that helper compares spec.source,
+// which is unrelated to the sync policy and never converges for multi-source applications.
+func verifyClustersAutoSync(expected *argocdtypes.SyncPolicyAutomated) error {
+	app, err := argocd.PullApplication(
+		HubAPIClient, RDSCoreHubConfig.ClustersAppName, RDSCoreHubConfig.GitOpsNamespace)
+	if err != nil {
+		return fmt.Errorf("get clusters application to verify auto-sync: %w", err)
+	}
+
+	var live *argocdtypes.SyncPolicyAutomated
+
+	if app.Definition.Spec.SyncPolicy != nil {
+		live = app.Definition.Spec.SyncPolicy.Automated
+	}
+
+	if !reflect.DeepEqual(live, expected) {
+		return fmt.Errorf("clusters application automated sync is %+v, expected %+v", live, expected)
+	}
+
+	return nil
 }
 
 // reinstallSpecFocused reports whether the reinstall test case is part of the effective spec
@@ -763,7 +794,7 @@ func refreshSpokeAPIClientFromClusterDeployment() error {
 
 	pollErr := wait.PollUntilContextTimeout(context.Background(), 15*time.Second, 10*time.Minute, true,
 		func(ctx context.Context) (bool, error) {
-			lastErr = tryRefreshSpokeAPIClientFromClusterDeployment()
+			lastErr = tryRefreshSpokeAPIClientFromClusterDeployment(ctx)
 
 			return lastErr == nil, nil
 		})
@@ -778,7 +809,11 @@ func refreshSpokeAPIClientFromClusterDeployment() error {
 	return nil
 }
 
-func tryRefreshSpokeAPIClientFromClusterDeployment() error {
+// tryRefreshSpokeAPIClientFromClusterDeployment performs one refresh attempt. The context is
+// the poll's deadline-aware context, so hub reads are bounded by the remaining poll budget.
+// The spoke validation client (clusterversion.Pull) does not accept a context and relies on
+// the client's own request timeout.
+func tryRefreshSpokeAPIClientFromClusterDeployment(ctx context.Context) error {
 	clusterDeployment, err := hive.PullClusterDeployment(
 		HubAPIClient, RDSCoreHubConfig.SpokeName, RDSCoreHubConfig.SpokeName)
 	if err != nil {
@@ -800,7 +835,7 @@ func tryRefreshSpokeAPIClientFromClusterDeployment() error {
 	kubeconfigSecret := &corev1.Secret{}
 
 	secretKey := types.NamespacedName{Name: secretName, Namespace: clusterDeployment.Object.Namespace}
-	if err = HubAPIClient.Get(context.Background(), secretKey, kubeconfigSecret); err != nil {
+	if err = HubAPIClient.Get(ctx, secretKey, kubeconfigSecret); err != nil {
 		return fmt.Errorf("get spoke admin kubeconfig Secret %s/%s: %w", secretKey.Namespace, secretKey.Name, err)
 	}
 
@@ -1020,7 +1055,9 @@ func waitForManagedCluster(name string, present bool, timeout time.Duration) err
 }
 
 // waitForHubObject polls the hub API until the object is present or absent, logging what object
-// and state is being waited for on every check so a timeout is actionable.
+// and state is being waited for on every check so a timeout is actionable. Transient API
+// failures (timeouts, throttling, temporary unavailability) are retried within the existing
+// deadline; permanent errors such as Forbidden fail the wait immediately.
 func waitForHubObject(
 	objectKind string, object goclient.Object, key types.NamespacedName, present bool, timeout time.Duration) error {
 	expectedState := "absent"
@@ -1037,7 +1074,9 @@ func waitForHubObject(
 		"Waiting for %s %s in %s to be %s (polling every 5s, timeout %s)",
 		objectKind, key.Name, objectScope, expectedState, timeout)
 
-	return wait.PollUntilContextTimeout(context.Background(), 5*time.Second, timeout, true,
+	var lastErr error
+
+	pollErr := wait.PollUntilContextTimeout(context.Background(), 5*time.Second, timeout, true,
 		func(ctx context.Context) (bool, error) {
 			klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
 				"Checking %s %s in %s is %s", objectKind, key.Name, objectScope, expectedState)
@@ -1048,9 +1087,37 @@ func waitForHubObject(
 			}
 
 			if err != nil {
-				return false, err
+				if !isTransientAPIError(err) {
+					return false, fmt.Errorf("get %s %s: %w", objectKind, key.Name, err)
+				}
+
+				lastErr = err
+
+				klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+					"Transient error while checking %s %s (will retry): %v", objectKind, key.Name, err)
+
+				return false, nil
 			}
 
 			return present, nil
 		})
+	if pollErr != nil {
+		if lastErr != nil {
+			return fmt.Errorf("wait for %s %s to be %s: last transient error: %w",
+				objectKind, key.Name, expectedState, lastErr)
+		}
+
+		return pollErr
+	}
+
+	return nil
+}
+
+// isTransientAPIError reports whether a hub API error is worth retrying within an existing wait
+// budget instead of failing the wait immediately.
+func isTransientAPIError(err error) bool {
+	return apierrors.IsServerTimeout(err) ||
+		apierrors.IsTimeout(err) ||
+		apierrors.IsTooManyRequests(err) ||
+		apierrors.IsServiceUnavailable(err)
 }
