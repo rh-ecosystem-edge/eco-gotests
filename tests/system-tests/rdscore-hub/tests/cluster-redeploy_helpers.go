@@ -619,7 +619,8 @@ func ensureBackedUpResources(backups []backedUpResource) error {
 func retriggerClustersAppSync(timeout time.Duration, backups []backedUpResource) error {
 	syncAttempts := 0
 
-	syncErr := wait.PollUntilContextTimeout(context.Background(), time.Minute, timeout, true,
+	syncErr := wait.PollUntilContextTimeout(
+		context.Background(), clustersAppSyncRetryInterval, timeout, true,
 		func(_ context.Context) (bool, error) {
 			// Recreate the out-of-band prerequisites (pull secret, ...) as soon as the spoke
 			// namespace accepts them: Argo CD cannot recreate them from Git, and without them the
@@ -792,7 +793,8 @@ func refreshSpokeAPIClientFromClusterDeployment() error {
 		"Waiting for the redeployed spoke admin kubeconfig Secret to be published and valid " +
 			"(polling every 15s, up to 10m); the reinstall rotates the spoke CA so the old client fails")
 
-	pollErr := wait.PollUntilContextTimeout(context.Background(), 15*time.Second, 10*time.Minute, true,
+	pollErr := wait.PollUntilContextTimeout(
+		context.Background(), hubPollInterval, spokeKubeconfigRefreshTimeout, true,
 		func(ctx context.Context) (bool, error) {
 			lastErr = tryRefreshSpokeAPIClientFromClusterDeployment(ctx)
 
@@ -1071,12 +1073,12 @@ func waitForHubObject(
 	}
 
 	klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
-		"Waiting for %s %s in %s to be %s (polling every 5s, timeout %s)",
-		objectKind, key.Name, objectScope, expectedState, timeout)
+		"Waiting for %s %s in %s to be %s (polling every %s, timeout %s)",
+		objectKind, key.Name, objectScope, expectedState, hubPollInterval, timeout)
 
 	var lastErr error
 
-	pollErr := wait.PollUntilContextTimeout(context.Background(), 5*time.Second, timeout, true,
+	pollErr := wait.PollUntilContextTimeout(context.Background(), hubPollInterval, timeout, true,
 		func(ctx context.Context) (bool, error) {
 			klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
 				"Checking %s %s in %s is %s", objectKind, key.Name, objectScope, expectedState)
