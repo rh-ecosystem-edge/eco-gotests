@@ -7,7 +7,6 @@ import (
 	"github.com/onsi/ginkgo/v2/types"
 	. "github.com/onsi/gomega"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/argocd"
-	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/hive"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/reportxml"
 	argocdtypes "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/argocd/argocdtypes/v1alpha1"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore-hub/internal/rdscorehubparams"
@@ -371,13 +370,12 @@ var _ = Describe("RDS Core Hub - Cluster Redeploy", Ordered,
 				klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
 					"Spoke healthy after redeploy: OCP version %s, %d nodes Ready", redeployedVersion, redeployedNodeCount)
 
-				clusterDeployment, err := hive.PullClusterDeployment(
-					HubAPIClient, RDSCoreHubConfig.SpokeName, RDSCoreHubConfig.SpokeName)
+				clusterDeployment, err := pullSpokeClusterDeployment()
 				Expect(err).ToNot(HaveOccurred(), "Failed to find ClusterDeployment after redeployment")
 
 				// Guard the optional ClusterMetadata pointer so a missing value is reported
 				// instead of panicking.
-				redeployedClusterMetadata := clusterDeployment.Object.Spec.ClusterMetadata
+				redeployedClusterMetadata := clusterDeployment.Spec.ClusterMetadata
 				Expect(redeployedClusterMetadata).ToNot(BeNil(),
 					"ClusterDeployment has no ClusterMetadata after redeployment")
 

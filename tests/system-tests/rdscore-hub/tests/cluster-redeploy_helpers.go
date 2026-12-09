@@ -15,15 +15,15 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	ginkgotypes "github.com/onsi/ginkgo/v2/types"
 	. "github.com/onsi/gomega"
+	configv1 "github.com/openshift/api/config/v1"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/argocd"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/bmh"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clients"
-	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clusterversion"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/configmap"
-	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/hive"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/nodes"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/ocm"
 	argocdtypes "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/argocd/argocdtypes/v1alpha1"
+	hiveV1 "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/hive/api/v1"
 	ocmclusterv1 "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/ocm/clusterv1"
 	siteconfigv1alpha1 "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/siteconfig/v1alpha1"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/siteconfig"
@@ -93,13 +93,12 @@ func verifyAttachedSpokeBaseline(clusterID, infraID *string) {
 	Expect(err).ToNot(HaveOccurred(), "Failed to list spoke BareMetalHosts")
 	Expect(hosts).ToNot(BeEmpty(), "CNF-24973 requires bare-metal hosts")
 
-	clusterDeployment, err := hive.PullClusterDeployment(
-		HubAPIClient, RDSCoreHubConfig.SpokeName, RDSCoreHubConfig.SpokeName)
+	clusterDeployment, err := pullSpokeClusterDeployment()
 	Expect(err).ToNot(HaveOccurred(), "Failed to find spoke ClusterDeployment")
 
 	// Hive populates ClusterMetadata only once provisioning starts; guard the optional pointer
 	// so a missing value is reported instead of panicking.
-	clusterMetadata := clusterDeployment.Object.Spec.ClusterMetadata
+	clusterMetadata := clusterDeployment.Spec.ClusterMetadata
 	Expect(clusterMetadata).ToNot(BeNil(), "Spoke ClusterDeployment has no ClusterMetadata")
 
 	*clusterID = clusterMetadata.ClusterID
@@ -267,13 +266,42 @@ func reinstallSpecFocused(config ginkgotypes.SuiteConfig) bool {
 }
 
 // spokeOCPVersion returns the spoke cluster's desired OpenShift version via the ClusterVersion CR.
+// The read is a typed GET rather than clusterversion.Pull because the pinned helper reports a
+// transient API failure as "exists" and returns an empty object without an error, which would
+// panic on the status read below.
 func spokeOCPVersion(apiClient *clients.Settings) (string, error) {
-	clusterVersion, err := clusterversion.Pull(apiClient)
-	if err != nil {
-		return "", fmt.Errorf("pull spoke ClusterVersion: %w", err)
+	if err := apiClient.AttachScheme(configv1.Install); err != nil {
+		return "", fmt.Errorf("attach config scheme: %w", err)
 	}
 
-	return clusterVersion.Object.Status.Desired.Version, nil
+	clusterVersion := &configv1.ClusterVersion{}
+
+	if err := apiClient.Get(context.Background(),
+		goclient.ObjectKey{Name: "version"}, clusterVersion); err != nil {
+		return "", fmt.Errorf("get spoke ClusterVersion: %w", err)
+	}
+
+	return clusterVersion.Status.Desired.Version, nil
+}
+
+// pullSpokeClusterDeployment returns the spoke ClusterDeployment from the hub via a typed GET.
+// This is used instead of hive.PullClusterDeployment because the pinned helper reports a
+// transient API failure as "exists" and returns an empty object without an error, which would
+// panic when the caller reads Spec.ClusterMetadata.
+func pullSpokeClusterDeployment() (*hiveV1.ClusterDeployment, error) {
+	if err := HubAPIClient.AttachScheme(hiveV1.AddToScheme); err != nil {
+		return nil, fmt.Errorf("attach hive scheme: %w", err)
+	}
+
+	clusterDeployment := &hiveV1.ClusterDeployment{}
+
+	if err := HubAPIClient.Get(context.Background(),
+		types.NamespacedName{Name: RDSCoreHubConfig.SpokeName, Namespace: RDSCoreHubConfig.SpokeName},
+		clusterDeployment); err != nil {
+		return nil, fmt.Errorf("get spoke ClusterDeployment: %w", err)
+	}
+
+	return clusterDeployment, nil
 }
 
 // readySpokeNodeCount returns the number of spoke nodes, failing if any node is not Ready.
@@ -816,15 +844,14 @@ func refreshSpokeAPIClientFromClusterDeployment() error {
 // The spoke validation client (clusterversion.Pull) does not accept a context and relies on
 // the client's own request timeout.
 func tryRefreshSpokeAPIClientFromClusterDeployment(ctx context.Context) error {
-	clusterDeployment, err := hive.PullClusterDeployment(
-		HubAPIClient, RDSCoreHubConfig.SpokeName, RDSCoreHubConfig.SpokeName)
+	clusterDeployment, err := pullSpokeClusterDeployment()
 	if err != nil {
-		return fmt.Errorf("get spoke ClusterDeployment: %w", err)
+		return err
 	}
 
 	// Hive declares ClusterMetadata as an optional pointer and populates it only once
 	// provisioning starts; treat a missing value as retryable instead of dereferencing it.
-	clusterMetadata := clusterDeployment.Object.Spec.ClusterMetadata
+	clusterMetadata := clusterDeployment.Spec.ClusterMetadata
 	if clusterMetadata == nil {
 		return fmt.Errorf("spoke ClusterDeployment has no ClusterMetadata yet; retrying")
 	}
@@ -836,7 +863,7 @@ func tryRefreshSpokeAPIClientFromClusterDeployment(ctx context.Context) error {
 
 	kubeconfigSecret := &corev1.Secret{}
 
-	secretKey := types.NamespacedName{Name: secretName, Namespace: clusterDeployment.Object.Namespace}
+	secretKey := types.NamespacedName{Name: secretName, Namespace: clusterDeployment.Namespace}
 	if err = HubAPIClient.Get(ctx, secretKey, kubeconfigSecret); err != nil {
 		return fmt.Errorf("get spoke admin kubeconfig Secret %s/%s: %w", secretKey.Namespace, secretKey.Name, err)
 	}
