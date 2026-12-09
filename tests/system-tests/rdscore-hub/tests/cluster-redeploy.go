@@ -122,6 +122,12 @@ var _ = Describe("RDS Core Hub - Cluster Redeploy", Ordered,
 				Expect(err).ToNot(HaveOccurred(), "Failed to back up out-of-band spoke prerequisites")
 			}
 
+			// Remove the temporary kubeconfig published when the original location is read-only.
+			// Registered before the recovery cleanup so it runs after it (cleanups run in LIFO
+			// order); AfterAll runs before container-scoped cleanups, so a fallback published
+			// during recovery would otherwise never be removed.
+			DeferCleanup(removeFallbackKubeconfig)
+
 			// Register the failure recovery at container scope, before any destructive work: if the
 			// detach test case deletes the ClusterInstance and the run then breaks before the
 			// reinstall test case recreates it, the spoke would be left detached with automated
@@ -140,7 +146,28 @@ var _ = Describe("RDS Core Hub - Cluster Redeploy", Ordered,
 			}) && reinstallSpecFocused(ginkgoConfig)
 
 			DeferCleanup(func() {
-				present, presentErr := spokeClusterInstancePresent()
+				// Retry the presence lookup so a transient hub error does not abandon the
+				// recovery decision; the spoke is never recreated solely because its lookup
+				// failed.
+				var present bool
+
+				var presentErr error
+
+				for attempt := 1; attempt <= 3; attempt++ {
+					present, presentErr = spokeClusterInstancePresent()
+					if presentErr == nil {
+						break
+					}
+
+					klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+						"ClusterInstance %s presence lookup failed during cleanup (attempt %d/3): %v",
+						RDSCoreHubConfig.SpokeName, attempt, presentErr)
+
+					if attempt < 3 {
+						time.Sleep(10 * time.Second)
+					}
+				}
+
 				if presentErr != nil {
 					klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
 						"Cannot determine whether ClusterInstance %q exists during cleanup (%v); "+
@@ -163,9 +190,11 @@ var _ = Describe("RDS Core Hub - Cluster Redeploy", Ordered,
 					if policyErr := restoreClustersAutoSync(originalAutoSync); policyErr != nil {
 						klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
 							"Failed to restore the clusters app auto-sync during recovery: %v", policyErr)
+					} else {
+						// Clear the obligation only on success, so a later cleanup attempt
+						// can still restore automated sync.
+						autoSyncPaused = false
 					}
-
-					autoSyncPaused = false
 				}
 
 				if recoverErr := syncClustersApplication(clusterRedeployTimeout, backedUpResources); recoverErr != nil {
@@ -182,14 +211,12 @@ var _ = Describe("RDS Core Hub - Cluster Redeploy", Ordered,
 		AfterAll(func() {
 			// Restore the SiteConfig reinstall feature flag. Attachment state (auto-sync) is restored
 			// by the reinstall test itself so a detach-only run deliberately leaves the spoke detached.
+			// The temporary fallback kubeconfig is removed by its own DeferCleanup, which runs after
+			// the container-scoped recovery and independently of this assertion.
 			if allowReinstallsChanged {
 				Expect(restoreSiteConfigReinstalls(siteConfigNamespace, originalAllowReinstalls, allowReinstallsExisted)).
 					To(Succeed(), "Failed to restore SiteConfig reinstall configuration")
 			}
-
-			// Remove the temporary kubeconfig published when the original location is read-only.
-			// AfterAll runs after every spec cleanup, so recovery paths can still use it.
-			removeFallbackKubeconfig()
 		})
 
 		// Both test cases map to the existing Polarion test case OCP-91190; the split is a code-only
@@ -200,10 +227,10 @@ var _ = Describe("RDS Core Hub - Cluster Redeploy", Ordered,
 
 				var err error
 
-				originalAutoSync, err = pauseClustersAutoSync()
-				// Keep the restoration obligation as soon as the pause write was applied, even
-				// when the wait failed, so cleanup always restores automated sync.
-				autoSyncPaused = originalAutoSync != nil
+				// The pause reports whether it was applied, so the restoration obligation is
+				// kept as soon as the write succeeded, even when the read-back failed.
+				originalAutoSync, autoSyncPaused, err = pauseClustersAutoSync()
+
 				Expect(err).ToNot(HaveOccurred(), "Failed to pause clusters app auto-sync")
 
 				By("deleting the ClusterInstance to detach the spoke from the hub")
@@ -276,8 +303,8 @@ var _ = Describe("RDS Core Hub - Cluster Redeploy", Ordered,
 				if ciPresent {
 					By("pausing automated sync for the standalone reinstall")
 
-					originalAutoSync, err = pauseClustersAutoSync()
-					autoSyncPaused = originalAutoSync != nil
+					originalAutoSync, autoSyncPaused, err = pauseClustersAutoSync()
+
 					Expect(err).ToNot(HaveOccurred(), "Failed to pause clusters app auto-sync")
 
 					By("deleting the existing ClusterInstance so the reinstall starts from scratch")
