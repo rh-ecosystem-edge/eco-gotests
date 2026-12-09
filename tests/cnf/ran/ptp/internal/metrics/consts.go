@@ -19,15 +19,16 @@ type PtpMetric string
 
 //nolint:revive // The metric names are self explanatory and do not need individual comments.
 const (
-	MetricClockState      PtpMetric = "openshift_ptp_clock_state"
-	MetricProcessStatus   PtpMetric = "openshift_ptp_process_status"
-	MetricInterfaceRole   PtpMetric = "openshift_ptp_interface_role"
-	MetricThreshold       PtpMetric = "openshift_ptp_threshold"
-	MetricNMEAStatus      PtpMetric = "openshift_ptp_nmea_status"
-	MetricHAProfileStatus PtpMetric = "openshift_ptp_ha_profile_status"
-	MetricPPSStatus       PtpMetric = "openshift_ptp_pps_status"
-	MetricClockClass      PtpMetric = "openshift_ptp_clock_class"
-	MetricPhaseStatus     PtpMetric = "openshift_ptp_phase_status"
+	MetricClockState          PtpMetric = "openshift_ptp_clock_state"
+	MetricProcessStatus       PtpMetric = "openshift_ptp_process_status"
+	MetricInterfaceRole       PtpMetric = "openshift_ptp_interface_role"
+	MetricThreshold           PtpMetric = "openshift_ptp_threshold"
+	MetricNMEAStatus          PtpMetric = "openshift_ptp_nmea_status"
+	MetricHAProfileStatus     PtpMetric = "openshift_ptp_ha_profile_status"
+	MetricPPSStatus           PtpMetric = "openshift_ptp_pps_status"
+	MetricClockClass          PtpMetric = "openshift_ptp_clock_class"
+	MetricPhaseStatus         PtpMetric = "openshift_ptp_phase_status"
+	MetricProcessRestartCount PtpMetric = "openshift_ptp_process_restart_count"
 )
 
 // PtpPhaseState is an enum representing all possible states of the openshift_ptp_phase_status metric.
@@ -64,6 +65,7 @@ const (
 	ClockClass6   PtpClockClass = 6
 	ClockClass7   PtpClockClass = 7
 	ClockClass135 PtpClockClass = 135
+	ClockClass140 PtpClockClass = 140
 	ClockClass165 PtpClockClass = 165
 	ClockClass248 PtpClockClass = 248
 	ClockClass255 PtpClockClass = 255
