@@ -52,7 +52,7 @@ var _ = Describe("RDS Core Hub - Cluster Redeploy", Ordered,
 	Label(rdscorehubparams.Label, rdscorehubparams.LabelClusterRedeploy), func() {
 		var (
 			clustersApp             *argocd.ApplicationBuilder
-			originalSyncPolicy      *argocdtypes.SyncPolicy
+			originalAutoSync        *argocdtypes.SyncPolicyAutomated
 			siteConfigNamespace     string
 			originalVersion         string
 			originalNodeCount       int
@@ -85,7 +85,8 @@ var _ = Describe("RDS Core Hub - Cluster Redeploy", Ordered,
 			// The reinstall test case must also start from a spoke a previous detach-only run left
 			// detached, so hub-side preconditions and the prerequisites backup apply only while the
 			// ClusterInstance exists (attached state).
-			attached := spokeClusterInstancePresent()
+			attached, err := spokeClusterInstancePresent()
+			Expect(err).ToNot(HaveOccurred(), "Failed to determine whether the spoke ClusterInstance exists")
 
 			// Tolerate a non-Synced start: an aborted reinstall can leave an immutable spec.reinstall
 			// on the live ClusterInstance that GitOps cannot prune. This test deletes and recreates
@@ -110,10 +111,6 @@ var _ = Describe("RDS Core Hub - Cluster Redeploy", Ordered,
 					RDSCoreHubConfig.SpokeName)
 			}
 
-			if clustersApp.Definition.Spec.SyncPolicy != nil {
-				originalSyncPolicy = clustersApp.Definition.Spec.SyncPolicy.DeepCopy()
-			}
-
 			recordSpokeBaseline(&originalVersion, &originalNodeCount)
 
 			if attached {
@@ -130,7 +127,8 @@ var _ = Describe("RDS Core Hub - Cluster Redeploy", Ordered,
 			// reinstall test case recreates it, the spoke would be left detached with automated
 			// sync paused indefinitely. A detach-only selection deliberately leaves the spoke
 			// detached, so it is excluded by checking whether the reinstall test case is selected
-			// by the active label filter.
+			// by the effective spec selection: both the label filter and Ginkgo's focus and skip
+			// strings are consulted, so a detach-only run by name does not trigger recovery.
 			ginkgoConfig, _ := GinkgoConfiguration()
 			labelFilter, filterErr := types.ParseLabelFilter(ginkgoConfig.LabelFilter)
 			Expect(filterErr).ToNot(HaveOccurred(), "Failed to parse the Ginkgo label filter")
@@ -139,10 +137,20 @@ var _ = Describe("RDS Core Hub - Cluster Redeploy", Ordered,
 				rdscorehubparams.Label,
 				rdscorehubparams.LabelClusterRedeploy,
 				rdscorehubparams.LabelClusterReinstall,
-			})
+			}) && reinstallSpecFocused(ginkgoConfig)
 
 			DeferCleanup(func() {
-				if !reinstallSelected || spokeClusterInstancePresent() {
+				present, presentErr := spokeClusterInstancePresent()
+				if presentErr != nil {
+					klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
+						"Cannot determine whether ClusterInstance %q exists during cleanup (%v); "+
+							"skipping the recovery decision",
+						RDSCoreHubConfig.SpokeName, presentErr)
+
+					return
+				}
+
+				if !reinstallSelected || present {
 					return
 				}
 
@@ -152,9 +160,9 @@ var _ = Describe("RDS Core Hub - Cluster Redeploy", Ordered,
 					RDSCoreHubConfig.SpokeName)
 
 				if autoSyncPaused {
-					if policyErr := setClustersSyncPolicy(originalSyncPolicy); policyErr != nil {
+					if policyErr := restoreClustersAutoSync(originalAutoSync); policyErr != nil {
 						klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
-							"Failed to restore the clusters app sync policy during recovery: %v", policyErr)
+							"Failed to restore the clusters app auto-sync during recovery: %v", policyErr)
 					}
 
 					autoSyncPaused = false
@@ -178,6 +186,10 @@ var _ = Describe("RDS Core Hub - Cluster Redeploy", Ordered,
 				Expect(restoreSiteConfigReinstalls(siteConfigNamespace, originalAllowReinstalls, allowReinstallsExisted)).
 					To(Succeed(), "Failed to restore SiteConfig reinstall configuration")
 			}
+
+			// Remove the temporary kubeconfig published when the original location is read-only.
+			// AfterAll runs after every spec cleanup, so recovery paths can still use it.
+			removeFallbackKubeconfig()
 		})
 
 		// Both test cases map to the existing Polarion test case OCP-91190; the split is a code-only
@@ -188,7 +200,10 @@ var _ = Describe("RDS Core Hub - Cluster Redeploy", Ordered,
 
 				var err error
 
-				autoSyncPaused, err = pauseClustersAutoSync(clustersApp)
+				originalAutoSync, err = pauseClustersAutoSync()
+				// Keep the restoration obligation as soon as the pause write was applied, even
+				// when the wait failed, so cleanup always restores automated sync.
+				autoSyncPaused = originalAutoSync != nil
 				Expect(err).ToNot(HaveOccurred(), "Failed to pause clusters app auto-sync")
 
 				By("deleting the ClusterInstance to detach the spoke from the hub")
@@ -236,8 +251,8 @@ var _ = Describe("RDS Core Hub - Cluster Redeploy", Ordered,
 				// paused indefinitely.
 				DeferCleanup(func() {
 					if autoSyncPaused {
-						Expect(setClustersSyncPolicy(originalSyncPolicy)).To(Succeed(),
-							"Failed to restore clusters app sync policy")
+						Expect(restoreClustersAutoSync(originalAutoSync)).To(Succeed(),
+							"Failed to restore clusters app auto-sync")
 
 						autoSyncPaused = false
 					}
@@ -254,10 +269,15 @@ var _ = Describe("RDS Core Hub - Cluster Redeploy", Ordered,
 				// A standalone run of this test case starts from an attached spoke, so the
 				// ClusterInstance still exists. Delete it first so this test case actually reinstalls
 				// the spoke; in the default ordered run the detach test case has already deleted it.
-				if spokeClusterInstancePresent() {
+				ciPresent, ciErr := spokeClusterInstancePresent()
+				Expect(ciErr).ToNot(HaveOccurred(),
+					"Failed to determine whether the spoke ClusterInstance exists for the standalone reinstall")
+
+				if ciPresent {
 					By("pausing automated sync for the standalone reinstall")
 
-					autoSyncPaused, err = pauseClustersAutoSync(clustersApp)
+					originalAutoSync, err = pauseClustersAutoSync()
+					autoSyncPaused = originalAutoSync != nil
 					Expect(err).ToNot(HaveOccurred(), "Failed to pause clusters app auto-sync")
 
 					By("deleting the existing ClusterInstance so the reinstall starts from scratch")
@@ -315,8 +335,14 @@ var _ = Describe("RDS Core Hub - Cluster Redeploy", Ordered,
 					HubAPIClient, RDSCoreHubConfig.SpokeName, RDSCoreHubConfig.SpokeName)
 				Expect(err).ToNot(HaveOccurred(), "Failed to find ClusterDeployment after redeployment")
 
-				redeployedClusterID := clusterDeployment.Object.Spec.ClusterMetadata.ClusterID
-				redeployedInfraID := clusterDeployment.Object.Spec.ClusterMetadata.InfraID
+				// Guard the optional ClusterMetadata pointer so a missing value is reported
+				// instead of panicking.
+				redeployedClusterMetadata := clusterDeployment.Object.Spec.ClusterMetadata
+				Expect(redeployedClusterMetadata).ToNot(BeNil(),
+					"ClusterDeployment has no ClusterMetadata after redeployment")
+
+				redeployedClusterID := redeployedClusterMetadata.ClusterID
+				redeployedInfraID := redeployedClusterMetadata.InfraID
 
 				// Per engineering (Ian Miller) and the upstream SiteConfig docs, an MNO reinstall produces
 				// a new ClusterID/InfraID (identity is not preserved for MNO; same for TLS certs and the
