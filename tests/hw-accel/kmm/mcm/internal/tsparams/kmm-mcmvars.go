@@ -24,4 +24,22 @@ var (
 		{Cr: &kmmV1Beta1.ModuleImagesConfigList{}},
 		{Cr: &kmmV1Beta1.ModuleBuildSignConfigList{}},
 	}
+
+	// ReporterNamespacesToDumpSpoke configures the spoke cluster namespaces to dump on failure.
+	// NodeModulesConfigs and events in these namespaces are covered as well; nodes from all
+	// namespaces are always dumped by the reporter.
+	ReporterNamespacesToDumpSpoke = map[string]string{
+		kmmparams.KmmOperatorNamespace:        "openshift-kmm",
+		"open-cluster-management-agent":       "acm-agent",
+		"open-cluster-management-agent-addon": "acm-agent-addon",
+	}
+
+	// ReporterCRDsToDumpSpoke configures the spoke cluster CRs to dump on failure.
+	// NodeModulesConfigs are cluster-scoped; they are dumped without a namespace filter.
+	ReporterCRDsToDumpSpoke = []k8sreporter.CRData{
+		{Cr: &kmmV1Beta1.ModuleList{}},
+		{Cr: &kmmV1Beta1.ModuleImagesConfigList{}},
+		{Cr: &kmmV1Beta1.ModuleBuildSignConfigList{}},
+		{Cr: &kmmV1Beta1.NodeModulesConfigList{}},
+	}
 )

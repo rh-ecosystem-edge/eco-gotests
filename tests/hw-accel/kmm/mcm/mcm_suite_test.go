@@ -52,6 +52,12 @@ var _ = ReportAfterSuite("", func(report Report) {
 var _ = JustAfterEach(func() {
 	reporter.ReportIfFailed(
 		CurrentSpecReport(), currentFile, tsparams.ReporterNamespacesToDump, tsparams.ReporterCRDsToDump)
+
+	if ModulesConfig != nil && ModulesConfig.SpokeKubeConfig != "" {
+		reporter.ReportIfFailedOnCluster(
+			ModulesConfig.SpokeKubeConfig, CurrentSpecReport(), "mcm_suite_test_spoke",
+			tsparams.ReporterNamespacesToDumpSpoke, tsparams.ReporterCRDsToDumpSpoke)
+	}
 })
 
 var _ = BeforeSuite(func() {
