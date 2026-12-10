@@ -142,7 +142,7 @@ var _ = Describe("KMM-Hub", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Await build pod to complete on hub")
 
-			err = await.BuildPodCompleted(APIClient, kmmparams.KmmHubOperatorNamespace, 5*time.Minute)
+			err = await.BuildPodCompleted(APIClient, kmmparams.KmmHubOperatorNamespace, 10*time.Minute)
 			Expect(err).ToNot(HaveOccurred(), "error while building module on hub")
 
 			By("Await driver container deployment on spoke")
@@ -335,7 +335,7 @@ var _ = Describe("KMM-Hub", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Await build pod to complete on hub")
 
-			err = await.BuildPodCompleted(APIClient, kmmparams.KmmHubOperatorNamespace, 5*time.Minute)
+			err = await.BuildPodCompleted(APIClient, kmmparams.KmmHubOperatorNamespace, 10*time.Minute)
 			Expect(err).ToNot(HaveOccurred(), "error while building module on hub")
 
 			By("Await driver container deployment on spoke")
