@@ -156,8 +156,10 @@ var _ = BeforeSuite(func() {
 
 	By("Create helper Deployments on control-plane nodes")
 
+	controlPlaneSelector := labels.Set(GeneralConfig.ControlPlaneLabelMap).String()
+
 	cpNodeList, err := nodes.List(
-		ModulesConfig.SpokeAPIClient, metav1.ListOptions{LabelSelector: labels.Set(GeneralConfig.ControlPlaneLabelMap).String()})
+		ModulesConfig.SpokeAPIClient, metav1.ListOptions{LabelSelector: controlPlaneSelector})
 	if err != nil {
 		Skip(fmt.Sprintf("Error listing control-plane nodes. Got error: '%v'", err))
 	}
