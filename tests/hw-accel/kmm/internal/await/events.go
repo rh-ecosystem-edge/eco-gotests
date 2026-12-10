@@ -54,7 +54,7 @@ func ModuleLifecycleEvents(apiClient *clients.Settings, eventNamespace, moduleNa
 		func(ctx context.Context) (bool, error) {
 			eventList, err := events.List(apiClient, eventNamespace)
 			if err != nil {
-				klog.Infof("error listing events: %v", err)
+				klog.V(kmmparams.KmmLogLevel).Infof("error listing events: %v", err)
 
 				return false, nil
 			}
@@ -64,7 +64,7 @@ func ModuleLifecycleEvents(apiClient *clients.Settings, eventNamespace, moduleNa
 			unloadedCount = countModuleEvents(eventList, kmmparams.ReasonModuleUnloaded,
 				moduleNamespace, moduleName)
 
-			klog.Infof(
+			klog.V(kmmparams.KmmLogLevel).Infof(
 				"Module %s/%s events: loaded=%d unloaded=%d expected=%d",
 				moduleNamespace, moduleName, loadedCount, unloadedCount, expectedCount)
 
