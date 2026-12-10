@@ -38,6 +38,7 @@ func (m *MockAPIClientGetter) SetFakeOCPClient(runtimeObjs []runtime.Object) {
 }
 
 // SetAPIClientError configures the mock to return an error when getting the API client.
+// Do not combine it with SetNilAPIClient; a non-nil error takes precedence.
 func (m *MockAPIClientGetter) SetAPIClientError(err error) {
 	m.apiClientError = err
 }
@@ -128,17 +129,20 @@ func TestClusterInformationHelpersUnavailableAPIClient(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			for _, unavailableClient := range []struct {
-				name      string
-				configure func(*MockAPIClientGetter)
+				name        string
+				expectedErr string
+				configure   func(*MockAPIClientGetter)
 			}{
 				{
-					name: "getter error",
+					name:        "getter error",
+					expectedErr: getterErrorMessage,
 					configure: func(mockAPIClient *MockAPIClientGetter) {
 						mockAPIClient.SetAPIClientError(errors.New(getterErrorMessage))
 					},
 				},
 				{
-					name: "nil client",
+					name:        "nil client",
+					expectedErr: "cannot discover cluster information when APIClient is nil",
 					configure: func(mockAPIClient *MockAPIClientGetter) {
 						mockAPIClient.SetNilAPIClient()
 					},
@@ -152,27 +156,11 @@ func TestClusterInformationHelpersUnavailableAPIClient(t *testing.T) {
 
 					assert.Zero(t, result)
 
-					expectedError := expectedUnavailableClientError(unavailableClient.name)
-					switch {
-					case testCase.wrapErr != "":
-						expectedError = testCase.wrapErr + expectedError
-					case unavailableClient.name == "getter error":
-						expectedError = getterErrorMessage
-					}
-
-					assert.EqualError(t, err, expectedError)
+					assert.EqualError(t, err, testCase.wrapErr+unavailableClient.expectedErr)
 				})
 			}
 		})
 	}
-}
-
-func expectedUnavailableClientError(clientState string) string {
-	if clientState == "getter error" {
-		return "api client is unavailable"
-	}
-
-	return "cannot discover cluster information when APIClient is nil"
 }
 
 func generateFakeClusterVersion(version string) runtime.Object {
