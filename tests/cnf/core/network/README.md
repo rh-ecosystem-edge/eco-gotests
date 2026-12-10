@@ -31,7 +31,7 @@ Container images used for network test cases:
 | [dpdk](dpdk/dpdk_suite_test.go)           | Tests are run on the sriov operator and existing sriov interfaces |
 | [metallb](metallb/metallb_suite_test.go)  | Tests are run with metallb operator and frr container image       |
 | [policy](policy/policy_suite_test.go)     | Tests that are run on corresponding operators                     |
-| [sriov](sriov/sriov_suite_test.go)        | Tests are run with sriov operator and existing sriov interfaces   |
+| [sriov](sriov/sriov_suite_test.go)        | LACP runs with the SR-IOV operator. Other cases need `-tags legacy` |
 
 ### Internal pkgs
 
@@ -91,6 +91,13 @@ All network environmental variables can be found 'tests/cnf/core/network/interna
 # export ECO_CNF_CORE_NET_SWITCH_USER="username"
 # export ECO_CNF_CORE_NET_SWITCH_PASS='password'
 # make run-tests
+```
+
+The SR-IOV suite runs the LACP cases. The other cases under `sriov/tests` stay in the tree and are left out of this run. Pass `-tags legacy` to compile them:
+
+```
+# export ECO_TEST_FEATURES=sriov
+# scripts/test-runner.sh -tags legacy
 ```
 
 ### Running Metallb Test Suites
