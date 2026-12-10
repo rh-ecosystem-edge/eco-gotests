@@ -176,7 +176,7 @@ var _ = Describe("KMM", Label(kmmparams.LabelSuite, kmmparams.LabelSanity), func
 			By("Waiting for ModuleLoaded and ModuleUnloaded events")
 
 			err = await.ModuleLifecycleEvents(APIClient, kmmparams.DefaultNodesNamespace,
-				localNsName, moduleName, totalNodes, 2*time.Minute)
+				localNsName, moduleName, totalNodes, await.ModuleLifecycleEventsDefaultTimeout)
 			Expect(err).ToNot(HaveOccurred(), "module lifecycle events did not arrive")
 		})
 	})
