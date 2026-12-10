@@ -1,5 +1,6 @@
-// Package auth provides functionality for authenticating with the O2IMS API. It assumes that there is a Keycloak
-// instance running in the cluster and that the O2IMS API is accessible via the O2IMS base URL.
+// Package auth provides functionality for authenticating with the O2IMS API at the O2IMS base URL. It supports two
+// modes: OAuth client credentials from a Keycloak instance in the cluster, with mTLS, and a bearer token, such as a
+// Kubernetes service account token, which O2IMS authorizes through Kubernetes RBAC when there is no Keycloak.
 package auth
 
 import (
@@ -16,6 +17,7 @@ import (
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clients"
 	oranapi "github.com/rh-ecosystem-edge/eco-goinfra/pkg/oran/api"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/secret"
+	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/internal/rancluster"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/internal/ranconfig"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/oran/internal/tsparams"
 	"golang.org/x/oauth2"
@@ -37,6 +39,33 @@ func NewClientBuilderForConfig(config *ranconfig.RANConfig) (*oranapi.ClientBuil
 	return NewClientBuilderForConfigWithScopes(config, oAuthScopes)
 }
 
+// NewClientBuilderForToken creates a new ClientBuilder for the O2IMS API that authenticates with the provided bearer
+// token, such as a Kubernetes service account token. O2IMS authorizes such tokens through Kubernetes RBAC on its
+// nonResourceURLs, so the token's service account bindings decide what the client may do. The O2IMS server
+// certificate is verified against the system roots and the hub's router CA, so the token is never sent to an
+// unverified endpoint.
+func NewClientBuilderForToken(config *ranconfig.RANConfig, token string) (*oranapi.ClientBuilder, error) {
+	tlsConfig, err := routerCATLSConfig(config.HubAPIClient)
+	if err != nil {
+		return nil, err
+	}
+
+	return oranapi.NewClientBuilder("https://" + config.GetAppsURL("o2ims")).
+		WithToken(token).
+		WithTLSConfig(tlsConfig), nil
+}
+
+// routerCATLSConfig returns a TLS config that trusts the system roots plus the hub's default router CA, which signs
+// the O2IMS route. It fails when the router CA cannot be read, rather than falling back to skipping verification.
+func routerCATLSConfig(hubClient *clients.Settings) (*tls.Config, error) {
+	pool, err := rancluster.GetClusterDefaultRouterCAPool(hubClient)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get the hub's default router CA: %w", err)
+	}
+
+	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}, nil
+}
+
 // NewClientBuilderForConfigWithScopes creates a new ClientBuilder for the O2IMS API using the provided configuration
 // and OAuth scopes. If the OAuth client id and client secret are not provided, the builder will use the bearer token
 // provided. Otherwise, the builder will attempt to use mTLS and OAuth for authentication and authorization and verify
@@ -53,11 +82,7 @@ func NewClientBuilderForConfigWithScopes(
 			return nil, fmt.Errorf("no OAuth credentials or token found for O2IMS API")
 		}
 
-		clientBuilder := oranapi.NewClientBuilder(o2imsBaseURL).
-			WithToken(config.O2IMSToken).
-			WithTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true})
-
-		return clientBuilder, nil
+		return NewClientBuilderForToken(config, config.O2IMSToken)
 	}
 
 	tlsConfig, err := getTLSConfigFromCertificateSecret(
@@ -136,8 +161,12 @@ func NewUnauthenticatedClientBuilderForConfig(config *ranconfig.RANConfig) (*ora
 	o2imsBaseURL := "https://" + config.GetAppsURL("o2ims")
 
 	if config.O2IMSOAuthClientID == "" || config.O2IMSOAuthClientSecret == "" {
-		return oranapi.NewClientBuilder(o2imsBaseURL).
-			WithTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}), nil
+		tlsConfig, err := routerCATLSConfig(config.HubAPIClient)
+		if err != nil {
+			return nil, err
+		}
+
+		return oranapi.NewClientBuilder(o2imsBaseURL).WithTLSConfig(tlsConfig), nil
 	}
 
 	tlsConfig, err := getTLSConfigFromCertificateSecret(

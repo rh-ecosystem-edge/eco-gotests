@@ -30,6 +30,13 @@ const (
 const (
 	// O2IMSNamespace is the namespace used by the oran-o2ims operator.
 	O2IMSNamespace = "oran-o2ims"
+	// O2IMSReaderClusterRole is the ClusterRole the oran-o2ims operator ships for read-only O2IMS API access. It
+	// does not grant the deploymentManagers endpoint.
+	O2IMSReaderClusterRole = "oran-o2ims-reader-role"
+	// O2IMSReaderServiceAccount is the name prefix of the temporary service account and binding for
+	// O2IMSReaderClusterRole when testing reader RBAC with Kubernetes tokens instead of OAuth. Each run adds a
+	// random suffix.
+	O2IMSReaderServiceAccount = "oran-test-o2ims-reader"
 	// ClusterInstanceParamsKey is the key in the TemplateParameters map for the ClusterInstance parameters.
 	ClusterInstanceParamsKey = "clusterInstanceParameters"
 	// PolicyTemplateParamsKey is the key in the TemplateParameters map for the policy template parameters.
