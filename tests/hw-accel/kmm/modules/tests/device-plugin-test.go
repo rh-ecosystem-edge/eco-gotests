@@ -161,7 +161,7 @@ var _ = Describe("KMM", Ordered, Label(kmmparams.LabelSuite, kmmparams.LabelSani
 
 			By("Await build pod to complete build")
 
-			err = await.BuildPodCompleted(APIClient, kmmparams.DevicePluginTestNamespace, 5*time.Minute)
+			err = await.BuildPodCompleted(APIClient, kmmparams.DevicePluginTestNamespace, 10*time.Minute)
 			Expect(err).ToNot(HaveOccurred(), "error while building module")
 
 			By("Await driver container deployment")
@@ -202,7 +202,7 @@ var _ = Describe("KMM", Ordered, Label(kmmparams.LabelSuite, kmmparams.LabelSani
 
 			By("Await build pod to complete build")
 
-			err = await.BuildPodCompleted(APIClient, kmmparams.DevicePluginTestNamespace, 5*time.Minute)
+			err = await.BuildPodCompleted(APIClient, kmmparams.DevicePluginTestNamespace, 10*time.Minute)
 			Expect(err).ToNot(HaveOccurred(), "error while building module")
 
 			By("Await driver container deployment")

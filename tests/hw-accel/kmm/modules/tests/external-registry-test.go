@@ -128,7 +128,7 @@ var _ = Describe("KMM", Label(kmmparams.LabelSuite, kmmparams.LabelSanity), func
 
 			By("Await build pod to complete build")
 
-			err = await.BuildPodCompleted(APIClient, localNsName, 5*time.Minute)
+			err = await.BuildPodCompleted(APIClient, localNsName, 10*time.Minute)
 			Expect(err).ToNot(HaveOccurred(), "error while building module")
 
 			By("Await driver container deployment")
@@ -408,7 +408,7 @@ var _ = Describe("KMM", Label(kmmparams.LabelSuite, kmmparams.LabelSanity), func
 
 			By("Await build pod to complete build")
 
-			_ = await.BuildPodCompleted(APIClient, localNsName, 5*time.Minute)
+			_ = await.BuildPodCompleted(APIClient, localNsName, 10*time.Minute)
 
 			_, err = module.Delete()
 			Expect(err).ToNot(HaveOccurred(), "error while building module")

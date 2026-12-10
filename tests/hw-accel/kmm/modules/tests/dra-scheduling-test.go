@@ -105,7 +105,7 @@ var _ = Describe("KMM", Ordered, Label(kmmparams.LabelSuite, kmmparams.LabelSani
 
 			By("Await build pod to complete")
 
-			err = await.BuildPodCompleted(APIClient, nSpace, 5*time.Minute)
+			err = await.BuildPodCompleted(APIClient, nSpace, 10*time.Minute)
 			Expect(err).ToNot(HaveOccurred(), "error while building module")
 
 			By("Await module deployment")

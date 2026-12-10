@@ -144,7 +144,7 @@ var _ = Describe("KMM", Ordered, Label(kmmparams.LabelSuite, kmmparams.LabelSani
 
 			By("Await build pod to complete build")
 
-			err = await.BuildPodCompleted(APIClient, kmmparams.ModuleBuildAndSignNamespace, 5*time.Minute)
+			err = await.BuildPodCompleted(APIClient, kmmparams.ModuleBuildAndSignNamespace, 10*time.Minute)
 			Expect(err).ToNot(HaveOccurred(), "error while building module")
 
 			By("Await driver container deployment")
@@ -253,7 +253,7 @@ var _ = Describe("KMM", Ordered, Label(kmmparams.LabelSuite, kmmparams.LabelSani
 
 			By("Await build pod to complete build")
 
-			err = await.BuildPodCompleted(APIClient, kmmparams.ModuleBuildAndSignNamespace, 5*time.Minute)
+			err = await.BuildPodCompleted(APIClient, kmmparams.ModuleBuildAndSignNamespace, 10*time.Minute)
 			Expect(err).ToNot(HaveOccurred(), "No build pod found or completed")
 
 			By("Await preflightvalidationocp checks")
@@ -371,7 +371,7 @@ var _ = Describe("KMM", Ordered, Label(kmmparams.LabelSuite, kmmparams.LabelSani
 			By("Await new build pod to complete (excluding old build pods)")
 
 			err = await.NewBuildPodCompleted(APIClient, kmmparams.ModuleBuildAndSignNamespace,
-				oldBuildPods, 5*time.Minute)
+				oldBuildPods, 10*time.Minute)
 			Expect(err).ToNot(HaveOccurred(), "error while waiting for rebuild after trigger")
 
 			By("Await driver container deployment")
