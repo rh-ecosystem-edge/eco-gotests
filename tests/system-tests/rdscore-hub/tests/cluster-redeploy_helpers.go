@@ -125,15 +125,7 @@ func verifyAttachedSpokeBaseline(clusterID, infraID *string) {
 // Only NotFound selects the detached path; any other lookup error is returned so a transient
 // failure is not mistaken for an absent ClusterInstance.
 func spokeClusterInstancePresent() (bool, error) {
-	if err := HubAPIClient.AttachScheme(siteconfigv1alpha1.AddToScheme); err != nil {
-		return false, fmt.Errorf("attach siteconfig scheme: %w", err)
-	}
-
-	clusterInstance := &siteconfigv1alpha1.ClusterInstance{}
-
-	err := HubAPIClient.Get(context.Background(),
-		types.NamespacedName{Name: RDSCoreHubConfig.SpokeName, Namespace: RDSCoreHubConfig.SpokeName},
-		clusterInstance)
+	_, err := pullSpokeClusterInstance()
 	if err == nil {
 		return true, nil
 	}
@@ -143,6 +135,25 @@ func spokeClusterInstancePresent() (bool, error) {
 	}
 
 	return false, fmt.Errorf("look up ClusterInstance %s: %w", RDSCoreHubConfig.SpokeName, err)
+}
+
+// pullSpokeClusterInstance returns the spoke ClusterInstance from the hub via a typed GET, so a
+// missing object surfaces as a NotFound status error and transient API errors are returned to
+// the caller (the pinned siteconfig helpers wrap both in plain errors).
+func pullSpokeClusterInstance() (*siteconfigv1alpha1.ClusterInstance, error) {
+	if err := HubAPIClient.AttachScheme(siteconfigv1alpha1.AddToScheme); err != nil {
+		return nil, fmt.Errorf("attach siteconfig scheme: %w", err)
+	}
+
+	clusterInstance := &siteconfigv1alpha1.ClusterInstance{}
+
+	if err := HubAPIClient.Get(context.Background(),
+		types.NamespacedName{Name: RDSCoreHubConfig.SpokeName, Namespace: RDSCoreHubConfig.SpokeName},
+		clusterInstance); err != nil {
+		return nil, err
+	}
+
+	return clusterInstance, nil
 }
 
 // pauseClustersAutoSync disables automated sync on the live clusters application so Argo CD does
@@ -723,32 +734,48 @@ func syncClustersApplication(timeout time.Duration, backups []backedUpResource) 
 	}
 
 	klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
-		"ClusterInstance %q recreated; waiting for ClusterProvisioned/Completed (reinstall, up to %s)",
-		RDSCoreHubConfig.SpokeName, timeout)
+		"ClusterInstance %q recreated; waiting for ClusterProvisioned/Completed "+
+			"(reinstall, polling every %s, up to %s)",
+		RDSCoreHubConfig.SpokeName, hubPollInterval, timeout)
 
-	clusterInstance, err := siteconfig.PullClusterInstance(
-		HubAPIClient, RDSCoreHubConfig.SpokeName, RDSCoreHubConfig.SpokeName)
-	if err != nil {
-		return fmt.Errorf("get ClusterInstance %s: %w", RDSCoreHubConfig.SpokeName, err)
-	}
+	// The pinned builder's WaitForCondition polls every 3 seconds and floods the log through its
+	// internal klog calls for the whole reinstall; poll at the suite interval and read the
+	// conditions directly instead.
+	provisionedErr := wait.PollUntilContextTimeout(context.Background(), hubPollInterval, timeout, true,
+		func(context.Context) (bool, error) {
+			clusterInstance, err := pullSpokeClusterInstance()
+			if err != nil {
+				if apierrors.IsNotFound(err) {
+					// The ClusterInstance was just recreated by Argo CD; a rare late read may
+					// race the deletion that preceded it, so keep polling.
+					return false, nil
+				}
 
-	_, err = clusterInstance.WaitForCondition(metav1.Condition{
-		Type:   string(siteconfigv1alpha1.ClusterProvisioned),
-		Status: metav1.ConditionTrue,
-		Reason: string(siteconfigv1alpha1.Completed),
-	}, timeout)
-	if err != nil {
+				return false, err
+			}
+
+			for _, condition := range clusterInstance.Status.Conditions {
+				if condition.Type == string(siteconfigv1alpha1.ClusterProvisioned) &&
+					condition.Status == metav1.ConditionTrue &&
+					condition.Reason == string(siteconfigv1alpha1.Completed) {
+					return true, nil
+				}
+			}
+
+			return false, nil
+		})
+	if provisionedErr != nil {
 		logClusterRedeployDiagnostics("ClusterInstance did not report ClusterProvisioned/Completed")
 
 		return fmt.Errorf("wait for ClusterInstance %s to report ClusterProvisioned/Completed: %w",
-			RDSCoreHubConfig.SpokeName, err)
+			RDSCoreHubConfig.SpokeName, provisionedErr)
 	}
 
 	klog.V(rdscorehubparams.RDSCoreHubLogLevel).Infof(
 		"ClusterInstance %q provisioned; waiting for the ManagedCluster to be recreated and become Available",
 		RDSCoreHubConfig.SpokeName)
 
-	if err = waitForManagedCluster(RDSCoreHubConfig.SpokeName, true, timeout); err != nil {
+	if err := waitForManagedCluster(RDSCoreHubConfig.SpokeName, true, timeout); err != nil {
 		return fmt.Errorf("wait for ManagedCluster %s to be created: %w", RDSCoreHubConfig.SpokeName, err)
 	}
 
