@@ -775,8 +775,9 @@ ginkgo -timeout=15m --label-filter="route-rule" ./tests/system-tests/rdscore
 **Troubleshooting:**
 - If tests fail on first run after previous failures, retry - leftover route-rules from interrupted
   tests may cause conflicts
-- Pre-test cleanup removes test NNCPs but node route-rules may persist if cleanup was interrupted
-- Manual cleanup: `oc delete nncp test-ngc52-add-route-rule test-ngc52-modify-route-rule test-ngc52-negative-route-rule test-ngc52-delete-route-rule`
+- Pre-test cleanup removes test NNCPs and recovers stale route-rules from nodes
+- Tests use dual-timeout strategy: 2-minute NNCP policy wait + 1-minute node-level rule removal wait
+- Manual cleanup: `oc delete nncp test-ngc52-add-route-rule test-ngc52-modify-route-rule test-ngc52-duplicate-route-rule test-ngc52-delete-route-rule`
 
 ### _CaptureNodeMetricsSnapshot_
 

@@ -65,7 +65,7 @@ func VerifyRouteRuleAdd(ctx SpecContext) {
 
 	appworkerList, cleanupErr := nodes.List(
 		APIClient,
-		metav1.ListOptions{LabelSelector: "node-role.kubernetes.io/appworker"},
+		metav1.ListOptions{LabelSelector: "node-role.kubernetes.io/appworker="},
 	)
 	if cleanupErr == nil && len(appworkerList) > 0 {
 		nodeName := appworkerList[0].Object.Name
@@ -94,6 +94,10 @@ func VerifyRouteRuleAdd(ctx SpecContext) {
 			return !hasTestRule
 		}, 1*time.Minute, 5*time.Second).Should(BeTrue(), "Test route-rules should be removed from node")
 	}
+
+	// Pre-cleanup: Recover stale route-rules (Fix #3)
+	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("Pre-cleanup: Attempting to recover stale route-rules...")
+	cleanupStaleRouteRules(testSubnet, testRouteTable)
 
 	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("Pre-test cleanup completed")
 
@@ -176,12 +180,12 @@ route-rules:
 			return "NoConditions"
 		}
 
-		status := string(policy.Object.Status.Conditions[0].Type)
-		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("  NNCP status check: %s", status)
+		status := getAvailableConditionStatus(policy)
+		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("  NNCP Available condition status: %s", status)
 
 		return status
-	}, 2*time.Minute, 5*time.Second).Should(Equal("Available"),
-		"NNCP should reach Available status")
+	}, 2*time.Minute, 5*time.Second).Should(Equal("True"),
+		"NNCP Available condition should be True")
 	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("✓ NNCP reached Available status")
 
 	// Verify on node (with retry - nmstate-handler may take time to apply)
@@ -278,7 +282,7 @@ func VerifyRouteRuleModify(ctx SpecContext) {
 
 	appworkerList, cleanupErr := nodes.List(
 		APIClient,
-		metav1.ListOptions{LabelSelector: "node-role.kubernetes.io/appworker"},
+		metav1.ListOptions{LabelSelector: "node-role.kubernetes.io/appworker="},
 	)
 	if cleanupErr == nil && len(appworkerList) > 0 {
 		nodeName := appworkerList[0].Object.Name
@@ -307,6 +311,10 @@ func VerifyRouteRuleModify(ctx SpecContext) {
 			return !hasTestRule
 		}, 1*time.Minute, 5*time.Second).Should(BeTrue(), "Test route-rules should be removed from node")
 	}
+
+	// Pre-cleanup: Recover stale route-rules (Fix #3)
+	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("Pre-cleanup: Attempting to recover stale route-rules...")
+	cleanupStaleRouteRules(testSubnet, testRouteTable)
 
 	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("Pre-test cleanup completed")
 
@@ -380,11 +388,11 @@ route-rules:
 			return "NoConditions"
 		}
 
-		status := string(policy.Object.Status.Conditions[0].Type)
-		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("  NNCP status: %s", status)
+		status := getAvailableConditionStatus(policy)
+		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("  NNCP Available condition status: %s", status)
 
 		return status
-	}, 2*time.Minute, 5*time.Second).Should(Equal("Available"))
+	}, 2*time.Minute, 5*time.Second).Should(Equal("True"))
 	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("✓ Initial route-rule created")
 
 	// Modify: Remove old rule (state: absent)
@@ -435,11 +443,11 @@ route-rules:
 			return "NoConditions"
 		}
 
-		status := string(policy.Object.Status.Conditions[0].Type)
-		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("  NNCP status: %s", status)
+		status := getAvailableConditionStatus(policy)
+		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("  NNCP Available condition status: %s", status)
 
 		return status
-	}, 2*time.Minute, 5*time.Second).Should(Equal("Available"))
+	}, 2*time.Minute, 5*time.Second).Should(Equal("True"))
 
 	// Verify removal
 	By("Verifying all route-rules are removed")
@@ -447,7 +455,7 @@ route-rules:
 		"Verifying all route-rules are removed from node...")
 
 	appworkers, _ := nodes.List(APIClient,
-		metav1.ListOptions{LabelSelector: "node-role.kubernetes.io/appworker"})
+		metav1.ListOptions{LabelSelector: "node-role.kubernetes.io/appworker="})
 	nodeName := appworkers[0].Object.Name
 
 	cmd := []string{"chroot", "/rootfs", "ip", "rule", "show"}
@@ -511,11 +519,11 @@ route-rules:
 			return "NoConditions"
 		}
 
-		status := string(policy.Object.Status.Conditions[0].Type)
-		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("  NNCP status: %s", status)
+		status := getAvailableConditionStatus(policy)
+		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("  NNCP Available condition status: %s", status)
 
 		return status
-	}, 2*time.Minute, 5*time.Second).Should(Equal("Available"))
+	}, 2*time.Minute, 5*time.Second).Should(Equal("True"))
 
 	// Verify only new rule exists
 	By("Verifying only new rule exists (old priority should NOT be present)")
@@ -597,7 +605,7 @@ func VerifyRouteRuleNegative(ctx SpecContext) {
 
 	appworkerList, cleanupErr := nodes.List(
 		APIClient,
-		metav1.ListOptions{LabelSelector: "node-role.kubernetes.io/appworker"},
+		metav1.ListOptions{LabelSelector: "node-role.kubernetes.io/appworker="},
 	)
 	if cleanupErr == nil && len(appworkerList) > 0 {
 		nodeName := appworkerList[0].Object.Name
@@ -626,6 +634,10 @@ func VerifyRouteRuleNegative(ctx SpecContext) {
 			return !hasTestRule
 		}, 1*time.Minute, 5*time.Second).Should(BeTrue(), "Test route-rules should be removed from node")
 	}
+
+	// Pre-cleanup: Recover stale route-rules (Fix #3)
+	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("Pre-cleanup: Attempting to recover stale route-rules...")
+	cleanupStaleRouteRules(testSubnet, testRouteTable)
 
 	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("Pre-test cleanup completed")
 
@@ -699,11 +711,11 @@ route-rules:
 			return "NoConditions"
 		}
 
-		status := string(policy.Object.Status.Conditions[0].Type)
-		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("  NNCP status: %s", status)
+		status := getAvailableConditionStatus(policy)
+		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("  NNCP Available condition status: %s", status)
 
 		return status
-	}, 2*time.Minute, 5*time.Second).Should(Equal("Available"))
+	}, 2*time.Minute, 5*time.Second).Should(Equal("True"))
 	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("✓ Initial route-rule created")
 
 	// Modify in-place (change priority WITHOUT state: absent)
@@ -757,18 +769,18 @@ route-rules:
 			return "NoConditions"
 		}
 
-		status := string(policy.Object.Status.Conditions[0].Type)
-		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("  NNCP status: %s", status)
+		status := getAvailableConditionStatus(policy)
+		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("  NNCP Available condition status: %s", status)
 
 		return status
-	}, 2*time.Minute, 5*time.Second).Should(Equal("Available"))
+	}, 2*time.Minute, 5*time.Second).Should(Equal("True"))
 
 	// Verify BOTH rules exist (duplication)
 	By("Verifying BOTH old and new rules exist (demonstrates NGC-52 limitation)")
 	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("Checking for duplication...")
 
 	appworkers, _ := nodes.List(APIClient,
-		metav1.ListOptions{LabelSelector: "node-role.kubernetes.io/appworker"})
+		metav1.ListOptions{LabelSelector: "node-role.kubernetes.io/appworker="})
 	nodeName := appworkers[0].Object.Name
 
 	cmd := []string{"chroot", "/rootfs", "ip", "rule", "show"}
@@ -830,7 +842,7 @@ func VerifyRouteRuleDelete(ctx SpecContext) {
 
 	appworkerList, cleanupErr := nodes.List(
 		APIClient,
-		metav1.ListOptions{LabelSelector: "node-role.kubernetes.io/appworker"},
+		metav1.ListOptions{LabelSelector: "node-role.kubernetes.io/appworker="},
 	)
 	if cleanupErr == nil && len(appworkerList) > 0 {
 		nodeName := appworkerList[0].Object.Name
@@ -859,6 +871,10 @@ func VerifyRouteRuleDelete(ctx SpecContext) {
 			return !hasTestRule
 		}, 1*time.Minute, 5*time.Second).Should(BeTrue(), "Test route-rules should be removed from node")
 	}
+
+	// Pre-cleanup: Recover stale route-rules (Fix #3)
+	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("Pre-cleanup: Attempting to recover stale route-rules...")
+	cleanupStaleRouteRules(testSubnet, testRouteTable)
 
 	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("Pre-test cleanup completed")
 
@@ -932,11 +948,11 @@ route-rules:
 			return "NoConditions"
 		}
 
-		status := string(policy.Object.Status.Conditions[0].Type)
-		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("  NNCP status: %s", status)
+		status := getAvailableConditionStatus(policy)
+		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("  NNCP Available condition status: %s", status)
 
 		return status
-	}, 2*time.Minute, 5*time.Second).Should(Equal("Available"))
+	}, 2*time.Minute, 5*time.Second).Should(Equal("True"))
 	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("✓ Route-rule created")
 
 	// Delete rule (state: absent)
@@ -986,18 +1002,18 @@ route-rules:
 			return "NoConditions"
 		}
 
-		status := string(policy.Object.Status.Conditions[0].Type)
-		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("  NNCP status: %s", status)
+		status := getAvailableConditionStatus(policy)
+		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("  NNCP Available condition status: %s", status)
 
 		return status
-	}, 2*time.Minute, 5*time.Second).Should(Equal("Available"))
+	}, 2*time.Minute, 5*time.Second).Should(Equal("True"))
 
 	// Verify removal
 	By("Verifying route-rule is completely removed")
 	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("Verifying complete removal...")
 
 	appworkers, _ := nodes.List(APIClient,
-		metav1.ListOptions{LabelSelector: "node-role.kubernetes.io/appworker"})
+		metav1.ListOptions{LabelSelector: "node-role.kubernetes.io/appworker="})
 	nodeName := appworkers[0].Object.Name
 
 	cmd := []string{"chroot", "/rootfs", "ip", "rule", "show"}
@@ -1024,7 +1040,7 @@ route-rules:
 // cleanupRouteRulesOnNodes forces cleanup of route-rules directly from nodes.
 // Used as failsafe when NNCP delete fails.
 //
-//nolint:unparam
+//nolint:unparam,wsl_v5
 func cleanupRouteRulesOnNodes(subnet string, table int) {
 	klog.V(rdscoreparams.RDSCoreLogLevel).Infof(
 		"Cleanup: Force-cleaning route-rules on nodes (subnet=%s, table=%d)", subnet, table)
@@ -1043,23 +1059,126 @@ func cleanupRouteRulesOnNodes(subnet string, table int) {
 	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("Cleanup: Found %d appworker node(s) for cleanup", len(appworkers))
 
 	for _, node := range appworkers {
-		// Delete IPv4 rule - errors ignored (rule may not exist)
-		cmd := []string{
+		nodeName := node.Object.Name
+		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("Cleanup: Processing node %s", nodeName)
+
+		// Try to delete the rule with retry (transient failures may occur)
+		delCmd := []string{
 			"chroot", "/rootfs", "ip", "rule", "del",
 			"from", subnet,
 			"table", fmt.Sprintf("%d", table),
 		}
-		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("Cleanup: Executing on node %s: %v", node.Object.Name, cmd)
 
-		_, err := remote.ExecuteOnNodeWithDebugPod(cmd, node.Object.Name)
-		if err != nil {
-			klog.V(rdscoreparams.RDSCoreLogLevel).Infof(
-				"Cleanup: Node %s - rule may not exist (error ignored): %v", node.Object.Name, err)
-		} else {
-			klog.V(rdscoreparams.RDSCoreLogLevel).Infof(
-				"Cleanup: Node %s - route-rule cleanup command executed", node.Object.Name)
+		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("Cleanup: Attempting deletion on %s", nodeName)
+		Eventually(func() error {
+			_, err := remote.ExecuteOnNodeWithDebugPod(delCmd, nodeName)
+			if err != nil {
+				klog.V(rdscoreparams.RDSCoreLogLevel).Infof(
+					"Cleanup: Deletion attempt on %s returned error (retrying): %v", nodeName, err)
+			}
+
+			return err
+		}, 30*time.Second, 3*time.Second).Should(Succeed(),
+			fmt.Sprintf("Cleanup: Deletion command on %s should succeed", nodeName))
+
+		// Verify rule is actually absent (Fix #5 + Fix #6: Handle already-absent rules)
+		Eventually(func() bool {
+			showCmd := []string{"chroot", "/rootfs", "ip", "rule", "show"}
+			output, showErr := remote.ExecuteOnNodeWithDebugPod(showCmd, nodeName)
+			if showErr != nil {
+				klog.V(rdscoreparams.RDSCoreLogLevel).Infof(
+					"Cleanup: Verification read failed on %s: %v (retrying)", nodeName, showErr)
+
+				return false
+			}
+
+			isGone := !strings.Contains(output, subnet)
+			if isGone {
+				klog.V(rdscoreparams.RDSCoreLogLevel).Infof(
+					"Cleanup: Verified - route-rule absent from %s", nodeName)
+			} else {
+				klog.V(rdscoreparams.RDSCoreLogLevel).Infof(
+					"Cleanup: Verified - route-rule still present on %s, will retry deletion", nodeName)
+			}
+
+			return isGone
+		}, 30*time.Second, 3*time.Second).Should(BeTrue(),
+			fmt.Sprintf("Cleanup: Route-rule should be absent from %s after verification", nodeName))
+
+		klog.V(rdscoreparams.RDSCoreLogLevel).Infof(
+			"Cleanup: Node %s cleanup complete", nodeName)
+	}
+
+	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("Cleanup: Node-level cleanup completed successfully")
+}
+
+// getAvailableConditionStatus finds the Available condition and returns its status (Fix #4).
+func getAvailableConditionStatus(policy *nmstate.PolicyBuilder) string {
+	if policy.Object == nil || len(policy.Object.Status.Conditions) == 0 {
+		return ""
+	}
+
+	for _, cond := range policy.Object.Status.Conditions {
+		if string(cond.Type) == "Available" {
+			return string(cond.Status)
 		}
 	}
 
-	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("Cleanup: Node-level cleanup completed")
+	return ""
+}
+
+// cleanupStaleRouteRules removes stale route-rules from nodes (Fix #3).
+// If a run is interrupted after policy deletion but before node cleanup,
+// the next run has no NNCP to delete. This function directly removes rules.
+//
+//nolint:unparam,wsl_v5
+func cleanupStaleRouteRules(subnet string, table int) {
+	klog.V(rdscoreparams.RDSCoreLogLevel).Infof(
+		"cleanupStaleRouteRules: Attempting to remove stale rules (subnet=%s, table=%d)", subnet, table)
+
+	appworkerList, listErr := nodes.List(
+		APIClient,
+		metav1.ListOptions{LabelSelector: "node-role.kubernetes.io/appworker="},
+	)
+	if listErr != nil || len(appworkerList) == 0 {
+		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("cleanupStaleRouteRules: No appworker nodes found")
+
+		return
+	}
+
+	for _, node := range appworkerList {
+		nodeName := node.Object.Name
+		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("cleanupStaleRouteRules: Processing node %s", nodeName)
+
+		Eventually(func() bool { // Try to delete the rule directly
+			delCmd := []string{
+				"chroot", "/rootfs", "ip", "rule", "del",
+				"from", subnet, "table", fmt.Sprintf("%d", table),
+			}
+
+			klog.V(rdscoreparams.RDSCoreLogLevel).Infof("cleanupStaleRouteRules: Executing delete on %s", nodeName)
+			_, _ = remote.ExecuteOnNodeWithDebugPod(delCmd, nodeName)
+			// Verify the rule is gone
+			showCmd := []string{"chroot", "/rootfs", "ip", "rule", "show"}
+			output, showErr := remote.ExecuteOnNodeWithDebugPod(showCmd, nodeName)
+			if showErr != nil {
+				klog.V(rdscoreparams.RDSCoreLogLevel).Infof(
+					"cleanupStaleRouteRules: Show command failed on %s: %v", nodeName, showErr)
+
+				return false
+			}
+
+			isGone := !strings.Contains(output, subnet)
+			if isGone {
+				klog.V(rdscoreparams.RDSCoreLogLevel).Infof(
+					"cleanupStaleRouteRules: Stale rule removed from %s", nodeName)
+			} else {
+				klog.V(rdscoreparams.RDSCoreLogLevel).Infof(
+					"cleanupStaleRouteRules: Stale rule still present on %s, retrying...", nodeName)
+			}
+
+			return isGone
+		}, 2*time.Minute, 3*time.Second).Should(BeTrue(),
+			fmt.Sprintf("Stale route-rule should be removed from %s", nodeName))
+	}
 }
