@@ -6,6 +6,7 @@ import (
 
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/configmap"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/kmm"
+	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/nodes"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/reportxml"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/secret"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/hw-accel/kmm/internal/await"
@@ -15,6 +16,8 @@ import (
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/hw-accel/kmm/internal/kmmparams"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/hw-accel/kmm/mcm/internal/tsparams"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -162,15 +165,26 @@ var _ = Describe("KMM-Hub", Ordered, Label(tsparams.LabelSuite), func() {
 				10*time.Minute, GeneralConfig.ControlPlaneLabelMap)
 			Expect(err).ToNot(HaveOccurred(), "error while waiting on driver deployment")
 
-			By("Check module is loaded on node")
+			By("Check module is loaded on the control-plane nodes")
 
-			err = check.ModuleLoaded(ModulesConfig.SpokeAPIClient, moduleName, time.Minute)
-			Expect(err).ToNot(HaveOccurred(), "error while checking the module is loaded")
+			cpNodes, err := nodes.List(ModulesConfig.SpokeAPIClient,
+				metav1.ListOptions{LabelSelector: labels.Set(GeneralConfig.ControlPlaneLabelMap).String()})
+			Expect(err).ToNot(HaveOccurred(), "error listing control-plane nodes")
 
-			By("Check in-tree module is removed on node")
+			for _, node := range cpNodes {
+				err = check.ModuleLoadedOnNode(ModulesConfig.SpokeAPIClient, moduleName, time.Minute, node.Object.Name)
+				Expect(err).ToNot(HaveOccurred(), "error while checking the module is loaded on node %s",
+					node.Object.Name)
+			}
 
-			err = check.ModuleLoaded(ModulesConfig.SpokeAPIClient, kmodToRemove, 20*time.Second)
-			Expect(err).To(HaveOccurred(), "error while checking the in-tree-module was removed")
+			By("Check in-tree module is removed on the control-plane nodes")
+
+			for _, node := range cpNodes {
+				err = check.ModuleNotLoadedOnNode(ModulesConfig.SpokeAPIClient, kmodToRemove, 20*time.Second,
+					node.Object.Name)
+				Expect(err).ToNot(HaveOccurred(), "error while checking the in-tree-module was removed on node %s",
+					node.Object.Name)
+			}
 
 			By("Check label is set on all nodes")
 

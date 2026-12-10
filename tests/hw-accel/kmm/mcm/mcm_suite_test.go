@@ -2,6 +2,7 @@ package mcm
 
 import (
 	"fmt"
+	"path"
 	"runtime"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/hw-accel/kmm/internal/define"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/hw-accel/kmm/internal/get"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/hw-accel/kmm/internal/kmmparams"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/klog/v2"
@@ -53,11 +55,24 @@ var _ = JustAfterEach(func() {
 	reporter.ReportIfFailed(
 		CurrentSpecReport(), currentFile, tsparams.ReporterNamespacesToDump, tsparams.ReporterCRDsToDump)
 
-	if ModulesConfig != nil && ModulesConfig.SpokeKubeConfig != "" {
-		reporter.ReportIfFailedOnCluster(
-			ModulesConfig.SpokeKubeConfig, CurrentSpecReport(), "mcm_suite_test_spoke",
-			tsparams.ReporterNamespacesToDumpSpoke, tsparams.ReporterCRDsToDumpSpoke)
+	if ModulesConfig == nil || ModulesConfig.SpokeClusterName == "" || ModulesConfig.SpokeKubeConfig == "" ||
+		ModulesConfig.SpokeAPIClient == nil {
+		return
 	}
+
+	spokeDir, spokeFile := path.Split(currentFile)
+	spokeReportPath := fmt.Sprintf("%sspoke_%s", spokeDir, spokeFile)
+
+	// Anchor the spoke events/logs window to the spec start at dump time:
+	// the hub dump above would otherwise shrink the spoke window by however
+	// long the hub dump took. The resource snapshots (nodes, pods, CRs) are
+	// not time-filtered, so they are unaffected.
+	spokeReport := CurrentSpecReport()
+	spokeReport.RunTime = time.Since(spokeReport.StartTime)
+
+	reporter.ReportIfFailedOnCluster(
+		ModulesConfig.SpokeKubeConfig, spokeReport, spokeReportPath,
+		tsparams.ReporterSpokeNamespacesToDump, tsparams.ReporterSpokeCRDsToDump)
 })
 
 var _ = BeforeSuite(func() {
@@ -104,24 +119,54 @@ var _ = BeforeSuite(func() {
 
 	dtkImage := get.LocalDTKImage(ModulesConfig.SpokeAPIClient, GeneralConfig.WorkerLabelMap)
 
-	for _, node := range nodeList {
-		klog.V(kmmparams.KmmLogLevel).Infof("Creating privileged deployment on node '%v'", node.Object.Name)
+	controlPlaneTolerations := []corev1.Toleration{
+		{Key: "node-role.kubernetes.io/control-plane", Operator: corev1.TolerationOpExists,
+			Effect: corev1.TaintEffectNoSchedule},
+		{Key: "node-role.kubernetes.io/master", Operator: corev1.TolerationOpExists,
+			Effect: corev1.TaintEffectNoSchedule},
+	}
 
-		deploymentName := fmt.Sprintf("%s-%s", kmmparams.KmmTestHelperLabelName, node.Object.Name)
+	createHelper := func(nodeName string, tolerations []corev1.Toleration) {
+		deploymentName := fmt.Sprintf("%s-%s", kmmparams.KmmTestHelperLabelName, nodeName)
 		containerCfg, _ := pod.NewContainerBuilder("test", dtkImage,
 			[]string{"/bin/bash", "-c", "sleep INF"}).
 			WithSecurityContext(kmmparams.PrivilegedSC).GetContainerCfg()
 
-		deploymentCfg := deployment.NewBuilder(ModulesConfig.SpokeAPIClient, deploymentName, kmmparams.KmmOperatorNamespace,
-			map[string]string{kmmparams.KmmTestHelperLabelName: ""}, *containerCfg)
-		deploymentCfg.WithLabel(kmmparams.KmmTestHelperLabelName, "").
-			WithNodeSelector(map[string]string{"kubernetes.io/hostname": node.Object.Name}).
+		deploymentBuilder := deployment.NewBuilder(ModulesConfig.SpokeAPIClient, deploymentName,
+			kmmparams.KmmOperatorNamespace, map[string]string{kmmparams.KmmTestHelperLabelName: ""}, *containerCfg)
+		deploymentCfg := deploymentBuilder.WithLabel(kmmparams.KmmTestHelperLabelName, "").
+			WithNodeSelector(map[string]string{"kubernetes.io/hostname": nodeName}).
 			WithServiceAccountName("kmm-operator-module-loader")
+
+		for _, toleration := range tolerations {
+			deploymentCfg = deploymentCfg.WithToleration(toleration)
+		}
 
 		_, err = deploymentCfg.CreateAndWaitUntilReady(10 * time.Minute)
 		if err != nil {
-			Skip(fmt.Sprintf("Could not create deploymentCfg on %s. Got error : %v", node.Object.Name, err))
+			Skip(fmt.Sprintf("Could not create deploymentCfg on %s. Got error : %v", nodeName, err))
 		}
+	}
+
+	for _, node := range nodeList {
+		klog.V(kmmparams.KmmLogLevel).Infof("Creating privileged deployment on node '%v'", node.Object.Name)
+
+		createHelper(node.Object.Name, nil)
+	}
+
+	By("Create helper Deployments on control-plane nodes")
+
+	cpNodeList, err := nodes.List(
+		ModulesConfig.SpokeAPIClient, metav1.ListOptions{LabelSelector: labels.Set(GeneralConfig.ControlPlaneLabelMap).String()})
+	if err != nil {
+		Skip(fmt.Sprintf("Error listing control-plane nodes. Got error: '%v'", err))
+	}
+
+	for _, node := range cpNodeList {
+		klog.V(kmmparams.KmmLogLevel).Infof("Creating privileged deployment on control-plane node '%v'",
+			node.Object.Name)
+
+		createHelper(node.Object.Name, controlPlaneTolerations)
 	}
 })
 
