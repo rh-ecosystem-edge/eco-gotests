@@ -204,6 +204,29 @@ func ExecCmdWithStdout(
 	return outputMap, nil
 }
 
+// ExecCmdOnNodeHost runs a shell command on one node through its machine-config-daemon pod and returns stdout.
+func ExecCmdOnNodeHost(apiClient *clients.Settings, nodeName, command string) (string, error) {
+	klog.V(90).Infof("Executing command %q on node %s", command, nodeName)
+
+	// ExecCmdWithStdout embeds the command in a single-quoted argument to the host shell.
+	escaped := strings.ReplaceAll(command, `'`, `'\''`)
+
+	output, err := ExecCmdWithStdout(apiClient, escaped, metav1.ListOptions{
+		FieldSelector: fields.OneTermEqualSelector("metadata.name", nodeName).String(),
+	})
+	if err != nil {
+		return "", fmt.Errorf("command %q on %s: %w", command, nodeName, err)
+	}
+
+	if len(output) == 1 {
+		for _, stdout := range output {
+			return stdout, nil
+		}
+	}
+
+	return "", fmt.Errorf("command %q on %s returned %d node results", command, nodeName, len(output))
+}
+
 // ExecCmdWithRetries executes a command on the provided client on each node matching nodeSelector,
 // retrying on internal errors
 // "retries" times with a "interval" duration between retries, and ignores the stdout.
@@ -389,6 +412,65 @@ func SoftRebootNodes(apiClient *clients.Settings, nodeNames []string) error {
 	return nil
 }
 
+// RebootWorker drains the worker, waits for a new boot ID and Ready, then uncordons it.
+func RebootWorker(
+	ctx context.Context, apiClient *clients.Settings, nodeName string, bootTimeout time.Duration,
+) (err error) {
+	klog.V(90).Infof("Rebooting worker %s", nodeName)
+
+	node, err := nodes.Pull(apiClient, nodeName)
+	if err != nil {
+		return err
+	}
+
+	if err = node.Cordon(); err != nil {
+		return fmt.Errorf("cordon %s: %w", nodeName, err)
+	}
+
+	defer func() {
+		uncordonErr := node.Uncordon()
+		if uncordonErr != nil {
+			err = errors.Join(err, fmt.Errorf("uncordon %s: %w", nodeName, uncordonErr))
+		}
+	}()
+
+	if err = node.Drain(); err != nil {
+		return fmt.Errorf("drain %s: %w", nodeName, err)
+	}
+
+	const readBootID = "cat /proc/sys/kernel/random/boot_id"
+
+	bootID, err := ExecCmdOnNodeHost(apiClient, nodeName, readBootID)
+	if err != nil {
+		return err
+	}
+
+	bootID = strings.TrimSpace(bootID)
+
+	if err = SoftRebootNodes(apiClient, []string{nodeName}); err != nil {
+		return fmt.Errorf("reboot %s: %w", nodeName, err)
+	}
+
+	err = pollUntilSuccess(ctx, bootTimeout, func() error {
+		nextBootID, execErr := ExecCmdOnNodeHost(apiClient, nodeName, readBootID)
+		if execErr != nil {
+			return execErr
+		}
+
+		nextBootID = strings.TrimSpace(nextBootID)
+		if nextBootID == "" || nextBootID == bootID {
+			return fmt.Errorf("waiting for a new boot ID on %s", nodeName)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	return node.WaitUntilReady(10 * time.Minute)
+}
+
 // SoftRebootSNO executes systemctl reboot on a node.
 func SoftRebootSNO(apiClient *clients.Settings, retries uint, interval time.Duration) error {
 	klog.V(90).Infof("Rebooting SNO node with %d retries interval %v", retries, interval)
@@ -466,4 +548,16 @@ func isErrorExecuting(err error) bool {
 
 	return strings.Contains(err.Error(), "error executing command in container") ||
 		strings.Contains(err.Error(), "container not found")
+}
+
+func pollUntilSuccess(ctx context.Context, timeout time.Duration, check func() error) error {
+	var lastErr error
+
+	err := wait.PollUntilContextTimeout(ctx, 10*time.Second, timeout, true, func(context.Context) (bool, error) {
+		lastErr = check()
+
+		return lastErr == nil, nil
+	})
+
+	return errors.Join(err, lastErr)
 }
