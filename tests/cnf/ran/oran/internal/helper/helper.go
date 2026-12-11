@@ -241,10 +241,10 @@ func WaitForAllNotifications(
 		})
 }
 
-// WaitForNewNodeClusterNotificationsV2 waits up to timeout for the mock SMO observer to receive a NEW NodeCluster
-// notification for each expected tracker. It removes received trackers from expectedTrackers in place, leaving the
-// map empty when all trackers have been received.
-func WaitForNewNodeClusterNotificationsV2(
+// WaitForAllNotificationsV2 waits up to timeout until all the expected trackers have been received as notifications
+// by the mock SMO observer echo endpoint. The expectedTrackers map is modified in place as trackers are found; when
+// all trackers are received, the map will be empty.
+func WaitForAllNotificationsV2(
 	client *clients.Settings,
 	namespace string,
 	observerID string,
@@ -253,11 +253,6 @@ func WaitForNewNodeClusterNotificationsV2(
 	timeout time.Duration) error {
 	return waitForAllNotifications(client, namespace, observerID, startTime, expectedTrackers, timeout,
 		func(notification *oranapi.AlarmEventNotificationV2) map[string]any {
-			if notification.NotificationEventType != oranapi.AlarmEventNotificationTypeV2NEW ||
-				notification.ObjectClass != tsparams.NodeClusterObjectClass {
-				return nil
-			}
-
 			return notification.Extensions
 		})
 }

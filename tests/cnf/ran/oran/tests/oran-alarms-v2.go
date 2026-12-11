@@ -493,7 +493,7 @@ var _ = Describe("ORAN Alarms V2 Tests", Label(tsparams.LabelPostProvision, tspa
 
 		By("waiting for all notifications to be received")
 		// This process really can take a while, so the timeout is necessarily long.
-		err = helper.WaitForNewNodeClusterNotificationsV2(
+		err = helper.WaitForAllNotificationsV2(
 			HubAPIClient, RANConfig.MockSMONamespace, subscriptionID.String(), timeBeforeSend, sentAlerts, 20*time.Minute)
 		Expect(err).ToNot(HaveOccurred(), "Failed to receive all notifications")
 		Expect(sentAlerts).To(BeEmpty(), "All alerts should have been received")
