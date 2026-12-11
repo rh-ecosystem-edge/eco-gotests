@@ -1,0 +1,490 @@
+package rdscoreupdatecommon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clients"
+	"github.com/rh-ecosystem-edge/eco-gotests/tests/internal/inittools"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/klog/v2"
+)
+
+type imageCacheEvent struct {
+	transition policyTransition
+	barrier    chan struct{}
+}
+
+type imageCacheMonitor struct {
+	cluster       string
+	spoke         *clients.Settings
+	nodes         []corev1.Node
+	baselines     map[string]nodeImageSnapshot
+	gaps          map[string]bool
+	saveSnapshots bool
+	snapshotDir   string
+	events        chan imageCacheEvent
+	done          chan struct{}
+	cancel        context.CancelFunc
+	results       []ImageCacheObservation
+	mutex         sync.Mutex
+	notices       []string
+	incomplete    bool
+	abandoned     bool
+	dropped       []policyTransition
+	transitions   []policyTransition
+	watchGaps     []time.Time
+}
+
+// startImageCacheMonitor captures initial spoke-node image inventories and starts an independent observation worker.
+// It returns a monitor even when baseline collection fails so the configured error policy can be applied.
+func startImageCacheMonitor(
+	ctx context.Context, spoke *clients.Settings, cluster string, nodes []corev1.Node,
+	saveSnapshots bool) *imageCacheMonitor {
+	monitorCtx, cancel := context.WithCancel(ctx)
+	monitor := &imageCacheMonitor{
+		cluster: cluster, spoke: spoke, nodes: nodes, baselines: make(map[string]nodeImageSnapshot),
+		gaps: make(map[string]bool), saveSnapshots: saveSnapshots, events: make(chan imageCacheEvent, 4096),
+		done: make(chan struct{}), cancel: cancel,
+	}
+
+	if saveSnapshots {
+		monitor.prepareSnapshotDirectory()
+	}
+
+	klog.Infof("Capturing image inventory baseline for %d nodes on spoke %q", len(nodes), cluster)
+
+	baseline := policyTransition{CGU: "workflow", Policy: "baseline", ObservedAt: time.Now().UTC(), Status: "baseline"}
+	monitor.recordBaselines(baseline, captureNodeImages(ctx, spoke, nodes))
+
+	go monitor.collect(monitorCtx)
+
+	return monitor
+}
+
+// prepareSnapshotDirectory creates a unique directory under the configured report directory.
+// It records an incomplete-observation warning if snapshot persistence cannot be initialized.
+func (monitor *imageCacheMonitor) prepareSnapshotDirectory() {
+	if inittools.GeneralConfig == nil || inittools.GeneralConfig.ReportsDirAbsPath == "" {
+		monitor.notice("Cannot save image snapshots: report directory is not configured")
+
+		return
+	}
+
+	path, err := os.MkdirTemp(inittools.GeneralConfig.ReportsDirAbsPath, "rdscore-update-images-*")
+	if err != nil {
+		monitor.notice(fmt.Sprintf("Cannot create image snapshot directory: %v", err))
+
+		return
+	}
+
+	monitor.snapshotDir = path
+	klog.Infof("Saving image inventory snapshots in %s", path)
+}
+
+// notice records and logs an incomplete image observation for the workflow report.
+func (monitor *imageCacheMonitor) notice(message string) {
+	klog.Warning(message)
+	monitor.mutex.Lock()
+	defer monitor.mutex.Unlock()
+
+	monitor.incomplete = true
+	monitor.notices = append(monitor.notices, message)
+}
+
+// isIncomplete reports whether collection or snapshot persistence has produced an incomplete observation.
+func (monitor *imageCacheMonitor) isIncomplete() bool {
+	monitor.mutex.Lock()
+	defer monitor.mutex.Unlock()
+
+	return monitor.incomplete
+}
+
+// isAbandoned reports whether the image worker stopped making comparisons after a queue or drain failure.
+func (monitor *imageCacheMonitor) isAbandoned() bool {
+	monitor.mutex.Lock()
+	defer monitor.mutex.Unlock()
+
+	return monitor.abandoned
+}
+
+// abandon cancels outstanding image reads and marks future observations unknown after a queue or drain failure.
+func (monitor *imageCacheMonitor) abandon(reason string) {
+	monitor.mutex.Lock()
+	if monitor.abandoned {
+		monitor.mutex.Unlock()
+
+		return
+	}
+
+	monitor.abandoned = true
+	monitor.mutex.Unlock()
+
+	monitor.notice(reason)
+	monitor.cancel()
+}
+
+// enqueue submits a policy transition without blocking the CGU watcher.
+// It preserves dropped transitions as unknown and stops comparisons if the queue is full.
+func (monitor *imageCacheMonitor) enqueue(event policyTransition) {
+	monitor.mutex.Lock()
+
+	switch event.Status {
+	case "observed":
+		monitor.transitions = append(monitor.transitions, event)
+	case "gap":
+		monitor.watchGaps = append(monitor.watchGaps, event.ObservedAt)
+	}
+
+	if monitor.abandoned {
+		monitor.dropped = append(monitor.dropped, event)
+		monitor.mutex.Unlock()
+
+		return
+	}
+
+	select {
+	case monitor.events <- imageCacheEvent{transition: event}:
+		monitor.mutex.Unlock()
+		klog.Infof("Queued image observation for CGU %q policy %q (%s)", event.CGU, event.Policy, event.Status)
+	default:
+		monitor.dropped = append(monitor.dropped, event)
+		monitor.abandoned = true
+		monitor.mutex.Unlock()
+		monitor.notice("Image observation queue is full; remaining image observations are unknown")
+		monitor.cancel()
+	}
+}
+
+// crossesTransition reports whether another observed boundary occurred before capturedAt.
+// It identifies snapshots that cannot be attributed to only event's policy.
+func (monitor *imageCacheMonitor) crossesTransition(event policyTransition, capturedAt time.Time) bool {
+	monitor.mutex.Lock()
+	defer monitor.mutex.Unlock()
+
+	for _, next := range monitor.transitions {
+		if next.Status == "observed" && next.ObservedAt.After(event.ObservedAt) && !next.ObservedAt.After(capturedAt) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// crossesWatchGap reports whether a watch gap occurred between two image snapshots.
+func (monitor *imageCacheMonitor) crossesWatchGap(from, to time.Time) bool {
+	monitor.mutex.Lock()
+	defer monitor.mutex.Unlock()
+
+	for _, gap := range monitor.watchGaps {
+		if !gap.Before(from) && !gap.After(to) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// flush waits until all previously queued image observations have been processed or ctx expires.
+// It stops future comparisons on timeout so later CGUs cannot be attributed to an earlier policy.
+func (monitor *imageCacheMonitor) flush(ctx context.Context) error {
+	if monitor.isAbandoned() {
+		return fmt.Errorf("image observations were stopped after an earlier error")
+	}
+
+	barrier := make(chan struct{})
+	select {
+	case monitor.events <- imageCacheEvent{barrier: barrier}:
+	case <-ctx.Done():
+		monitor.abandon(fmt.Sprintf("Timed out queuing image observation barrier: %v", ctx.Err()))
+
+		return ctx.Err()
+	}
+
+	select {
+	case <-barrier:
+		return nil
+	case <-ctx.Done():
+		monitor.abandon(fmt.Sprintf("Timed out waiting for image observations: %v", ctx.Err()))
+
+		return ctx.Err()
+	}
+}
+
+// collect consumes policy transitions in order and captures node images without blocking the CGU watcher.
+// It marks missed transitions as unknown and closes the completion channel after the queue closes.
+func (monitor *imageCacheMonitor) collect(ctx context.Context) {
+	defer close(monitor.done)
+
+	for event := range monitor.events {
+		if event.barrier != nil {
+			close(event.barrier)
+
+			continue
+		}
+
+		transition := event.transition
+		if monitor.isAbandoned() {
+			transition.Status = "unknown"
+			transition.Reason = "image monitoring stopped before this observation"
+		}
+
+		if transition.Status == "skipped" || transition.Status == "unknown" || transition.Status == "gap" {
+			monitor.recordUnobserved(transition)
+
+			continue
+		}
+
+		klog.Infof("Collecting image observations for CGU %q policy %q", transition.CGU, transition.Policy)
+		monitor.recordSnapshots(transition, captureNodeImages(ctx, monitor.spoke, monitor.nodes))
+	}
+}
+
+// recordUnobserved records an unknown or skipped policy for every node and tracks gaps between image snapshots.
+func (monitor *imageCacheMonitor) recordUnobserved(event policyTransition) {
+	status := event.Status
+	if status == "gap" {
+		status = "unknown"
+	}
+
+	for _, node := range monitor.nodes {
+		monitor.results = append(monitor.results, ImageCacheObservation{
+			Cluster: monitor.cluster, CGU: event.CGU, Policy: event.Policy, Node: node.Name,
+			Status: status, Confidence: "unknown", ObservationRecorded: &event.ObservedAt, Error: event.Reason,
+		})
+
+		if status == "unknown" {
+			monitor.gaps[node.Name] = true
+		}
+	}
+
+	if status == "unknown" {
+		monitor.notice(fmt.Sprintf("Image observation for CGU %s policy %s is unknown: %s",
+			event.CGU, event.Policy, event.Reason))
+	}
+}
+
+// recordBaselines records initial snapshots and marks unavailable or unsupported node inventories as unknown.
+func (monitor *imageCacheMonitor) recordBaselines(event policyTransition, snapshots map[string]nodeImageResult) {
+	for _, node := range monitor.nodes {
+		result, found := snapshots[node.Name]
+		if !found {
+			result.err = fmt.Errorf("no image capture result for node %q", node.Name)
+		}
+
+		observation := ImageCacheObservation{
+			Cluster: monitor.cluster, CGU: event.CGU, Policy: event.Policy, Node: node.Name,
+			Status: "baseline", Confidence: "approximate", PolicyObserved: event.ObservedAt,
+		}
+
+		if result.err != nil {
+			monitor.markUnknown(&observation, result.err)
+			monitor.gaps[node.Name] = true
+		} else {
+			monitor.baselines[node.Name] = result.snapshot
+			observation.To = &result.snapshot.CapturedAt
+			total := len(result.snapshot.Images)
+			observation.TotalAfter = &total
+
+			pinned, known := countPinnedImages(result.snapshot.Images)
+			if known {
+				observation.PinnedAfter = &pinned
+			} else {
+				monitor.markUnknown(&observation, fmt.Errorf("CRI did not report every image's pin state"))
+			}
+
+			monitor.saveObservationSnapshot(&observation, result.snapshot)
+		}
+
+		monitor.results = append(monitor.results, observation)
+	}
+}
+
+// recordSnapshots compares new per-node inventories with baselines and records policy observations.
+// A missing baseline or earlier gap is reported as unknown while a successful capture establishes a new baseline.
+func (monitor *imageCacheMonitor) recordSnapshots(event policyTransition, snapshots map[string]nodeImageResult) {
+	for _, node := range monitor.nodes {
+		observation := ImageCacheObservation{
+			Cluster: monitor.cluster, CGU: event.CGU, Policy: event.Policy, Node: node.Name,
+			Status: "ok", Confidence: "approximate", PolicyObserved: event.ObservedAt,
+		}
+
+		result, found := snapshots[node.Name]
+		if !found {
+			result.err = fmt.Errorf("no image capture result for node %q", node.Name)
+		}
+
+		switch {
+		case monitor.isAbandoned():
+			monitor.markUnknown(&observation, fmt.Errorf("image monitoring stopped during collection"))
+			monitor.gaps[node.Name] = true
+		case result.err != nil:
+			monitor.markUnknown(&observation, result.err)
+			monitor.gaps[node.Name] = true
+		default:
+			monitor.compareAndRecord(&observation, event, result.snapshot)
+		}
+
+		monitor.results = append(monitor.results, observation)
+	}
+}
+
+// compareAndRecord compares a successful snapshot with its node baseline and advances that baseline.
+// It marks comparisons spanning missed observations as unknown and saves the snapshot when configured.
+func (monitor *imageCacheMonitor) compareAndRecord(
+	observation *ImageCacheObservation, event policyTransition, snapshot nodeImageSnapshot) {
+	before, found := monitor.baselines[snapshot.Node]
+
+	overlaps := monitor.crossesTransition(event, snapshot.CapturedAt)
+	watchGap := found && monitor.crossesWatchGap(before.CapturedAt, snapshot.CapturedAt)
+
+	var comparisonErr error
+	if found {
+		comparisonErr = compareImageSnapshots(observation, before, snapshot)
+	}
+
+	switch {
+	case !found:
+		observation.To = &snapshot.CapturedAt
+		total := len(snapshot.Images)
+		observation.TotalAfter = &total
+
+		if pinned, known := countPinnedImages(snapshot.Images); known {
+			observation.PinnedAfter = &pinned
+		}
+
+		monitor.markUnknown(observation,
+			fmt.Errorf("image baseline was unavailable; this snapshot establishes a new baseline"))
+	case comparisonErr != nil:
+		monitor.markUnknown(observation, comparisonErr)
+	case overlaps:
+		monitor.markUnknown(observation, fmt.Errorf("snapshot overlaps a later policy transition"))
+	case watchGap:
+		monitor.markUnknown(observation, fmt.Errorf("comparison spans a policy watch gap"))
+	case monitor.gaps[snapshot.Node]:
+		monitor.markUnknown(observation, fmt.Errorf("comparison spans one or more missed image observations"))
+	}
+
+	if found && comparisonErr == nil {
+		monitor.logImageChanges(observation)
+	}
+
+	monitor.baselines[snapshot.Node] = snapshot
+	monitor.gaps[snapshot.Node] = overlaps || watchGap
+	monitor.saveObservationSnapshot(observation, snapshot)
+}
+
+// markUnknown records err on observation and adds a warning without interrupting the upgrade.
+func (monitor *imageCacheMonitor) markUnknown(observation *ImageCacheObservation, err error) {
+	observation.Status = "unknown"
+	observation.Confidence = "unknown"
+
+	if observation.Error != "" {
+		observation.Error += "; "
+	}
+
+	observation.Error += err.Error()
+	monitor.notice(fmt.Sprintf("Image observation for node %s, CGU %s, policy %s is unknown: %v",
+		observation.Node, observation.CGU, observation.Policy, err))
+}
+
+// logImageChanges reports image and pinned-image differences for a completed comparison.
+func (monitor *imageCacheMonitor) logImageChanges(observation *ImageCacheObservation) {
+	klog.Infof("Node %q, CGU %q policy %q: images %d -> %d, pinned %d -> %d; added %d, removed %d; attribution %s",
+		observation.Node, observation.CGU, observation.Policy, *observation.TotalBefore, *observation.TotalAfter,
+		*observation.PinnedBefore, *observation.PinnedAfter, len(observation.Added), len(observation.Removed),
+		observation.Confidence)
+
+	if hasPinnedImageChanges(*observation) {
+		if observation.Status != "unknown" {
+			observation.Status = "warning"
+		}
+
+		pinned, unpinned := countPinChanges(observation.PinChanges)
+		klog.Warningf("PINNED IMAGE CHANGES: node %q, CGU %q policy %q; pin state changes: %d pinned, %d unpinned; "+
+			"pinned images added %d, removed %d; pinned digest set changes: %d added, %d removed",
+			observation.Node, observation.CGU, observation.Policy, pinned, unpinned,
+			len(pinnedImages(observation.Added)), len(pinnedImages(observation.Removed)),
+			len(observation.PinnedAddedDigests), len(observation.PinnedRemovedDigests))
+	}
+}
+
+// saveObservationSnapshot writes snapshot to a uniquely named JSON artifact when persistence is enabled.
+// It records persistence failures as unknown observations and leaves the upgrade running.
+func (monitor *imageCacheMonitor) saveObservationSnapshot(
+	observation *ImageCacheObservation, snapshot nodeImageSnapshot) {
+	if !monitor.saveSnapshots {
+		return
+	}
+
+	if monitor.snapshotDir == "" {
+		monitor.markUnknown(observation, fmt.Errorf("image snapshot directory is unavailable"))
+
+		return
+	}
+
+	file, err := os.CreateTemp(monitor.snapshotDir, "snapshot-*.json")
+	if err != nil {
+		monitor.markUnknown(observation, fmt.Errorf("creating image snapshot: %w", err))
+
+		return
+	}
+
+	artifact := struct {
+		Cluster  string            `json:"cluster"`
+		CGU      string            `json:"cgu"`
+		Policy   string            `json:"policy"`
+		Snapshot nodeImageSnapshot `json:"snapshot"`
+	}{monitor.cluster, observation.CGU, observation.Policy, snapshot}
+
+	encoder := json.NewEncoder(file)
+	encoder.SetIndent("", "  ")
+
+	if err := encoder.Encode(artifact); err != nil {
+		_ = file.Close()
+		monitor.markUnknown(observation, fmt.Errorf("writing image snapshot %q: %w", file.Name(), err))
+
+		return
+	}
+
+	if err := file.Close(); err != nil {
+		monitor.markUnknown(observation, fmt.Errorf("closing image snapshot %q: %w", file.Name(), err))
+
+		return
+	}
+
+	observation.SnapshotFile = file.Name()
+}
+
+// finish closes the observation queue and waits for the worker up to ctx's deadline.
+// It returns observations, notices, and whether any image observation was incomplete.
+func (monitor *imageCacheMonitor) finish(ctx context.Context) ([]ImageCacheObservation, []string, bool) {
+	close(monitor.events)
+	defer monitor.cancel()
+
+	select {
+	case <-monitor.done:
+	case <-ctx.Done():
+		monitor.abandon(fmt.Sprintf("Timed out waiting for final image observations: %v", ctx.Err()))
+		<-monitor.done
+	}
+
+	monitor.mutex.Lock()
+	dropped := append([]policyTransition(nil), monitor.dropped...)
+	monitor.mutex.Unlock()
+
+	for _, event := range dropped {
+		event.Status = "unknown"
+		event.Reason = "image monitoring stopped before this observation"
+		monitor.recordUnobserved(event)
+	}
+
+	monitor.mutex.Lock()
+	defer monitor.mutex.Unlock()
+
+	return monitor.results, append([]string(nil), monitor.notices...), monitor.incomplete
+}
