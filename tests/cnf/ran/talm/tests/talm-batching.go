@@ -248,7 +248,8 @@ var _ = Describe("TALM Batching Tests", Label(tsparams.LabelBatchingTestCases), 
 
 			// We expect that the total runtime should be about equal to the expected timeout. In
 			// particular, we expect it to be just about one reconcile loop for this test.
-			Expect(elapsed).To(BeNumerically("~", tsparams.TalmDefaultReconcileTime, 10*time.Second))
+			Expect(elapsed).To(BeNumerically("~", tsparams.TalmDefaultReconcileTime, 10*time.Second),
+				"Elapsed time should be approximately the default reconcile time")
 
 			By("validating that the timeout message matched the abort message")
 
@@ -467,7 +468,8 @@ var _ = Describe("TALM Batching Tests", Label(tsparams.LabelBatchingTestCases), 
 				// particular, we expect it to be +/- one reconcile loop time (5 minutes). The first
 				// batch will complete successfully, so the second should use the entire remaining
 				// expected timout.
-				Expect(elapsed).To(BeNumerically("~", expectedTimeout*int(time.Minute), tsparams.TalmDefaultReconcileTime))
+				Expect(elapsed).To(BeNumerically("~", expectedTimeout*int(time.Minute),
+					tsparams.TalmDefaultReconcileTime), "Elapsed time should be approximately the expected timeout")
 			})
 	})
 
@@ -529,7 +531,8 @@ var _ = Describe("TALM Batching Tests", Label(tsparams.LabelBatchingTestCases), 
 			klog.V(tsparams.LogLevel).Infof("start time: %v, end time: %v, elapsed: %v", startTime, endTime, elapsed)
 			// We expect that the total runtime should be about equal to the expected timeout. In
 			// particular, we expect it to be just about one reconcile loop for this test
-			Expect(elapsed).To(BeNumerically("~", expectedTimeout*int(time.Minute), tsparams.TalmDefaultReconcileTime))
+			Expect(elapsed).To(BeNumerically("~", expectedTimeout*int(time.Minute),
+				tsparams.TalmDefaultReconcileTime), "Elapsed time should be approximately the expected timeout")
 
 			By("verifying the test policy was deleted upon CGU expiration")
 

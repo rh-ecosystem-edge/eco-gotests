@@ -428,7 +428,7 @@ var _ = Describe("ORAN Inventory API Tests", Label(tsparams.LabelPostProvision, 
 
 		_, err = inventoryClient.GetInventorySubscription(subscriptionID)
 		apiErr := oranapi.AsAPIError(err)
-		Expect(apiErr).ToNot(BeNil(), "Expected API error after deleting subscription")
+		Expect(apiErr).To(HaveOccurred(), "Expected API error after deleting subscription")
 		Expect(apiErr.Status).To(Equal(http.StatusNotFound),
 			"Deleted subscription should return HTTP 404")
 	})
@@ -653,7 +653,7 @@ var _ = Describe("ORAN Inventory API Tests", Label(tsparams.LabelPostProvision, 
 
 		_, err := inventoryClient.GetResourcePool(nonexistentID)
 		apiErr := oranapi.AsAPIError(err)
-		Expect(apiErr).ToNot(BeNil(), "Expected API error when requesting non-existent Resource Pool")
+		Expect(apiErr).To(HaveOccurred(), "Expected API error when requesting non-existent Resource Pool")
 		Expect(apiErr.Status).To(Equal(http.StatusNotFound),
 			"Expected 404 when requesting non-existent Resource Pool")
 
@@ -661,7 +661,7 @@ var _ = Describe("ORAN Inventory API Tests", Label(tsparams.LabelPostProvision, 
 
 		_, err = inventoryClient.GetDeploymentManager(nonexistentID)
 		apiErr = oranapi.AsAPIError(err)
-		Expect(apiErr).ToNot(BeNil(), "Expected API error when requesting non-existent Deployment Manager")
+		Expect(apiErr).To(HaveOccurred(), "Expected API error when requesting non-existent Deployment Manager")
 		Expect(apiErr.Status).To(Equal(http.StatusNotFound),
 			"Expected 404 when requesting non-existent Deployment Manager")
 
@@ -669,7 +669,7 @@ var _ = Describe("ORAN Inventory API Tests", Label(tsparams.LabelPostProvision, 
 
 		_, err = inventoryClient.GetLocation("nonexistent-location-id")
 		apiErr = oranapi.AsAPIError(err)
-		Expect(apiErr).ToNot(BeNil(), "Expected API error when requesting non-existent Location")
+		Expect(apiErr).To(HaveOccurred(), "Expected API error when requesting non-existent Location")
 		Expect(apiErr.Status).To(Equal(http.StatusNotFound),
 			"Expected 404 when requesting non-existent Location")
 
@@ -677,7 +677,7 @@ var _ = Describe("ORAN Inventory API Tests", Label(tsparams.LabelPostProvision, 
 
 		_, err = inventoryClient.ListResources(nonexistentID)
 		apiErr = oranapi.AsAPIError(err)
-		Expect(apiErr).ToNot(BeNil(), "Expected API error when listing Resources under non-existent Resource Pool")
+		Expect(apiErr).To(HaveOccurred(), "Expected API error when listing Resources under non-existent Resource Pool")
 		Expect(apiErr.Status).To(Equal(http.StatusNotFound),
 			"Expected 404 when listing Resources under non-existent Resource Pool")
 	})
@@ -694,7 +694,7 @@ var _ = Describe("ORAN Inventory API Tests", Label(tsparams.LabelPostProvision, 
 				"/mock_smo/v1/observers/" + consumerSubscriptionID.String(),
 		})
 		apiErr := oranapi.AsAPIError(err)
-		Expect(apiErr).ToNot(BeNil(), "Expected API error when creating subscription with http callback")
+		Expect(apiErr).To(HaveOccurred(), "Expected API error when creating subscription with http callback")
 		Expect(apiErr.Status).To(Equal(http.StatusBadRequest),
 			"Expected 400 when creating subscription with http callback")
 
@@ -705,7 +705,7 @@ var _ = Describe("ORAN Inventory API Tests", Label(tsparams.LabelPostProvision, 
 			Callback:               "https://invalid-smo.example.com/mock_smo/v1/observers/" + uuid.NewString(),
 		})
 		apiErr = oranapi.AsAPIError(err)
-		Expect(apiErr).ToNot(BeNil(), "Expected API error when creating subscription with mismatched SMO hostname")
+		Expect(apiErr).To(HaveOccurred(), "Expected API error when creating subscription with mismatched SMO hostname")
 		Expect(apiErr.Status).To(Equal(http.StatusBadRequest),
 			"Expected 400 when creating subscription with mismatched SMO hostname")
 
@@ -715,7 +715,7 @@ var _ = Describe("ORAN Inventory API Tests", Label(tsparams.LabelPostProvision, 
 			ConsumerSubscriptionId: new(uuid.New()),
 		})
 		apiErr = oranapi.AsAPIError(err)
-		Expect(apiErr).ToNot(BeNil(), "Expected API error when creating subscription without callback")
+		Expect(apiErr).To(HaveOccurred(), "Expected API error when creating subscription without callback")
 		Expect(apiErr.Status).To(Equal(http.StatusBadRequest),
 			"Expected 400 when creating subscription without callback")
 	})
@@ -726,7 +726,7 @@ var _ = Describe("ORAN Inventory API Tests", Label(tsparams.LabelPostProvision, 
 
 		_, err := inventoryClient.ListResourcePools(oranapi.WithFilter(filter.Raw("invalid-syntax")))
 		apiErr := oranapi.AsAPIError(err)
-		Expect(apiErr).ToNot(BeNil(), "Expected API error when using invalid filter syntax")
+		Expect(apiErr).To(HaveOccurred(), "Expected API error when using invalid filter syntax")
 		Expect(apiErr.Status).To(Equal(http.StatusBadRequest),
 			"Expected 400 when using invalid filter syntax")
 
@@ -735,7 +735,7 @@ var _ = Describe("ORAN Inventory API Tests", Label(tsparams.LabelPostProvision, 
 		_, err = inventoryClient.ListResourcePools(
 			oranapi.WithFilter(filter.Raw("(eq,nonexistentField,value)")))
 		apiErr = oranapi.AsAPIError(err)
-		Expect(apiErr).ToNot(BeNil(), "Expected API error when filtering on invalid field")
+		Expect(apiErr).To(HaveOccurred(), "Expected API error when filtering on invalid field")
 		Expect(apiErr.Status).To(Equal(http.StatusBadRequest),
 			"Expected 400 when filtering on invalid field")
 	})
@@ -754,7 +754,7 @@ var _ = Describe("ORAN Inventory API Tests", Label(tsparams.LabelPostProvision, 
 
 		_, err = unauthenticatedClient.ListResourcePools()
 		apiErr := oranapi.AsAPIError(err)
-		Expect(apiErr).ToNot(BeNil(), "Expected API error for unauthenticated request")
+		Expect(apiErr).To(HaveOccurred(), "Expected API error for unauthenticated request")
 		Expect(apiErr.Status).To(Equal(http.StatusUnauthorized),
 			"Unauthenticated request should return HTTP 401")
 	})

@@ -67,11 +67,14 @@ var _ = Describe("PTP Holdover", Label(tsparams.LabelTBCTSCHoldover), func() {
 	})
 
 	Context("t-bc upstream clock loss & unassisted holdover", func() {
-		var testData profiles.HoldoverTestData
-
-		timeout := holdoverTestTimeout
+		var (
+			testData profiles.HoldoverTestData
+			timeout  time.Duration
+		)
 
 		BeforeEach(func() {
+			timeout = holdoverTestTimeout
+
 			By("getting node info map")
 
 			discovered := discoverHoldoverTestData(prometheusAPI, profiles.ProfileTypeTBCReceiver)
@@ -121,11 +124,12 @@ var _ = Describe("PTP Holdover", Label(tsparams.LabelTBCTSCHoldover), func() {
 			testData             profiles.HoldoverTestData
 			clockClassChanges    bool
 			expectedClockClasses profiles.HoldoverExpectedClockClasses
+			timeout              time.Duration
 		)
 
-		timeout := holdoverTestTimeout
-
 		BeforeEach(func() {
+			timeout = holdoverTestTimeout
+
 			is420, err := version.IsVersionStringInRange(
 				RANConfig.Spoke1OperatorVersions[ranparam.PTP], "4.20.0-0", "4.21.0-0")
 			Expect(err).ToNot(HaveOccurred(), "Failed to check PTP operator version range")
@@ -723,7 +727,8 @@ func discoverHoldoverTestData(
 	for name, nodeInfo := range nodeInfoMap {
 		for _, profileInfo := range nodeInfo.GetProfilesByTypes(profileType) {
 			ptpProfile, pullErr := profileInfo.PullProfile(RANConfig.Spoke1APIClient)
-			Expect(pullErr).ToNot(HaveOccurred())
+			Expect(pullErr).ToNot(HaveOccurred(), "Failed to pull profile %s on node %s",
+				profileInfo.Reference.ProfileName, name)
 
 			if profileInfo.HardwareConfig == nil && !profiles.HasPlugin(ptpProfile, ptp.PluginTypeE810) {
 				klog.V(tsparams.LogLevel).Infof(

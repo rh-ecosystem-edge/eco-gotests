@@ -36,7 +36,7 @@ func deleteIbgusAndRecoverIfFailed() {
 
 	// Delayed failure check so Recover is still attempted after an It-body
 	// failure even when leftover IBGU delete fails.
-	Expect(deleteErr).To(Succeed(), "failed to delete leftover IBGUs")
+	Expect(deleteErr).ToNot(HaveOccurred(), "failed to delete leftover IBGUs")
 }
 
 // shouldRecoverAfterFailedSpec reports whether AfterEach should run Recover.

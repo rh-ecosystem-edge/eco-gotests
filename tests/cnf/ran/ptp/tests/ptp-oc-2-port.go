@@ -364,13 +364,11 @@ func getOc2PortInfo(
 		oc2PortProfile.Reference.ProfileName, nodeName))
 
 	oc2PortInterfaces := oc2PortProfile.GetInterfacesByClockType(profiles.ClockTypeClient)
-	Expect(len(oc2PortInterfaces)).To(Equal(2),
-		"Expected exactly 2 interfaces for OC 2-port profile %s on node %s",
+	Expect(oc2PortInterfaces).To(HaveLen(2), "Expected exactly 2 interfaces for OC 2-port profile %s on node %s",
 		oc2PortProfile.Reference.ProfileName, nodeName)
 
 	interfaceGroups := iface.GroupInterfacesByNIC(profiles.GetInterfacesNames(oc2PortInterfaces))
-	Expect(len(interfaceGroups)).To(Equal(1),
-		"Expected to find one interface group for OC 2-port profile %s on node %s",
+	Expect(interfaceGroups).To(HaveLen(1), "Expected to find one interface group for OC 2-port profile %s on node %s",
 		oc2PortProfile.Reference.ProfileName, nodeName)
 
 	var oc2PortIfaceAlias iface.Alias

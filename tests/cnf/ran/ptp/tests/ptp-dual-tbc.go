@@ -43,11 +43,14 @@ var _ = Describe("PTP Dual T-BC", Label(tsparams.LabelDualTBC), func() {
 	})
 
 	Context("dual t-bc dual time receiver ports on the same NIC", func() {
-		var testData profiles.HoldoverTestData
-
-		timeout := holdoverTestTimeout
+		var (
+			testData profiles.HoldoverTestData
+			timeout  time.Duration
+		)
 
 		BeforeEach(func() {
+			timeout = holdoverTestTimeout
+
 			By("getting node info map")
 
 			discovered := discoverHoldoverTestData(prometheusAPI, profiles.ProfileTypeDualTBCReceiver)
@@ -250,8 +253,7 @@ func dualTBCActiveBackupInterfaces(testData profiles.HoldoverTestData) (iface.If
 	GinkgoHelper()
 
 	clientIfaces := testData.ProfileInfo.GetInterfacesByClockType(profiles.ClockTypeClient)
-	Expect(len(clientIfaces)).To(Equal(2),
-		"Expected exactly 2 client interfaces for dual T-BC profile %s on node %s",
+	Expect(clientIfaces).To(HaveLen(2), "Expected exactly 2 client interfaces for dual T-BC profile %s on node %s",
 		testData.ProfileInfo.Reference.ProfileName, testData.NodeName)
 
 	activeIface, backupIface, err := profiles.DetermineActivePassiveInterfaces(

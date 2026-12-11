@@ -76,7 +76,7 @@ var _ = Describe("Per-core runtime power states tuning", Label(tsparams.LabelPow
 		perfProfile.Definition.Spec = originalPerfProfileSpec
 
 		_, err = perfProfile.Update(true)
-		Expect(err).ToNot(HaveOccurred())
+		Expect(err).ToNot(HaveOccurred(), "Failed to update performance profile")
 		mcp, err := mco.Pull(Spoke1APIClient, "master")
 		Expect(err).ToNot(HaveOccurred(), "Failed to get machineconfigpool")
 
@@ -271,7 +271,7 @@ func checkCPUGovernorsAndResumeLatency(cpus []int, pmQos, governor string) {
 			}
 
 			return strings.TrimSpace(output), nil
-		}, 10*time.Second, time.Second).Should(Equal(pmQos))
+		}, 10*time.Second, time.Second).Should(Equal(pmQos), "CPU %d resume latency should be %s", cpu, pmQos)
 
 		command = fmt.Sprintf("cat /sys/devices/system/cpu/cpu%d/cpufreq/scaling_governor", cpu)
 
@@ -283,6 +283,6 @@ func checkCPUGovernorsAndResumeLatency(cpus []int, pmQos, governor string) {
 			}
 
 			return strings.TrimSpace(output), nil
-		}, 10*time.Second, time.Second).Should(Equal(governor))
+		}, 10*time.Second, time.Second).Should(Equal(governor), "CPU %d scaling governor should be %s", cpu, governor)
 	}
 }

@@ -25,14 +25,17 @@ var _ = Describe("CPU frequency tuning tests change the core frequencies of isol
 	Label(tsparams.LabelCPUFrequency), func() {
 		var (
 			perfProfile             *nto.Builder
-			desiredReservedCoreFreq = performancev2.CPUfrequency(2500002)
-			desiredIsolatedCoreFreq = performancev2.CPUfrequency(2200002)
+			desiredReservedCoreFreq performancev2.CPUfrequency
+			desiredIsolatedCoreFreq performancev2.CPUfrequency
 			originalIsolatedCPUFreq performancev2.CPUfrequency
 			originalReservedCPUFreq performancev2.CPUfrequency
 			err                     error
 		)
 
 		BeforeEach(func() {
+			desiredReservedCoreFreq = 2500002
+			desiredIsolatedCoreFreq = 2200002
+
 			perfProfile, err = helper.GetPerformanceProfileWithCPUSet()
 			Expect(err).ToNot(HaveOccurred(), "Failed to get performance profile")
 

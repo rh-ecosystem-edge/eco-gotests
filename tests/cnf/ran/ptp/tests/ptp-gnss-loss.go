@@ -32,11 +32,12 @@ var _ = Describe("PTP T-GM GNSS Loss", Label(tsparams.LabelGNSSLoss), func() {
 		prometheusAPI        prometheusv1.API
 		configSupported      bool
 		assertOsClockFreerun bool
+		eventTimeout         time.Duration
 	)
 
-	eventTimeout := 5 * time.Minute
-
 	BeforeEach(func() {
+		eventTimeout = 5 * time.Minute
+
 		By("skipping if PTP version is below 4.18")
 
 		inRange, err := version.IsVersionStringInRange(
