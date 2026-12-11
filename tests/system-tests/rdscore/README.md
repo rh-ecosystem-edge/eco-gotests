@@ -2,6 +2,157 @@
 
 Documentaion of parameters to be set for running this test suite.
 
+## ZTP firmware scenarios (CNF-24975)
+
+Git-declared BIOS firmware settings (`HostFirmwareSettings`) applied to a bare-metal
+worker during a GitOps ZTP scale-out cycle, verified in-band (HFS `spec==status`) and
+out-of-band (iDRAC Redfish values of the BIOS attributes changed by the test). The scenarios
+are declared in the `ZTP Firmware Scale-out` context of
+`tests/00_validate_top_level.go`, alongside the other RDS Core workflows, and
+implemented in `internal/ztpfw/` (`scenario` plus the `gitops`, `transform`,
+`scalecycle`, `finishing`, `biosverify`, `helpers`, `tsparams`, `ztpfwconfig` and
+`ztpfwinittools` helper packages). There is no standalone `ztpfirmware` suite or
+feature, and no separate preflight test: both scenarios verify their prerequisites
+(the environment readiness checks of the original campaign's preflight) before
+making any change.
+
+The scenarios automate the manual CNF-24975 firmware campaign: they drive the real
+site-config git repository (clone -> transform -> commit -> push over HTTP) and wait for
+the ArgoCD application to sync each pushed revision.
+
+Tests (selected via `ECO_TEST_LABELS`):
+
+| Label | Test |
+|---|---|
+| `ztpfw-apply` | Checks that Git and the worker agree on the selected settings, changes them in Git, scales the worker back in and out, and verifies their applied values on the hardware (TC2/TC3). |
+| `ztpfw-revert` | Restores the selected settings in Git if needed. Scales the worker in and out only if Redfish reports a difference, then verifies the restored values (TC5). |
+
+### Where revert gets the original values
+
+Git is the source of truth. For example, if apply changed `ProcCStates` and `ProcC1E`,
+revert reads those two values from the parent of the apply commit for this site's HFS
+template. Other BIOS attributes are neither restored nor compared. No baseline ConfigMap
+is created or needed. A normal revert does not need the original apply environment.
+
+Revert edits the **current** template. If someone changed `ProcCStates` again after
+apply, revert still restores its pre-apply value. Settings apply did not change keep
+their current values, including settings added later. If the apply has already been
+reverted, the test does not go looking for an older apply. A worker identity change
+or a merge that changed the template stops the lookup rather than guessing its origin.
+
+If Git changed but the worker BIOS still has all its original values, revert restores
+Git, waits for ArgoCD to sync, and finishes without scaling the worker. If Git already
+has the original values but the BIOS differs, revert runs the scale cycle. If both
+already match, the scenario skips without making changes.
+
+**After automatic Git rollback:** the apply commit is no longer on the branch, even
+though the worker may still have its applied values. For this case only, select
+`ztpfw-revert`, set `ECO_RDSCORE_ZTPFW_PRE_APPLY_REVISION` to the full SHA printed by
+apply, and reuse that run's `ECO_RDSCORE_ZTPFW_PAYLOAD_APPLIED` if it was customized.
+Revert reads the original values at that SHA on the branch's first-parent history;
+ordinary edits since the rollback are handled as above. The recovery revision only
+selects which values to restore: revert still runs its full readiness checks, so the
+worker must be Ready with a matching HFS before it starts. If an interrupted apply
+left the worker re-imaging or the HFS dirty, restore that state first (wait for the
+scale cycle to finish or recover manually) — a rerun cannot reach the scale cycle
+otherwise.
+
+The apply scenario phases (guarded Git rollback unless the scenario completes):
+
+1. **P1** — values-flip commit (`ProcCStates`/`ProcC1E` -> `Disabled`): inert on the
+   deployed node (create-time rendering); asserts the ConfigMap regenerated and the live
+   HFS spec untouched
+2. **P2** — scale-in: commit and verify the BMAC cleanup annotation, then prune the BMH.
+   After BMH and Agent deletion, prune the per-worker InfraEnv in a separate sync while
+   the worker is still declared. Wait for deletion before removing the worker block.
+   If SiteConfig leaves the original InfraEnv behind, cleanup targets only its recorded UID.
+3. **P3** — scale-out: restore the worker and firmware templateRef with `ironicInspect: "disabled"`.
+   Verify the fresh BMH carries the skip annotation, release a stuck PreprovisioningImage
+   finalizer if needed, then verify the BIOS change during `preparing` and wait for the
+   worker to join. Bootstrap CSR, OVN, and MCD recovery run only on their respective symptoms.
+4. **P4** — verification: HFS `spec==status` `Valid=True`, iDRAC payload keys changed
+   vs baseline, steady state A restored
+
+### ZTP firmware safety model
+
+- **Exclusive writer required:** reserve the site-config Git branch and its ArgoCD
+  Application from readiness through the end of cleanup for each apply or revert run.
+  Coordinate with other users and CI jobs: do not push to that branch, edit the
+  Application, or start another sync during this window. This applies even to edits
+  for another site on the same branch. The configured Git identity must be able to
+  force-update the reserved branch so deferred cleanup can restore the baseline; an
+  ordinary push grant is not sufficient. There is no lock spanning Git and ArgoCD:
+  a one-shot sync of the test's SHA can deploy an older revision if another writer
+  advances the branch. Changes **between** completed runs are supported as described above.
+- Node transforms resolve the target worker within `spec.nodes` before editing its
+  YAML. Unsupported or ambiguous layouts fail before the edit is pushed.
+- Normally the cluster approves all CSRs. If scale-in leaves a new, never-registered Node
+  with the worker's name, the suite records its UID before re-add. Only while that placeholder
+  persists may the suite approve one current-cycle bootstrap client CSR still pending after
+  ten minutes. It verifies the signed worker identity, bootstrap requester, signer and usages.
+  Serving and rotation CSRs remain the cluster approver's responsibility.
+- The test's one-shot sync uses the Application's configured sync options without
+  changing its sync policy or replacing a pending operation.
+- Deferred cleanup attempts to restore the baseline Git revision on failure or an early
+  return only after a confirmed push. If a push reports an error, the test stops and
+  reads the remote branch to check whether the commit landed. If that read fails,
+  cleanup checks once more. It can rewind only from the attempted commit or a
+  previous confirmed suite push, using the confirmed tip as the rollback lease.
+  An unknown or unrelated tip is reported and left alone. A Git rollback does not itself
+  verify node or BIOS recovery. Before either scenario starts, confirm that the configured
+  Git identity can perform this force-update on the reserved branch; do not relax branch
+  protection merely to satisfy the test.
+- The repository URL/branch/path are discovered from the ArgoCD application itself —
+  nothing is hard-coded.
+- An unfiltered rdscore run skips both firmware scenarios. A firmware scenario runs
+  only when the filter needs `ztpfw-apply`, `ztpfw-revert`, or `ztpfirmware` to match
+  it. `!(ztpfw-apply)` alone opts into neither scenario; `ztpfirmware && !(ztpfw-apply)`
+  selects revert only. Use `rdscore && ztpfw-apply` (or simply `ztpfw-apply`) to select
+  apply: `rdscore || ztpfw-apply` already matches on `rdscore` alone and opts into neither.
+  Both scenarios change Git, cluster, and hardware state and require separate approval.
+
+### ZTP firmware environment variables
+
+Defined in `tests/system-tests/rdscore/internal/ztpfw/ztpfwconfig/config.go`.
+
+| Variable | Required | Purpose |
+|----------|----------|---------|
+| `KUBECONFIG` | Yes | Path to the spoke cluster kubeconfig |
+| `ECO_RDSCORE_ZTPFW_KUBECONFIG_HUB` | Yes | Path to the hub cluster kubeconfig (ArgoCD, SiteConfig, BMO) |
+| `ECO_RDSCORE_ZTPFW_WORKER_HOSTNAME` | Yes | FQDN of the scale-out worker (== BMH/HFS name) |
+| `ECO_RDSCORE_ZTPFW_GIT_USER` | Yes | Git user for HTTP reads and pushes to the site-config repository |
+| `ECO_RDSCORE_ZTPFW_GIT_TOKEN` | Yes | Git token/password for HTTP reads and pushes |
+| `ECO_RDSCORE_ZTPFW_ARGOCD_APP` | No | ArgoCD application name (default `clusters`) |
+| `ECO_RDSCORE_ZTPFW_STOP_AFTER_PHASE` | No | Apply only: stop after the Git flip (`p1`), scale-in (`p2`), or scale-out (`p3`) and roll back Git. After `p3` the BIOS may still be applied. Leave unset for a full apply or for revert. |
+| `ECO_RDSCORE_ZTPFW_BMC_SECRET` | No | Hub secret with the worker BMC credentials (default `<spoke>-bmc-secret`) |
+| `ECO_RDSCORE_ZTPFW_BMC_HOST` | No | Worker BMC host override (parsed from the ClusterInstance `bmcAddress` when empty). A host-only override is accepted only when the BMC exposes exactly one Redfish system; otherwise `bmcAddress` must name the system. |
+| `ECO_RDSCORE_ZTPFW_PAYLOAD_APPLIED` | No | Apply settings (default `{"ProcCStates":"Disabled","ProcC1E":"Disabled"}`). Each key must exist and differ from its requested value. Normal revert discovers the keys from Git. |
+| `ECO_RDSCORE_ZTPFW_PRE_APPLY_REVISION` | No | Revert after automatic Git rollback only: full pre-apply commit SHA from the apply log. Leave unset for normal revert. |
+| `ECO_RDSCORE_ZTPFW_GIT_NAME` | No | Git commit identity name (default `eco-gotests`) |
+| `ECO_RDSCORE_ZTPFW_GIT_EMAIL` | No | Git commit identity email (default `eco-gotests@localhost`) |
+
+### Running the ZTP firmware scenarios
+
+```bash
+export ECO_TEST_FEATURES=rdscore
+export ECO_TEST_LABELS=ztpfw-apply    # or ztpfw-revert
+make run-tests
+```
+
+The `ztpfw-preflight` label is retired: the readiness checks (ArgoCD state, git
+clone at the synced revision, imageSet/version match, steady state, worker HFS,
+BMC access, and the BIOS settings under test) run inside each scenario
+before it makes any change.
+
+A full scenario takes about an hour and must survive the terminal that started
+it: launch it detached (for example `setsid --fork bash -c '… && make run-tests'
+> ztpfw-apply.log 2>&1 < /dev/null`, or tmux) instead of a plain foreground
+`make run-tests`. Cleanup after an interruption is best effort: the guarded Git
+rollback runs from the test process, but a polling loop that leaked past the spec
+can still act on the cluster afterwards. After interrupting a run, first confirm
+the runner process has exited, then check the site Git revision and the live
+worker/BMH state before retrying.
+
 ## Environment Variables
 
 All environment variables are defined in
@@ -662,4 +813,3 @@ Lightweight function designed to capture current CPU/Memory metrics snapshot for
 This function never fails and logs output to GinkgoWriter.
 
 **Usage**: Can be called manually or from test hooks when diagnostic snapshots are needed.
-
