@@ -656,6 +656,129 @@ export ECO_RDSCORE_MEM_THRESHOLD_GB="12.0"
 ginkgo --label-filter="memory-measurement" ./tests/system-tests/rdscore
 ```
 
+### Route-Rule Tests (NGC-52)
+
+These tests verify NMState route-rule functionality on OpenShift clusters, covering the complete lifecycle
+of IP route rules (add, modify, delete) and demonstrating known limitations (NGC-52).
+
+**Labels**: `route-rule`, `nmstate`, `clean-cluster`, `rds-core-workflow`
+
+All route-rule tests use:
+- **Test subnet**: `192.0.2.0/24` (RFC 5737 TEST-NET-1 - reserved for testing)
+- **Priority**: `10000` (avoids conflicts with production rules)
+- **Route table**: `1000` (custom table, avoids conflicts)
+- **Node selector**: `node-role.kubernetes.io/appworker`
+
+**Requirements:**
+- NMState operator installed (`openshift-nmstate` namespace)
+- At least one node with `node-role.kubernetes.io/appworker` label
+- NNCP update timeout: 2 minutes (extended from 1 minute for stability)
+
+#### _VerifyRouteRuleAdd_ (Test ID: 91234)
+
+**Label**: `route-rule-add`
+
+Creates a route-rule using NMState NodeNetworkConfigurationPolicy (NNCP) and verifies it appears
+on the target node with correct parameters.
+
+Test flow:
+1. Pre-test cleanup: removes any leftover test NNCPs
+2. Creates NNCP with route-rule configuration
+3. Waits for NNCP to reach `Available` status (timeout: 2 minutes)
+4. Verifies route-rule exists on appworker node via `ip rule show`
+5. Validates all parameters: IP subnet, priority, route table
+6. Cleanup: deletes NNCP and verifies route-rule removal
+
+**Example:**
+```bash
+ginkgo --label-filter="route-rule-add" ./tests/system-tests/rdscore
+```
+
+#### _VerifyRouteRuleModify_ (Test ID: 91235)
+
+**Label**: `route-rule-modify`
+
+Tests the **correct** way to modify route-rules using the **remove-then-add pattern** to avoid
+creating duplicate rules (NGC-52 workaround).
+
+Test flow:
+1. Creates initial route-rule with priority 10000
+2. Removes old rule by setting `state: absent`
+3. Waits for complete removal (timeout: 2 minutes)
+4. Re-adds route-rule with new priority 10001
+5. Verifies only the new rule exists (old priority should NOT be present)
+6. Cleanup: deletes NNCP
+
+**Example:**
+```bash
+ginkgo --label-filter="route-rule-modify" ./tests/system-tests/rdscore
+```
+
+#### _VerifyRouteRuleNegative_ (Test ID: 91236)
+
+**Label**: `route-rule-negative`
+
+Demonstrates the **NGC-52 limitation**: modifying a route-rule in-place (changing priority without
+removing the old rule first) creates duplicate rules instead of replacing the existing one.
+
+This is a **negative test** that intentionally triggers the bug to verify the workaround is necessary.
+
+Test flow:
+1. Creates initial route-rule with priority 10000
+2. Modifies priority in-place to 10001 (**WITHOUT** removal)
+3. Verifies **BOTH** old and new rules exist (demonstrates NGC-52 bug)
+4. Cleanup: deletes NNCP
+
+**Example:**
+```bash
+ginkgo --label-filter="route-rule-negative" ./tests/system-tests/rdscore
+```
+
+#### _VerifyRouteRuleDelete_ (Test ID: 91237)
+
+**Label**: `route-rule-delete`
+
+Verifies route-rule deletion by setting `state: absent` in NNCP and confirming complete removal
+from the node.
+
+Test flow:
+1. Creates route-rule with priority 10000
+2. Deletes by setting `state: absent`
+3. Waits for NNCP to reach `Available` status (timeout: 2 minutes)
+4. Verifies route-rule is completely removed from node
+5. Cleanup: deletes NNCP
+
+**Example:**
+```bash
+ginkgo --label-filter="route-rule-delete" ./tests/system-tests/rdscore
+```
+
+#### Run All Route-Rule Tests
+
+```bash
+# Run all 4 route-rule tests
+ginkgo --label-filter="route-rule" ./tests/system-tests/rdscore
+
+# Run on specific cluster
+export KUBECONFIG=/path/to/kubeconfig
+ginkgo --label-filter="route-rule" ./tests/system-tests/rdscore
+
+# Run with timeout (recommended for slower clusters)
+ginkgo -timeout=15m --label-filter="route-rule" ./tests/system-tests/rdscore
+```
+
+**Expected Results:**
+- All 4 tests should pass on healthy clusters
+- Average total runtime: ~270s (OCP 5.0.3) to ~365s (OCP 4.22.24)
+- Negative test (91236) passes by confirming the bug exists
+
+**Troubleshooting:**
+- If tests fail on first run after previous failures, retry - leftover route-rules from interrupted
+  tests may cause conflicts
+- Pre-test cleanup removes test NNCPs and recovers stale route-rules from nodes
+- Tests use dual-timeout strategy: 2-minute NNCP policy wait + 1-minute node-level rule removal wait
+- Manual cleanup: `oc delete nncp test-ngc52-add-route-rule test-ngc52-modify-route-rule test-ngc52-duplicate-route-rule test-ngc52-delete-route-rule`
+
 ### _CaptureNodeMetricsSnapshot_
 
 Lightweight function designed to capture current CPU/Memory metrics snapshot for diagnostic purposes.
