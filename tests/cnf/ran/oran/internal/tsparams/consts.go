@@ -30,6 +30,8 @@ const (
 const (
 	// O2IMSNamespace is the namespace used by the oran-o2ims operator.
 	O2IMSNamespace = "oran-o2ims"
+	// NodeClusterObjectClass identifies cluster alarms in the O2IMS v2 API.
+	NodeClusterObjectClass = "oran.o2ims.cluster.NodeCluster"
 	// O2IMSReaderClusterRole is the ClusterRole the oran-o2ims operator ships for read-only O2IMS API access. It
 	// does not grant the deploymentManagers endpoint.
 	O2IMSReaderClusterRole = "oran-o2ims-reader-role"
