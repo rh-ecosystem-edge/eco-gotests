@@ -96,6 +96,23 @@ func WaitForSriovStable(apiClient *clients.Settings, waitingTime time.Duration, 
 	}
 
 	for _, nodeState := range networkNodeStateList {
+		// Operators up to and including OCP 5.0 do not publish
+		// SriovNetworkNodeState.status.conditions at all (the field is added in 5.1), so a
+		// Ready-condition gate can never succeed there. Fall back to the syncStatus gate this
+		// helper used before the condition gate existed.
+		if !nodeStateHasConditions(nodeState) {
+			klog.V(90).Infof("SriovNetworkNodeState %s has no status.conditions, gating on syncStatus instead",
+				nodeState.Objects.Name)
+
+			err = nodeState.WaitUntilSyncStatus("Succeeded", waitingTime)
+			if err != nil {
+				return fmt.Errorf("SriovNetworkNodeState %s syncStatus not Succeeded: %w",
+					nodeState.Objects.Name, err)
+			}
+
+			continue
+		}
+
 		err = nodeState.WaitForCondition(metav1.Condition{
 			Type:   srIovV1.ConditionReady,
 			Status: metav1.ConditionTrue,
@@ -122,6 +139,15 @@ func WaitForSriovStable(apiClient *clients.Settings, waitingTime time.Duration, 
 	}
 
 	for _, poolConfig := range poolConfigs {
+		// Same version guard as for node states: pre-5.1 status has no conditions, so
+		// WaitUntilStable (which requires a generation-fresh Ready condition) cannot succeed.
+		if poolConfig.Object == nil || len(poolConfig.Object.Status.Conditions) == 0 {
+			klog.V(90).Infof("SriovNetworkPoolConfig %s has no status.conditions, skipping stability gate",
+				poolConfig.Definition.Name)
+
+			continue
+		}
+
 		err = poolConfig.WaitUntilStable(waitingTime)
 		if err != nil {
 			name := poolConfig.Definition.Name
@@ -134,6 +160,12 @@ func WaitForSriovStable(apiClient *clients.Settings, waitingTime time.Duration, 
 	}
 
 	return nil
+}
+
+// nodeStateHasConditions reports whether the operator publishes status.conditions for a
+// SriovNetworkNodeState. Streams before 5.1 leave the field absent (and the CRD prunes it).
+func nodeStateHasConditions(nodeState *sriov.NetworkNodeStateBuilder) bool {
+	return nodeState != nil && nodeState.Objects != nil && len(nodeState.Objects.Status.Conditions) > 0
 }
 
 // WaitForSriovAndMCPStable waits until SR-IOV and MCP stable.
