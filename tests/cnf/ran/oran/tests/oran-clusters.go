@@ -23,6 +23,7 @@ import (
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/oran/internal/o2imstest"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/oran/internal/tsparams"
 	mocksmo "github.com/rh-ecosystem-edge/eco-gotests/tests/internal/oran-mock-smo"
+	"k8s.io/klog/v2"
 )
 
 var _ = Describe("ORAN Cluster API Tests", Label(tsparams.LabelPostProvision, tsparams.LabelClusterAPI), func() {
@@ -114,9 +115,16 @@ var _ = Describe("ORAN Cluster API Tests", Label(tsparams.LabelPostProvision, ts
 
 		apiTypes, err := clusterClient.ListNodeClusterTypes()
 		Expect(err).ToNot(HaveOccurred(), "Failed to list NodeClusterTypes")
-		Expect(apiTypes).ToNot(BeEmpty(), "At least one NodeClusterType is required")
 
-		chosen := apiTypes[0]
+		nodeClusters, err := clusterClient.ListNodeClusters()
+		Expect(err).ToNot(HaveOccurred(), "Failed to list NodeClusters")
+
+		// The O2IMS keeps NodeClusterTypes after their clusters change version, so pick one that a current
+		// NodeCluster references; only those are expected to map back to an eligible ManagedCluster.
+		referencedTypes := o2imscluster.ReferencedNodeClusterTypes(apiTypes, nodeClusters)
+		Expect(referencedTypes).ToNot(BeEmpty(), "At least one NodeClusterType referenced by a NodeCluster is required")
+
+		chosen := referencedTypes[0]
 
 		By("retrieving the NodeClusterType by ID")
 
@@ -335,8 +343,20 @@ var _ = Describe("ORAN Cluster API Tests", Label(tsparams.LabelPostProvision, ts
 
 		apiTypes, err := clusterClient.ListClusterResourceTypes()
 		Expect(err).ToNot(HaveOccurred(), "Failed to list ClusterResourceTypes")
+
+		By("ignoring ClusterResourceTypes that no ClusterResource references")
+
+		apiResources, err := clusterClient.ListClusterResources()
+		Expect(err).ToNot(HaveOccurred(), "Failed to list ClusterResources")
+
+		apiTypes, orphanedTypes := o2imscluster.PartitionReferencedClusterResourceTypes(apiTypes, apiResources)
+		for _, orphanedType := range orphanedTypes {
+			klog.V(tsparams.LogLevel).Infof("Ignoring ClusterResourceType %s (%s): no ClusterResource references it",
+				orphanedType.Name, orphanedType.ClusterResourceTypeId)
+		}
+
 		Expect(apiTypes).To(HaveLen(len(expectedKeys)),
-			"Number of API ClusterResourceTypes should match unique Agent CPU combinations")
+			"Number of referenced API ClusterResourceTypes should match unique Agent CPU combinations")
 
 		By("verifying each unique Agent type has a matching ClusterResourceType")
 
@@ -357,10 +377,17 @@ var _ = Describe("ORAN Cluster API Tests", Label(tsparams.LabelPostProvision, ts
 
 		apiTypes, err := clusterClient.ListClusterResourceTypes()
 		Expect(err).ToNot(HaveOccurred(), "Failed to list ClusterResourceTypes")
-		Expect(apiTypes).ToNot(BeEmpty(),
-			"At least one ClusterResourceType is required (assisted-installer Agents)")
 
-		chosen := apiTypes[0]
+		apiResources, err := clusterClient.ListClusterResources()
+		Expect(err).ToNot(HaveOccurred(), "Failed to list ClusterResources")
+
+		// The O2IMS keeps ClusterResourceTypes after their Agents are gone, so pick one that a current
+		// ClusterResource references; only those are expected to map back to an Agent.
+		referencedTypes, _ := o2imscluster.PartitionReferencedClusterResourceTypes(apiTypes, apiResources)
+		Expect(referencedTypes).ToNot(BeEmpty(),
+			"At least one ClusterResourceType referenced by a ClusterResource is required (assisted-installer Agents)")
+
+		chosen := referencedTypes[0]
 
 		By("retrieving the ClusterResourceType by ID")
 
