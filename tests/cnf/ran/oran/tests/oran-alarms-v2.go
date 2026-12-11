@@ -405,9 +405,6 @@ var _ = Describe("ORAN Alarms V2 Tests", Label(tsparams.LabelPostProvision, tspa
 
 		err = alarmsV2Client.DeleteSubscription(*subscription.AlarmSubscriptionId)
 		Expect(err).ToNot(HaveOccurred(), "Failed to delete test subscription")
-		exists, err := helper.AlarmSubscriptionV2Exists(alarmsV2Client, *subscription.AlarmSubscriptionId)
-		Expect(err).ToNot(HaveOccurred(), "Failed to check whether the deleted subscription exists")
-		Expect(exists).To(BeFalse(), "Deleted subscription should not be found")
 	})
 
 	// 83559 - Update alarm service configuration

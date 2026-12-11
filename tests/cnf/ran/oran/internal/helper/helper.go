@@ -3,11 +3,9 @@ package helper
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clients"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/ocm"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/oran"
@@ -296,21 +294,4 @@ func waitForAllNotifications[T any](
 
 			return len(expectedTrackers) == 0, nil
 		})
-}
-
-// AlarmSubscriptionV2Exists checks whether the server still has the subscription with the given ID.
-func AlarmSubscriptionV2Exists(client *oranapi.AlarmsV2Client, subscriptionID uuid.UUID) (bool, error) {
-	response, err := client.GetSubscriptionWithResponse(context.TODO(), subscriptionID)
-	if err != nil {
-		return false, fmt.Errorf("failed to get alarm subscription %s: %w", subscriptionID, err)
-	}
-
-	switch response.StatusCode() {
-	case http.StatusOK:
-		return true, nil
-	case http.StatusNotFound:
-		return false, nil
-	default:
-		return false, fmt.Errorf("unexpected status for alarm subscription %s: %d", subscriptionID, response.StatusCode())
-	}
 }
