@@ -134,6 +134,35 @@ func WaitForProcessPID(
 	return pid, nil
 }
 
+// GMProcessPIDs records the PIDs of the processes on a T-GM node at a point in time, so that after disrupting one of
+// them a test can tell which processes were actually restarted.
+type GMProcessPIDs struct {
+	TS2phc  string
+	Phc2sys string
+	// Ptp4l holds the PIDs of the ptp4l processes related to ts2phc.
+	Ptp4l []string
+}
+
+// GetGMProcessPIDs returns the current PIDs of the ts2phc, phc2sys and related ptp4l processes on a T-GM node.
+func GetGMProcessPIDs(client *clients.Settings, nodeName string) (GMProcessPIDs, error) {
+	ts2phcPID, err := GetPID(client, nodeName, Ts2phc)
+	if err != nil {
+		return GMProcessPIDs{}, fmt.Errorf("failed to get ts2phc PID on node %s: %w", nodeName, err)
+	}
+
+	phc2sysPID, err := GetPID(client, nodeName, Phc2sys)
+	if err != nil {
+		return GMProcessPIDs{}, fmt.Errorf("failed to get phc2sys PID on node %s: %w", nodeName, err)
+	}
+
+	ptp4lPIDs, err := GetPtp4lPIDsByRelatedProcess(client, nodeName, Ts2phc, true)
+	if err != nil {
+		return GMProcessPIDs{}, fmt.Errorf("failed to get ptp4l PIDs on node %s: %w", nodeName, err)
+	}
+
+	return GMProcessPIDs{TS2phc: ts2phcPID, Phc2sys: phc2sysPID, Ptp4l: ptp4lPIDs}, nil
+}
+
 // GetPtp4lPIDsByRelatedProcess returns the PIDs of all ptp4l processes on a node that are related (or not) to a
 // specific PTP process.
 //
