@@ -78,6 +78,9 @@ type RANConfig struct {
 	// ClusterTemplateAffix is the version-dependent affix used for naming ClusterTemplates and other O-RAN
 	// resources.
 	ClusterTemplateAffix string `envconfig:"ECO_CNF_RAN_CLUSTER_TEMPLATE_AFFIX"`
+	// ClusterTemplateNamespace overrides the namespace containing O-RAN ClusterTemplates. If unset, the suite
+	// retains the historical <templateName>-<ClusterTemplateAffix> namespace convention.
+	ClusterTemplateNamespace string `envconfig:"ECO_CNF_RAN_CLUSTER_TEMPLATE_NAMESPACE"`
 }
 
 // HubConfig contains the configuration for the hub cluster, if present.
