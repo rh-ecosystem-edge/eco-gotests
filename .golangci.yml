@@ -17,6 +17,7 @@ linters:
     - exhaustive
     - forcetypeassert
     - funlen
+    - ginkgolinter
     - gochecknoinits
     - gocognit
     - gocritic
@@ -111,6 +112,14 @@ linters:
     funlen:
       lines: 90
       statements: 40
+    ginkgolinter:
+      forbid-focus-container: true
+      force-expect-to: true
+      validate-async-intervals: true
+      forbid-spec-pollution: true
+      force-succeed: true
+      force-assertion-description: true
+      force-tonot: true
     misspell:
       ignore-rules:
         - nto
@@ -171,6 +180,10 @@ linters:
       - legacy
       - std-error-handling
     rules:
+      # This enables ginkgolinter in only paths owned by FT RAN.
+      - linters:
+          - ginkgolinter
+        path-except: '(tests/cnf/ran|tests/cnf/ran-deployment|tests/lca/seedgeneration|tests/lca/imagebasedupgrade/cnf)'
       - linters:
           - gochecknoinits
         path: tests/internal/inittools

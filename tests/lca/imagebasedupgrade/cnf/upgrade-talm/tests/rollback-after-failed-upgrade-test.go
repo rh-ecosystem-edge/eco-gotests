@@ -126,11 +126,11 @@ func waitNodesUnreachable(nodeList []*nodes.Builder) {
 
 	for _, node := range nodeList {
 		kubeAPIUnreachable, err := nodestate.WaitForNodeToBeUnreachable(node.Object.Name, "6443", time.Minute*10)
-		Expect(err).To(BeNil(), "error waiting for %s kube-api to become unreachable", node.Object.Name)
+		Expect(err).ToNot(HaveOccurred(), "error waiting for %s kube-api to become unreachable", node.Object.Name)
 		Expect(kubeAPIUnreachable).To(BeTrue(), "error: kube-api %s is still reachable", node.Object.Name)
 
 		sshUnreachable, err := nodestate.WaitForNodeToBeUnreachable(node.Object.Name, "22", time.Minute*10)
-		Expect(err).To(BeNil(), "error waiting for %s node to shutdown", node.Object.Name)
+		Expect(err).ToNot(HaveOccurred(), "error waiting for %s node to shutdown", node.Object.Name)
 		Expect(sshUnreachable).To(BeTrue(), "error: node %s is still reachable", node.Object.Name)
 	}
 }
@@ -141,7 +141,7 @@ func waitNodesAPIReachable(nodeList []*nodes.Builder) {
 
 	for _, node := range nodeList {
 		reachable, err := nodestate.WaitForNodeToBeReachable(node.Object.Name, "6443", time.Minute*30)
-		Expect(err).To(BeNil(), "error waiting for %s node to become reachable", node.Object.Name)
+		Expect(err).ToNot(HaveOccurred(), "error waiting for %s node to become reachable", node.Object.Name)
 		Expect(reachable).To(BeTrue(), "error: node %s is still unreachable", node.Object.Name)
 	}
 }

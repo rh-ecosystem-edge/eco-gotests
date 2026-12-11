@@ -597,7 +597,7 @@ var _ = Describe("ORAN Cluster API Tests", Label(tsparams.LabelPostProvision, ts
 
 		_, err = clusterClient.GetClusterSubscription(subscriptionID)
 		apiErr := oranapi.AsAPIError(err)
-		Expect(apiErr).ToNot(BeNil(), "Expected API error after deleting subscription")
+		Expect(apiErr).To(HaveOccurred(), "Expected API error after deleting subscription")
 		Expect(apiErr.Status).To(Equal(http.StatusNotFound),
 			"Deleted subscription should return HTTP 404")
 	})
@@ -727,7 +727,7 @@ var _ = Describe("ORAN Cluster API Tests", Label(tsparams.LabelPostProvision, ts
 		nonexistentID := uuid.MustParse(tsparams.NonExistentUUID)
 		_, err := clusterClient.GetNodeCluster(nonexistentID)
 		apiErr := oranapi.AsAPIError(err)
-		Expect(apiErr).ToNot(BeNil(), "Expected API error when requesting non-existent NodeCluster")
+		Expect(apiErr).To(HaveOccurred(), "Expected API error when requesting non-existent NodeCluster")
 		Expect(apiErr.Status).To(Equal(http.StatusNotFound),
 			"Expected 404 when requesting non-existent NodeCluster")
 	})
@@ -739,7 +739,7 @@ var _ = Describe("ORAN Cluster API Tests", Label(tsparams.LabelPostProvision, ts
 		nonexistentID := uuid.MustParse(tsparams.NonExistentUUID)
 		err := clusterClient.DeleteClusterSubscription(nonexistentID)
 		apiErr := oranapi.AsAPIError(err)
-		Expect(apiErr).ToNot(BeNil(), "Expected API error when deleting non-existent subscription")
+		Expect(apiErr).To(HaveOccurred(), "Expected API error when deleting non-existent subscription")
 		Expect(apiErr.Status).To(Equal(http.StatusNotFound),
 			"Expected 404 when deleting non-existent subscription")
 	})

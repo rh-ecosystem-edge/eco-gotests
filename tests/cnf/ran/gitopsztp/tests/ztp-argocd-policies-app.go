@@ -99,16 +99,16 @@ var _ = Describe("ZTP Argo CD Policies Tests", Label(tsparams.LabelArgoCdPolicie
 			defaultComplianceInterval, defaultNonComplianceInterval, err := helper.GetPolicyEvaluationIntervals(defaultPolicy)
 			Expect(err).ToNot(HaveOccurred(), "Failed to get default policy evaluation intervals")
 
-			Expect(defaultComplianceInterval).To(Equal("1m"))
-			Expect(defaultNonComplianceInterval).To(Equal("1m"))
+			Expect(defaultComplianceInterval).To(Equal("1m"), "Default policy compliance interval should be 1m")
+			Expect(defaultNonComplianceInterval).To(Equal("1m"), "Default policy non-compliance interval should be 1m")
 
 			By("validating the interval on the overridden policy")
 
 			overrideComplianceInterval, overrideNonComplianceInterval, err := helper.GetPolicyEvaluationIntervals(overridePolicy)
 			Expect(err).ToNot(HaveOccurred(), "Failed to get override policy evaluation intervals")
 
-			Expect(overrideComplianceInterval).To(Equal("2m"))
-			Expect(overrideNonComplianceInterval).To(Equal("2m"))
+			Expect(overrideComplianceInterval).To(Equal("2m"), "Overridden policy compliance interval should be 2m")
+			Expect(overrideNonComplianceInterval).To(Equal("2m"), "Overridden policy non-compliance interval should be 2m")
 		})
 
 		// 54242 - Invalid time duration string for user override of policy intervals

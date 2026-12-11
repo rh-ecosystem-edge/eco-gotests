@@ -376,7 +376,7 @@ func concurrentlySendAlerts(
 		alerts[tracker] = true
 	}
 
-	Expect(len(alerts)).To(Equal(int(numAlerts)), "Failed to send all alerts, retries exhausted")
+	Expect(alerts).To(HaveLen(int(numAlerts)), "Failed to send all alerts, retries exhausted")
 
 	return alerts
 }

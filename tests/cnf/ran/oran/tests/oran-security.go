@@ -52,7 +52,7 @@ var _ = Describe("ORAN Security Tests", Label(tsparams.LabelPreProvision, tspara
 
 		_, err = inventoryClient.ListDeploymentManagers()
 		apiErr := oranapi.AsAPIError(err)
-		Expect(apiErr).ToNot(BeNil(), "Expected API error when o2ims-reader lists deployment managers")
+		Expect(apiErr).To(HaveOccurred(), "Expected API error when o2ims-reader lists deployment managers")
 		Expect(apiErr.Status).To(Equal(http.StatusForbidden),
 			"o2ims-reader should receive 403 Forbidden for deployment managers endpoint")
 	})
@@ -95,8 +95,7 @@ var _ = Describe("ORAN Security Tests", Label(tsparams.LabelPreProvision, tspara
 				"Creating a ProvisioningRequest with clusterName %q should fail", testCase.clusterName)
 
 			apiErr := oranapi.AsAPIError(err)
-			Expect(apiErr).ToNot(BeNil(),
-				"Expected API error for clusterName %q", testCase.clusterName)
+			Expect(apiErr).To(HaveOccurred(), "Expected API error for clusterName %q", testCase.clusterName)
 			Expect(apiErr.Status).To(Equal(http.StatusBadRequest),
 				"Expected 400 for clusterName %q", testCase.clusterName)
 			Expect(apiErr.Detail).To(ContainSubstring(testCase.detailSubstring),
@@ -154,7 +153,7 @@ var _ = Describe("ORAN Security Tests", Label(tsparams.LabelPreProvision, tspara
 			currentPR, err := oran.PullPR(o2imsAPIClient, tsparams.TestPRNameSecurity)
 			Expect(err).ToNot(HaveOccurred(), "Failed to get ProvisioningRequest status")
 			Expect(currentPR.Definition.Status.ProvisioningStatus.ProvisioningPhase).
-				To(Equal(provisioningv1alpha1.StateFailed))
+				To(Equal(provisioningv1alpha1.StateFailed), "Provisioning phase should be Failed")
 			Expect(currentPR.Definition.Status.ProvisioningStatus.ProvisioningDetails).
 				To(ContainSubstring(tsparams.PRExistingNamespaceDetailsSubstring),
 					"Expected provisioning details to report namespace already exists")
