@@ -64,6 +64,16 @@ func IsSriovDeployed(apiClient *clients.Settings, sriovOperatorNamespace string)
 			sriovOperatorNamespace, err)
 	}
 
+	// Operators up to and including OCP 4.22 do not publish
+	// SriovOperatorConfig.status.conditions at all, so the OperatorConfigReady gate can never
+	// succeed there. The daemonset checks above are the whole contract on those clusters.
+	if operatorConfig.Object == nil || len(operatorConfig.Object.Status.Conditions) == 0 {
+		klog.V(90).Infof("SriovOperatorConfig %s/%s has no status.conditions, gating on daemonsets only",
+			sriovOperatorNamespace, operatorConfig.Definition.Name)
+
+		return nil
+	}
+
 	// WaitUntilReady does not enforce Reason; require OperatorConfigReady explicitly.
 	err = operatorConfig.WaitForCondition(metav1.Condition{
 		Type:   srIovV1.ConditionReady,
