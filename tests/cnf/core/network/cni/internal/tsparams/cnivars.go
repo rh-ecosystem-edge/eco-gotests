@@ -6,6 +6,7 @@ import (
 	nadv1 "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/apis/k8s.cni.cncf.io/v1"
 	sriovv1 "github.com/k8snetworkplumbingwg/sriov-network-operator/api/v1"
 	"github.com/openshift-kni/k8sreporter"
+	mcfgv1 "github.com/openshift/api/machineconfiguration/v1"
 	. "github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/network/internal/netinittools"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/network/internal/netparam"
 )
@@ -62,15 +63,18 @@ var (
 	TestNamespaceName = "cni-tests"
 	// ReporterNamespacesToDump tells to the reporter from where to collect logs.
 	ReporterNamespacesToDump = map[string]string{
-		NetConfig.MultusNamesapce:        NetConfig.MultusNamesapce,
-		NetConfig.SriovOperatorNamespace: NetConfig.SriovOperatorNamespace,
+		NetConfig.MultusNamesapce:        "multus",
+		NetConfig.SriovOperatorNamespace: "sriov",
+		NetConfig.MCONamespace:           "machine-config",
 		TestNamespaceName:                "other",
 	}
 	// ReporterCRDsToDump tells to the reporter what CRs to dump.
 	ReporterCRDsToDump = []k8sreporter.CRData{
+		{Cr: &mcfgv1.MachineConfigPoolList{}},
 		{Cr: &nadv1.NetworkAttachmentDefinitionList{}},
 		{Cr: &sriovv1.SriovNetworkList{}},
 		{Cr: &sriovv1.SriovNetworkNodePolicyList{}},
+		{Cr: &sriovv1.SriovNetworkNodeStateList{}},
 	}
 	// NetworkWithSysctlMutation is the NAD name with accept_redirects sysctl mutation.
 	NetworkWithSysctlMutation = "test-sysct-mutation"
