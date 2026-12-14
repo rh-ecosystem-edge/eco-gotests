@@ -245,6 +245,10 @@ var _ = Describe("ORAN Alarms V1 Tests", Label(tsparams.LabelPostProvision, tspa
 			Callback: mocksmo.ObserverCallbackURL(mockSMOBaseURL, subscriptionID.String()),
 		})
 		Expect(err).ToNot(HaveOccurred(), "Failed to create test subscription")
+		DeferCleanup(func() {
+			Expect(alarmsClient.DeleteSubscription(*subscription.AlarmSubscriptionId)).
+				To(Succeed(), "Failed to delete test subscription")
+		})
 
 		By("retrieving the subscription from the API")
 
@@ -262,11 +266,6 @@ var _ = Describe("ORAN Alarms V1 Tests", Label(tsparams.LabelPostProvision, tspa
 			return subscription.ConsumerSubscriptionId.String() == subscriptionID.String()
 		})
 		Expect(containsSubscription).To(BeTrue(), "Retrieved subscription should be in the list")
-
-		By("deleting the test subscription")
-
-		err = alarmsClient.DeleteSubscription(*subscription.AlarmSubscriptionId)
-		Expect(err).ToNot(HaveOccurred(), "Failed to delete test subscription")
 	})
 
 	// 83559 - Update alarm service configuration

@@ -95,7 +95,7 @@ expression works.
 | `pre-provision`, `template-inventory` | [`oran-template-inventory.go`](tests/oran-template-inventory.go) | Artifacts API listing, filtering, and defaults for ManagedInfrastructureTemplates. |
 | `provision` | [`oran-provision.go`](tests/oran-provision.go) | Creates the primary ProvisioningRequest and verifies the spoke is provisioned. Ordered, `ContinueOnFailure`. |
 | `post-provision` | [`oran-post-provision.go`](tests/oran-post-provision.go) | Updates to the fulfilled ProvisioningRequest (labels, policy parameters, template versions, immutable fields). |
-| `post-provision`, `alarms` | [`oran-alarms.go`](tests/oran-alarms.go) | Alarm read-back and notification delivery via [Alertmanager](https://prometheus.io/docs/alerting/latest/alertmanager/) and the mock SMO. |
+| `post-provision`, `alarms` | [`oran-alarms-v1.go`](tests/oran-alarms-v1.go), [`oran-alarms-v2.go`](tests/oran-alarms-v2.go) | Alarm read-back and notification delivery via [Alertmanager](https://prometheus.io/docs/alerting/latest/alertmanager/) and the mock SMO. Version-dependent; see [Alarm test versions](#alarm-test-versions). |
 | `post-provision`, `inventory` | [`oran-inventory.go`](tests/oran-inventory.go) | Inventory API conformance. |
 | `post-provision`, `cluster-api` | [`oran-clusters.go`](tests/oran-clusters.go) | Cluster API conformance. |
 | `metal3-day2` | [`oran-day2-metal3.go`](tests/oran-day2-metal3.go) | Day-2 BMC/BIOS/firmware workflows. Run after `post-provision`. |
@@ -115,6 +115,19 @@ created by `provision` and require it to be `Fulfilled`, so they cannot run befo
 `provision` on a fresh environment. The `alarms`, `inventory`, and `cluster-api` specs also
 carry the `post-provision` label but do not use that request; they run against any hub with
 a managed spoke.
+
+### Alarm test versions
+
+The Infrastructure Monitoring API changed in O-Cloud Manager 5.1, so the `alarms` specs
+live in two mutually exclusive suites:
+
+- [`oran-alarms-v1.go`](tests/oran-alarms-v1.go) runs when the O-Cloud Manager CSV in the
+  `oran-o2ims` namespace is earlier than `5.1.0-0`.
+- [`oran-alarms-v2.go`](tests/oran-alarms-v2.go) runs when that CSV is `5.1.0-0` or later.
+
+Both suites carry the `alarms` label. Each checks the hub's O-Cloud Manager version in
+`BeforeEach` and skips when it does not match, so selecting `alarms` runs the suite that
+matches the hub. [`oran-alarms.go`](tests/oran-alarms.go) holds the helpers shared by both.
 
 ## Running the suite
 
