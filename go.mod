@@ -278,7 +278,7 @@ require (
 	sigs.k8s.io/yaml v1.6.0 // indirect
 )
 
-require github.com/rh-ecosystem-edge/eco-goinfra v0.0.0-20260803144422-4da2bf44df02
+require github.com/rh-ecosystem-edge/eco-goinfra v0.0.0-20261214165740-6a590ac90f88
 
 replace (
 	github.com/imdario/mergo => github.com/imdario/mergo v0.3.16
