@@ -45,10 +45,12 @@ type NetworkConfig struct {
 	VLAN                        string `envconfig:"ECO_CNF_CORE_NET_VLAN"`
 	// NativeVLAN is the physical switch native (untagged) VLAN ID for lab uplinks toward workers
 	// (e.g. 802.1Q native-vlan-id on a trunk).
-	NativeVLAN   string `envconfig:"ECO_CNF_CORE_NET_NATIVE_VLAN"`
-	BMCHostNames string `envconfig:"ECO_CNF_CORE_NET_BMC_HOST_NAMES"`
-	BMCHostUser  string `envconfig:"ECO_CNF_CORE_NET_BMC_HOST_USER"`
-	BMCHostPass  string `envconfig:"ECO_CNF_CORE_NET_BMC_HOST_PASS"`
+	NativeVLAN            string `envconfig:"ECO_CNF_CORE_NET_NATIVE_VLAN"`
+	BMCHostNames          string `envconfig:"ECO_CNF_CORE_NET_BMC_HOST_NAMES"`
+	BMCHostUser           string `envconfig:"ECO_CNF_CORE_NET_BMC_HOST_USER"`
+	BMCHostPass           string `envconfig:"ECO_CNF_CORE_NET_BMC_HOST_PASS"`
+	MustGatherImage       string `envconfig:"ECO_CNF_CORE_NET_MUST_GATHER_IMAGE"`
+	MustGatherMaxPerSuite int    `yaml:"must_gather_max_per_suite"`
 }
 
 // NewNetConfig returns instance of NetworkConfig config type.
@@ -294,5 +296,25 @@ func readEnv(netConfig *NetworkConfig) error {
 		return err
 	}
 
+	readMustGatherMaxPerSuiteEnv(netConfig)
+
 	return nil
+}
+
+// readMustGatherMaxPerSuiteEnv applies the max-per-suite env when valid; otherwise keeps the yaml default.
+func readMustGatherMaxPerSuiteEnv(netConfig *NetworkConfig) {
+	value := os.Getenv("ECO_CNF_CORE_NET_MUST_GATHER_MAX_PER_SUITE")
+	if value == "" {
+		return
+	}
+
+	limit, err := strconv.Atoi(value)
+	if err != nil || limit < 0 {
+		log.Printf("Ignoring invalid %s=%q, using configured default %d",
+			"ECO_CNF_CORE_NET_MUST_GATHER_MAX_PER_SUITE", value, netConfig.MustGatherMaxPerSuite)
+
+		return
+	}
+
+	netConfig.MustGatherMaxPerSuite = limit
 }
