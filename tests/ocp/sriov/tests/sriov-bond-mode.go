@@ -384,6 +384,8 @@ var _ = Describe(
 			createBondScalePolicies := func(mtu, vfStart, pf1NumVFs, pf2NumVFs int) {
 				vfEnd := vfStart + scaleTotalVFs - 1
 
+				// The operator webhook rejects a selector whose end index is not lower than the
+				// policy's numVfs, so report both values when a create fails.
 				_, err := sriov.NewPolicyBuilder(
 					APIClient,
 					"bond-scale-policy-pf1",
@@ -395,7 +397,9 @@ var _ = Describe(
 					WithMTU(mtu).
 					WithVFRange(vfStart, vfEnd).
 					Create()
-				Expect(err).ToNot(HaveOccurred(), "Failed to create scale policy for PF1")
+				Expect(err).ToNot(HaveOccurred(),
+					"Failed to create scale policy for PF1 (pf=%s numVfs=%d vfRange=%d-%d)",
+					pf1, pf1NumVFs, vfStart, vfEnd)
 
 				_, err = sriov.NewPolicyBuilder(
 					APIClient,
@@ -408,7 +412,9 @@ var _ = Describe(
 					WithMTU(mtu).
 					WithVFRange(vfStart, vfEnd).
 					Create()
-				Expect(err).ToNot(HaveOccurred(), "Failed to create scale policy for PF2")
+				Expect(err).ToNot(HaveOccurred(),
+					"Failed to create scale policy for PF2 (pf=%s numVfs=%d vfRange=%d-%d)",
+					pf2, pf2NumVFs, vfStart, vfEnd)
 			}
 
 			BeforeAll(func() {
@@ -417,6 +423,13 @@ var _ = Describe(
 
 				if !supportsIPv4 && !supportsIPv6 {
 					Skip("Cluster does not support IPv4 or IPv6 - skipping SR-IOV bond scale tests")
+				}
+
+				// The scale bond consumes scaleTotalVFs VFs on each PF. Skip instead of letting the
+				// operator webhook reject the VF range on a PF that exposes fewer total VFs.
+				if pf1NumVFs < scaleTotalVFs || pf2NumVFs < scaleTotalVFs {
+					Skip(fmt.Sprintf("PFs report %d/%d total VFs; the %d-VF bond scale test needs %d on each",
+						pf1NumVFs, pf2NumVFs, scaleTotalVFs, scaleTotalVFs))
 				}
 
 				By("Removing functional bond SR-IOV policies before scale setup")
