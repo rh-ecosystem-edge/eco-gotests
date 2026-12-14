@@ -2,6 +2,7 @@ package sriovoperator
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	srIovV1 "github.com/k8snetworkplumbingwg/sriov-network-operator/api/v1"
@@ -10,6 +11,7 @@ import (
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/namespace"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/sriov"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/internal/cluster"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 )
@@ -60,6 +62,16 @@ func IsSriovDeployed(apiClient *clients.Settings, sriovOperatorNamespace string)
 
 	operatorConfig, err := sriov.PullOperatorConfig(apiClient, sriovOperatorNamespace)
 	if err != nil {
+		// Clusters below 4.16 are deployed without a SriovOperatorConfig object: the deploy script
+		// creates it only from 4.16, and older operators do not create it themselves. Absence is
+		// therefore not a readiness failure once the namespace and the daemonsets above are ready.
+		if apierrors.IsNotFound(err) || strings.Contains(err.Error(), "does not exist") {
+			klog.V(90).Infof("SriovOperatorConfig is absent in namespace %s, gating on daemonsets only",
+				sriovOperatorNamespace)
+
+			return nil
+		}
+
 		return fmt.Errorf("error to pull SriovOperatorConfig from namespace %s: %w",
 			sriovOperatorNamespace, err)
 	}
