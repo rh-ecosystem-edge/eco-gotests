@@ -101,6 +101,7 @@ var (
 		"frrk8s_bgp_route_refresh_sent", "frrk8s_bgp_session_up", "frrk8s_bgp_total_received", "frrk8s_bgp_total_sent",
 		"frrk8s_bgp_updates_total", "frrk8s_bgp_updates_total_received", "frrk8s_bgp_announced_prefixes_total",
 		"frrk8s_bgp_received_prefixes_total",
+		"frrk8s_bgp_family_announced_prefixes", "frrk8s_bgp_family_received_prefixes",
 	}
 	// LBipv4Range represents the LoadBalancer IPv4 Address Pool.
 	LBipv4Range = []string{"3.3.3.1", "3.3.3.240"}
