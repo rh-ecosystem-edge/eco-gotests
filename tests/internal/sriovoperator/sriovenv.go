@@ -81,16 +81,24 @@ func IsSriovDeployed(apiClient *clients.Settings, sriovOperatorNamespace string)
 			sriovOperatorNamespace, err)
 	}
 
+	// PullOperatorConfig treats every Exists() error other than NotFound as success, so a read
+	// failure such as Forbidden yields a builder with neither Object nor Definition set.
+	if operatorConfig.Object == nil || operatorConfig.Definition == nil {
+		return fmt.Errorf("pulled SriovOperatorConfig from namespace %s without an object, check for "+
+			"authorization errors on the API", sriovOperatorNamespace)
+	}
+
 	// SriovOperatorConfigStatus publishes conditions from operator 5.0 on; releases up to and
 	// including 4.22 have no conditions field in the CRD at all. The installed schema decides, so
 	// an unreconciled object cannot be mistaken for an operator without the field.
-	operatorConfigHasConditions := operatorConfig.Object != nil &&
-		len(operatorConfig.Object.Status.Conditions) > 0
-	operatorConfigSupport := statusConditionsSupportFor(apiClient, sriovOperatorConfigCRDName)
+	operatorConfigSupport, err := statusConditionsSupportFor(apiClient, sriovOperatorConfigCRDName)
+	if err != nil {
+		return err
+	}
 
-	if !usesConditionGate(operatorConfigSupport, operatorConfigHasConditions) {
-		klog.V(90).Infof("SriovOperatorConfig %s/%s cannot publish status.conditions (support=%d), "+
-			"gating on daemonsets only", sriovOperatorNamespace, operatorConfig.Definition.Name, operatorConfigSupport)
+	if !usesConditionGate(operatorConfigSupport) {
+		klog.V(90).Infof("SriovOperatorConfig %s/%s cannot publish status.conditions, gating on "+
+			"daemonsets only", sriovOperatorNamespace, operatorConfig.Definition.Name)
 
 		return nil
 	}
@@ -129,7 +137,10 @@ func WaitForSriovStable(apiClient *clients.Settings, waitingTime time.Duration, 
 		return nil
 	}
 
-	nodeStateSupport := statusConditionsSupportFor(apiClient, sriovNodeStateCRDName)
+	nodeStateSupport, err := statusConditionsSupportFor(apiClient, sriovNodeStateCRDName)
+	if err != nil {
+		return err
+	}
 
 	for _, nodeState := range networkNodeStateList {
 		if err := waitForNodeStateStable(nodeState, nodeStateSupport, waitingTime); err != nil {
@@ -142,7 +153,10 @@ func WaitForSriovStable(apiClient *clients.Settings, waitingTime time.Duration, 
 		return fmt.Errorf("failed to fetch SriovNetworkPoolConfigs %w", err)
 	}
 
-	poolConfigSupport := statusConditionsSupportFor(apiClient, sriovPoolConfigCRDName)
+	poolConfigSupport, err := statusConditionsSupportFor(apiClient, sriovPoolConfigCRDName)
+	if err != nil {
+		return err
+	}
 
 	for _, poolConfig := range poolConfigs {
 		if err := waitForPoolConfigStable(poolConfig, poolConfigSupport, waitingTime); err != nil {
@@ -167,9 +181,9 @@ func waitForNodeStateStable(
 	// including 5.0 have no conditions field in the CRD, so a Ready-condition gate can never
 	// succeed there. Fall back to the syncStatus gate this helper used before the condition gate
 	// existed.
-	if !usesConditionGate(support, nodeStateHasConditions(nodeState)) {
-		klog.V(90).Infof("SriovNetworkNodeState %s cannot publish status.conditions (support=%d), "+
-			"gating on syncStatus instead", nodeState.Objects.Name, support)
+	if !usesConditionGate(support) {
+		klog.V(90).Infof("SriovNetworkNodeState %s cannot publish status.conditions, gating on "+
+			"syncStatus instead", nodeState.Objects.Name)
 
 		err := nodeState.WaitUntilSyncStatus("Succeeded", waitingTime)
 		if err != nil {
@@ -216,10 +230,9 @@ func waitForPoolConfigStable(
 	// conditions, so WaitUntilStable (which requires a generation-fresh Ready condition) cannot
 	// succeed there. A pool the installed operator does publish conditions for is still waited on,
 	// even before it has reported its first one.
-	poolConfigHasConditions := poolConfig.Object != nil && len(poolConfig.Object.Status.Conditions) > 0
-	if !usesConditionGate(support, poolConfigHasConditions) {
-		klog.V(90).Infof("SriovNetworkPoolConfig %s cannot publish status.conditions (support=%d), "+
-			"skipping stability gate", poolConfig.Definition.Name, support)
+	if !usesConditionGate(support) {
+		klog.V(90).Infof("SriovNetworkPoolConfig %s cannot publish status.conditions, skipping "+
+			"stability gate", poolConfig.Definition.Name)
 
 		return nil
 	}
@@ -235,14 +248,6 @@ func waitForPoolConfigStable(
 	}
 
 	return nil
-}
-
-// nodeStateHasConditions reports whether a SriovNetworkNodeState has already published any status
-// condition. It is only consulted when the CRD schema could not be read: an empty list on its own
-// does not prove the operator cannot publish conditions, since a freshly created node state has
-// none until it is reconciled.
-func nodeStateHasConditions(nodeState *sriov.NetworkNodeStateBuilder) bool {
-	return nodeState != nil && nodeState.Objects != nil && len(nodeState.Objects.Status.Conditions) > 0
 }
 
 // isSriovOperatorConfigAbsent reports whether the default SriovOperatorConfig object is missing

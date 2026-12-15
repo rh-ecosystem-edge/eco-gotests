@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clients"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -27,16 +28,20 @@ const (
 	sriovPoolConfigCRDName     = "sriovnetworkpoolconfigs.sriovnetwork.openshift.io"
 )
 
+// Reading a CRD needs cluster-scoped get permission and can fail on a transient API error, so the
+// read is retried before it is reported: a suite that runs for hours should not abort on one blip.
+const (
+	crdReadAttempts      = 3
+	crdReadRetryInterval = 2 * time.Second
+)
+
 // statusConditionsSupport reports whether the installed CRD of a kind publishes status.conditions.
 type statusConditionsSupport int
 
 const (
-	// statusConditionsUnknown means the CRD could not be read. Callers then fall back to the
-	// status of the individual object, which is what they did before the schema check existed.
-	statusConditionsUnknown statusConditionsSupport = iota
 	// statusConditionsAbsent means the served CRD schema has no status.conditions field, so no
 	// object of that kind can ever publish one. The Ready condition gate is unusable there.
-	statusConditionsAbsent
+	statusConditionsAbsent statusConditionsSupport = iota
 	// statusConditionsPresent means the served CRD schema has status.conditions, so every object
 	// of that kind is expected to publish one once it is reconciled.
 	statusConditionsPresent
@@ -54,51 +59,71 @@ var (
 
 // statusConditionsSupportFor reports whether the CRD of crdName publishes status.conditions.
 // The answer is cached per client and CRD, because a CRD schema does not change while tests run
-// against a cluster.
-func statusConditionsSupportFor(apiClient *clients.Settings, crdName string) statusConditionsSupport {
+// against a cluster. It returns an error only when the schema cannot be read at all.
+func statusConditionsSupportFor(apiClient *clients.Settings, crdName string) (statusConditionsSupport, error) {
 	if apiClient == nil || apiClient.Interface == nil {
-		klog.V(90).Infof("Cannot read CRD %s without an API client", crdName)
-
-		return statusConditionsUnknown
+		return statusConditionsAbsent, fmt.Errorf("cannot read CRD %s without an API client", crdName)
 	}
 
 	key := statusConditionsCacheKey{apiClient: apiClient, crdName: crdName}
 
 	statusConditionsCacheMu.Lock()
-	defer statusConditionsCacheMu.Unlock()
+	cached, found := statusConditionsCache[key]
+	statusConditionsCacheMu.Unlock()
 
-	if support, cached := statusConditionsCache[key]; cached {
-		return support
+	if found {
+		return cached, nil
 	}
 
-	support, err := readCRDStatusConditions(apiClient, crdName)
+	support, err := readCRDStatusConditionsWithRetry(apiClient, crdName)
 	if err != nil {
-		// Reading CRDs needs cluster-scoped permission that a restricted test service account may
-		// not have. That is not fatal: callers keep the per-object behaviour they had before.
-		klog.V(90).Infof("Cannot read CRD %s, using per-object status instead: %v", crdName, err)
-
-		return statusConditionsUnknown
+		// Without the schema there is no way to tell a pre-5.1 CRD from an object that has not
+		// been reconciled yet. Silently running the weaker gate would hide real readiness
+		// failures, so the caller gets an error it can report.
+		return statusConditionsAbsent, err
 	}
 
+	statusConditionsCacheMu.Lock()
 	statusConditionsCache[key] = support
+	statusConditionsCacheMu.Unlock()
 
-	return support
+	return support, nil
 }
 
-// usesConditionGate decides between the condition gate and the legacy gate for one object.
-// The CRD schema wins when it could be read; an individual object's status only decides when the
-// schema is unknown, because an object that has not been reconciled yet also has no conditions.
-func usesConditionGate(support statusConditionsSupport, objectHasConditions bool) bool {
-	switch support {
-	case statusConditionsPresent:
-		return true
-	case statusConditionsAbsent:
-		return false
-	case statusConditionsUnknown:
-		return objectHasConditions
+// usesConditionGate reports whether an object of a kind must be gated on status.conditions.
+func usesConditionGate(support statusConditionsSupport) bool {
+	return support == statusConditionsPresent
+}
+
+// readCRDStatusConditionsWithRetry retries the schema read a bounded number of times.
+func readCRDStatusConditionsWithRetry(
+	apiClient *clients.Settings, crdName string) (statusConditionsSupport, error) {
+	var (
+		support statusConditionsSupport
+		err     error
+	)
+
+	for attempt := 1; attempt <= crdReadAttempts; attempt++ {
+		support, err = readCRDStatusConditions(apiClient, crdName)
+		if err == nil {
+			break
+		}
+
+		if attempt < crdReadAttempts {
+			klog.V(90).Infof("Cannot read CRD %s (attempt %d of %d), retrying in %s: %v",
+				crdName, attempt, crdReadAttempts, crdReadRetryInterval, err)
+
+			time.Sleep(crdReadRetryInterval)
+		}
 	}
 
-	return objectHasConditions
+	if err != nil {
+		return statusConditionsAbsent, fmt.Errorf(
+			"failed to read CRD %s after %d attempts, reading CRDs needs cluster-scoped get permission: %w",
+			crdName, crdReadAttempts, err)
+	}
+
+	return support, nil
 }
 
 // readCRDStatusConditions reports whether any served version of crdName declares a
@@ -113,16 +138,16 @@ func readCRDStatusConditions(apiClient *clients.Settings, crdName string) (statu
 			return statusConditionsAbsent, nil
 		}
 
-		return statusConditionsUnknown, fmt.Errorf("failed to get CRD %s: %w", crdName, err)
+		return statusConditionsAbsent, fmt.Errorf("failed to get CRD %s: %w", crdName, err)
 	}
 
 	versions, found, err := unstructured.NestedSlice(crd.Object, "spec", "versions")
 	if err != nil {
-		return statusConditionsUnknown, fmt.Errorf("failed to read spec.versions of CRD %s: %w", crdName, err)
+		return statusConditionsAbsent, fmt.Errorf("failed to read spec.versions of CRD %s: %w", crdName, err)
 	}
 
 	if !found || len(versions) == 0 {
-		return statusConditionsUnknown, fmt.Errorf("CRD %s has no spec.versions", crdName)
+		return statusConditionsAbsent, fmt.Errorf("CRD %s has no spec.versions", crdName)
 	}
 
 	for _, rawVersion := range versions {
