@@ -22,6 +22,7 @@ type imageCacheEvent struct {
 type imageCacheMonitor struct {
 	cluster       string
 	spoke         *clients.Settings
+	steps         *workflowStepReporter
 	nodes         []corev1.Node
 	baselines     map[string]nodeImageSnapshot
 	gaps          map[string]bool
@@ -44,10 +45,10 @@ type imageCacheMonitor struct {
 // It returns a monitor even when baseline collection fails so the configured error policy can be applied.
 func startImageCacheMonitor(
 	ctx context.Context, spoke *clients.Settings, cluster string, nodes []corev1.Node,
-	saveSnapshots bool) *imageCacheMonitor {
+	saveSnapshots bool, steps *workflowStepReporter) *imageCacheMonitor {
 	monitorCtx, cancel := context.WithCancel(ctx)
 	monitor := &imageCacheMonitor{
-		cluster: cluster, spoke: spoke, nodes: nodes, baselines: make(map[string]nodeImageSnapshot),
+		cluster: cluster, spoke: spoke, steps: steps, nodes: nodes, baselines: make(map[string]nodeImageSnapshot),
 		gaps: make(map[string]bool), saveSnapshots: saveSnapshots, events: make(chan imageCacheEvent, 4096),
 		done: make(chan struct{}), cancel: cancel,
 	}
@@ -237,6 +238,13 @@ func (monitor *imageCacheMonitor) collect(ctx context.Context) {
 			monitor.recordUnobserved(transition)
 
 			continue
+		}
+
+		if transition.CGU == "workflow" && transition.Policy == "post-upgrade" {
+			monitor.steps.reportf("Gathering final pinned-image counts for spoke %q", monitor.cluster)
+		} else {
+			monitor.steps.reportf("Gathering pinned-image counts for policy %q in CGU %s on spoke %q",
+				transition.Policy, transition.CGU, monitor.cluster)
 		}
 
 		klog.Infof("Collecting image observations for CGU %q policy %q", transition.CGU, transition.Policy)

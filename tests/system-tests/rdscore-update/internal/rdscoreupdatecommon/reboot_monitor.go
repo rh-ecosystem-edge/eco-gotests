@@ -28,6 +28,7 @@ type rebootEvent struct {
 type rebootMonitor struct {
 	cluster          string
 	spoke            *clients.Settings
+	steps            *workflowStepReporter
 	nodes            []corev1.Node
 	baselines        map[string]nodeBootSnapshot
 	initialBaselines map[string]nodeBootSnapshot
@@ -46,7 +47,8 @@ type rebootMonitor struct {
 
 // startRebootMonitor captures boot baselines for all spoke nodes and starts a background observation worker.
 // It returns the monitor or an error if nodes cannot be listed or any baseline cannot be captured.
-func startRebootMonitor(ctx context.Context, spoke *clients.Settings, cluster string) (*rebootMonitor, error) {
+func startRebootMonitor(
+	ctx context.Context, spoke *clients.Settings, cluster string, steps *workflowStepReporter) (*rebootMonitor, error) {
 	klog.Infof("Listing nodes on spoke %q before capturing reboot baselines", cluster)
 
 	nodes, err := listSpokeNodes(ctx, spoke)
@@ -72,9 +74,10 @@ func startRebootMonitor(ctx context.Context, spoke *clients.Settings, cluster st
 
 	monitorCtx, monitorCancel := context.WithCancel(ctx)
 	monitor := &rebootMonitor{
-		cluster: cluster, spoke: spoke, nodes: nodes, baselines: baselines, initialBaselines: maps.Clone(baselines),
-		gaps:   make(map[string]bool),
-		events: make(chan rebootEvent, 4096), done: make(chan struct{}), cancel: monitorCancel,
+		cluster: cluster, spoke: spoke, steps: steps, nodes: nodes, baselines: baselines,
+		initialBaselines: maps.Clone(baselines),
+		gaps:             make(map[string]bool),
+		events:           make(chan rebootEvent, 4096), done: make(chan struct{}), cancel: monitorCancel,
 	}
 
 	go monitor.collect(monitorCtx, captureNodeBoots)
@@ -172,6 +175,13 @@ func (monitor *rebootMonitor) collect(
 			monitor.recordUnobserved(transition)
 
 			continue
+		}
+
+		if transition.CGU == "workflow" && transition.Policy == "post-upgrade" {
+			monitor.steps.reportf("Gathering final reboot counts for spoke %q", monitor.cluster)
+		} else {
+			monitor.steps.reportf("Gathering reboot counts for policy %q in CGU %s on spoke %q",
+				transition.Policy, transition.CGU, monitor.cluster)
 		}
 
 		monitor.recordSnapshots(transition, capture(ctx, monitor.spoke, monitor.nodes))

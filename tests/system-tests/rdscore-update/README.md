@@ -122,6 +122,12 @@ export ECO_TEST_FEATURES=rdscore-update
 make run-tests
 ```
 
+The suite records Ginkgo steps for staging and enabling each CGU, observed policy starts, and reboot and pinned-image
+collection. In the normal serial runner these steps also appear live in the log when `ECO_TEST_VERBOSE` is unset.
+With `ECO_TEST_VERBOSE=true`, Ginkgo prints the steps. Policy and node observations run asynchronously, so their steps
+can interleave. Policy starts are reported only when the CGU watch observes them; a start does not indicate success.
+Ginkgo may buffer output when the suite is run in parallel.
+
 To run only the currently enabled Argo CD step, set `ECO_TEST_LABELS=argocd-auto-sync` before running the test runner.
 Selecting only `managed-cluster-labels` skips both Argo CD steps, so the suite does not disable auto-sync for that run.
 Selecting only `cluster-group-upgrade` stages **and runs** the configured CGUs without running the Argo CD or label steps.

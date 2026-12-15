@@ -13,6 +13,7 @@ type policyTransitionMonitor interface {
 type policyObservationMonitors struct {
 	reboots *rebootMonitor
 	images  *imageCacheMonitor
+	steps   *workflowStepReporter
 }
 
 // enqueue sends event independently to the reboot monitor and the optional image monitor.
@@ -120,6 +121,11 @@ func (monitor *pendingPolicyMonitor) enqueue(event policyTransition) {
 // notice buffers or forwards a watch notice.
 func (monitor *pendingPolicyMonitor) notice(message string) {
 	monitor.dispatch(func(target policyTransitionMonitor) { target.notice(message) }, nil)
+}
+
+// policyStarted buffers a policy-start step until the enable operation is resolved.
+func (monitor *pendingPolicyMonitor) policyStarted(policy string, report func(string)) {
+	monitor.dispatch(func(policyTransitionMonitor) { report(policy) }, nil)
 }
 
 // watchGap buffers or forwards a missed-policy observation.

@@ -420,18 +420,30 @@ func TestPolicyMonitorFanout(t *testing.T) {
 func TestPendingPolicyMonitor(t *testing.T) {
 	reboots := &rebootMonitor{events: make(chan rebootEvent, 3)}
 	target := &policyObservationMonitors{reboots: reboots}
+
+	var started []string
+
+	reportStart := func(policy string) { started = append(started, policy) }
+
 	discarded := &pendingPolicyMonitor{target: target}
+	discarded.policyStarted("stale", reportStart)
 	discarded.enqueue(policyTransition{Policy: "stale", Status: "observed"})
 	discarded.watchGap("default/stale", "stale watch")
 	discarded.discard()
+	discarded.policyStarted("also-stale", reportStart)
 	discarded.enqueue(policyTransition{Policy: "also-stale", Status: "unknown"})
 	require.Empty(t, reboots.events)
+	require.Empty(t, started)
 
 	committed := &pendingPolicyMonitor{target: target}
+	committed.policyStarted("first", reportStart)
 	committed.enqueue(policyTransition{Policy: "first", Status: "observed"})
 	committed.watchGap("default/upgrade", "watch interrupted")
+	require.Empty(t, started, "policy starts must wait until the enable outcome is known")
 	committed.commit()
+	committed.policyStarted("second", reportStart)
 	committed.enqueue(policyTransition{Policy: "second", Status: "observed"})
+	require.Equal(t, []string{"first", "second"}, started)
 	require.Equal(t, "first", requireTestEvent(t, reboots.events).transition.Policy)
 	require.Equal(t, "gap", requireTestEvent(t, reboots.events).transition.Status)
 	require.Equal(t, "second", requireTestEvent(t, reboots.events).transition.Policy)
@@ -1603,11 +1615,12 @@ func TestCGUWatchWaitsForCompletionAndTracksPolicies(t *testing.T) {
 	dynamicClient := dynamicfake.NewSimpleDynamicClient(scheme, initial)
 	hub := &clients.Settings{Interface: dynamicClient}
 	monitor := &rebootMonitor{events: make(chan rebootEvent, 4)}
+	started := make(chan string, 2)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
-	resultChannel := startCGUWatch(ctx, hub, initial, "spoke", monitor, nil)
+	resultChannel := startCGUWatch(ctx, hub, initial, "spoke", monitor, func(policy string) { started <- policy })
 	resource := dynamicClient.Resource(cguv1alpha1.SchemeGroupVersion.WithResource("clustergroupupgrades")).
 		Namespace("default")
 
@@ -1642,6 +1655,8 @@ func TestCGUWatchWaitsForCompletionAndTracksPolicies(t *testing.T) {
 
 	require.Equal(t, "policy-a", requireTestEvent(t, monitor.events).transition.Policy)
 	require.Equal(t, "policy-b", requireTestEvent(t, monitor.events).transition.Policy)
+	require.Equal(t, "policy-a", requireTestEvent(t, started))
+	require.Equal(t, "policy-b", requireTestEvent(t, started))
 }
 
 // updateFakeCGU updates cguObj through a fake dynamic resource and fails t if conversion or update fails.
@@ -1797,7 +1812,7 @@ func TestCGUForbiddenEnableObservations(t *testing.T) {
 
 			_, err := runConfiguredCGUAttempt(ctx, hub,
 				rdscoreupdateconfig.Upgrade{Name: current.Name, Namespace: current.Namespace}, "spoke",
-				&policyObservationMonitors{reboots: monitor})
+				&policyObservationMonitors{reboots: monitor}, nil)
 			require.True(t, apierrors.IsForbidden(err))
 
 			if uncertainFirst {
@@ -2032,7 +2047,7 @@ func TestCGURevalidatesChanges(t *testing.T) {
 
 			_, err := runOneConfiguredCGU(ctx, hub,
 				rdscoreupdateconfig.Upgrade{Name: current.Name, Namespace: current.Namespace}, "spoke",
-				&policyObservationMonitors{reboots: monitor})
+				&policyObservationMonitors{reboots: monitor}, nil)
 			require.ErrorContains(t, err, test.message)
 			actual, err := getWorkflowCGU(ctx, hub, client.ObjectKeyFromObject(current))
 			require.NoError(t, err)
@@ -2054,7 +2069,7 @@ func TestCGUTargetsRecheckedAroundEnable(t *testing.T) {
 
 			_, err := runOneConfiguredCGU(ctx, hub,
 				rdscoreupdateconfig.Upgrade{Name: current.Name, Namespace: current.Namespace}, "spoke",
-				&policyObservationMonitors{reboots: monitor})
+				&policyObservationMonitors{reboots: monitor}, nil)
 			require.ErrorContains(t, err, "other")
 			require.ErrorContains(t, err, "requires only spoke")
 
@@ -2236,7 +2251,7 @@ func TestCGUWaitsForTargetEvidence(t *testing.T) {
 
 			result, err := runConfiguredCGUAttempt(ctx, hub,
 				rdscoreupdateconfig.Upgrade{Name: current.Name, Namespace: current.Namespace}, "spoke",
-				&policyObservationMonitors{reboots: monitor})
+				&policyObservationMonitors{reboots: monitor}, nil)
 			if test.watchEvidence || test.readEvidence {
 				require.NoError(t, err)
 				require.Equal(t, "succeeded", result.Status)
@@ -2615,7 +2630,7 @@ func TestSpokeImageInventoryReadOnly(t *testing.T) {
 	nodes, err := listSpokeNodes(ctx, spoke)
 	require.NoError(t, err)
 
-	monitor := startImageCacheMonitor(ctx, spoke, "spoke", nodes, true)
+	monitor := startImageCacheMonitor(ctx, spoke, "spoke", nodes, true, nil)
 	require.False(t, monitor.isIncomplete(), "image baselines must be complete")
 
 	monitor.enqueue(policyTransition{

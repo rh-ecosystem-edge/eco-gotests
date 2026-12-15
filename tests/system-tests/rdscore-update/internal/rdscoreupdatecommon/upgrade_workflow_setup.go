@@ -211,7 +211,7 @@ func StageConfiguredClusterGroupUpgrades(ctx SpecContext) {
 	klog.Infof("Staging %d configured ClusterGroupUpgrades in disabled state", len(RDSCoreUpdateConfig.Upgrades))
 
 	for _, upgrade := range RDSCoreUpdateConfig.Upgrades {
-		By(fmt.Sprintf("Staging disabled ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name))
+		emitWorkflowStep(fmt.Sprintf("Staging disabled ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name))
 		Expect(stageCGU(ctx, HubAPIClient, upgrade, clusterName)).To(Succeed(),
 			"Failed to stage disabled ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name)
 	}

@@ -32,7 +32,7 @@ func VerifyConfiguredClusterGroupUpgrades(ctx SpecContext) {
 	klog.Infof("Applying and verifying %d configured ClusterGroupUpgrades", len(RDSCoreUpdateConfig.Upgrades))
 
 	for _, upgrade := range RDSCoreUpdateConfig.Upgrades {
-		By(fmt.Sprintf("Applying ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name))
+		emitWorkflowStep(fmt.Sprintf("Applying ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name))
 		Expect(ApplyClusterGroupUpgrade(ctx, HubAPIClient, upgrade)).To(Succeed(),
 			"Failed to apply ClusterGroupUpgrade %s/%s", upgrade.Namespace, upgrade.Name)
 
