@@ -119,6 +119,14 @@ fails if no tests complete across the selection or if any check fails.
 Run its own regression tests with
 `bash scripts/fullsend-agent-validation-test.sh`.
 
+The Fullsend agents use the repository code image built from
+[.fullsend/Containerfile](.fullsend/Containerfile). The `code`, `fix`, and
+`review` agents are pinned to it in [.fullsend/config.yaml](.fullsend/config.yaml),
+so all three run with Go 1.27.4, `gofmt`, and golangci-lint 2.15.0 on
+`/usr/local/bin`. Review agents can therefore run compile-only checks with the
+repository toolchain; the review checkout is the base branch, so check a PR
+head from a separate worktree or rely on the PR's build check when available.
+
 # eco-gotests - How to contribute
 
 The project uses a development method - forking workflow
