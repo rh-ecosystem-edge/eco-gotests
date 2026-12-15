@@ -238,12 +238,15 @@ func getMetal3HostRefs() ([]metal3HostRef, error) {
 func getHardwareProfilesByRole(prBuilder *oran.ProvisioningRequestBuilder) map[string]*oran.HardwareProfileBuilder {
 	By("getting the ClusterTemplate for hardware profile verification")
 
-	clusterTemplateName := fmt.Sprintf("%s.%s",
-		prBuilder.Definition.Spec.TemplateName, prBuilder.Definition.Spec.TemplateVersion)
-	clusterTemplateNamespace := prBuilder.Definition.Spec.TemplateName + "-" + RANConfig.ClusterTemplateAffix
+	clusterTemplateNamespace, clusterTemplateBaseName, err := helper.SplitClusterTemplateName(
+		prBuilder.Definition.Spec.TemplateName)
+	Expect(err).ToNot(HaveOccurred(), "Failed to resolve ClusterTemplate reference")
+
+	clusterTemplateName := clusterTemplateBaseName + "." + prBuilder.Definition.Spec.TemplateVersion
 
 	clusterTemplate, err := oran.PullClusterTemplate(HubAPIClient, clusterTemplateName, clusterTemplateNamespace)
-	Expect(err).ToNot(HaveOccurred(), "Failed to pull ClusterTemplate %s", clusterTemplateName)
+	Expect(err).ToNot(HaveOccurred(),
+		"Failed to pull ClusterTemplate %s/%s", clusterTemplateNamespace, clusterTemplateName)
 
 	nodeGroupData := clusterTemplate.Object.Spec.TemplateDefaults.HwMgmtDefaults.NodeGroupData
 	Expect(nodeGroupData).ToNot(BeEmpty(),

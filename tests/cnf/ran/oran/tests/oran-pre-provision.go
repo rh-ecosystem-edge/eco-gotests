@@ -49,9 +49,11 @@ var _ = Describe("ORAN Pre-provision Tests", Label(tsparams.LabelPreProvision), 
 			clusterTemplateBaseName, err := helper.GetClusterTemplateName()
 			Expect(err).ToNot(HaveOccurred(), "Failed to resolve ClusterTemplate name")
 
+			clusterTemplateNamespace, err := helper.GetClusterTemplateNamespace()
+			Expect(err).ToNot(HaveOccurred(), "Failed to resolve ClusterTemplate namespace")
+
 			clusterTemplateName := fmt.Sprintf("%s.%s-%s",
 				clusterTemplateBaseName, RANConfig.ClusterTemplateAffix, tsparams.TemplateUndefinedHwProvisioning)
-			clusterTemplateNamespace := clusterTemplateBaseName + "-" + RANConfig.ClusterTemplateAffix
 
 			By("pulling the ClusterTemplate that defines neither hwMgmtDefaults.nodeGroupData nor hwMgmtParameters")
 

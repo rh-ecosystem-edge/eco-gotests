@@ -88,7 +88,7 @@ type OCloudConfig struct {
 	// BmhSpoke2 is the BMH for the second spoke.
 	BmhSpoke2 string `yaml:"bmh_spoke2" envconfig:"ECO_OCLOUD_BMH_SPOKE2"`
 
-	// TemplateName defines the base name of the referenced ClusterTemplate.
+	// TemplateName is the namespace~name reference used as ProvisioningRequest spec.templateName for SNO provisioning.
 	TemplateName string `yaml:"template_name" envconfig:"ECO_OCLOUD_TEMPLATE_NAME"`
 	//nolint:lll
 	// TemplateVersionAISuccess defines the version of the referenced ClusterTemplate used for the successful SNO provisioning using AI.
@@ -113,6 +113,8 @@ type OCloudConfig struct {
 	//nolint:lll
 	// TemplateVersionSeed defines the version of the referenced ClusterTemplate used for the provisioning of the seed cluster for IBI.
 	TemplateVersionSeed string `yaml:"template_version_seed" envconfig:"ECO_OCLOUD_TEMPLATE_VERSION_SEED"`
+	// TemplateNameMNOUpgrade is the namespace~name reference for the target ClusterTemplate of an MNO upgrade.
+	TemplateNameMNOUpgrade string `yaml:"template_name_mno_upgrade" envconfig:"ECO_OCLOUD_TEMPLATE_NAME_MNO_UPGRADE"`
 	//nolint:lll
 	// TemplateVersionMNOUpgrade defines the ClusterTemplate version used to trigger an MNO upgrade.
 	TemplateVersionMNOUpgrade string `yaml:"template_version_mno_upgrade" envconfig:"ECO_OCLOUD_TEMPLATE_VERSION_MNO_UPGRADE"`

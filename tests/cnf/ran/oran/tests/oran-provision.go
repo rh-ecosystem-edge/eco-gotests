@@ -334,12 +334,12 @@ func verifySpokeProvisioning() error {
 
 	By("verifying spoke 1 policy ConfigMap was created")
 
-	clusterTemplateName, err := helper.GetClusterTemplateName()
+	clusterTemplateNamespace, err := helper.GetClusterTemplateNamespace()
 	if err != nil {
 		accumulatedErrors = append(accumulatedErrors,
-			fmt.Errorf("resolve ClusterTemplate name for policy ConfigMap verification: %w", err))
+			fmt.Errorf("resolve ClusterTemplate namespace for policy ConfigMap verification: %w", err))
 	} else {
-		ztpNamespace := fmt.Sprintf("ztp-%s-%s", clusterTemplateName, RANConfig.ClusterTemplateAffix)
+		ztpNamespace := "ztp-" + clusterTemplateNamespace
 
 		_, err = configmap.Pull(HubAPIClient, RANConfig.Spoke1Name+"-pg", ztpNamespace)
 		if err != nil {
