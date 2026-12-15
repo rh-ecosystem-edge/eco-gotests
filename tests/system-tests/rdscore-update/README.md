@@ -139,7 +139,11 @@ created during staging.
 
 Before enabling the first CGU, the suite captures each node's retained journal boot IDs through the existing
 machine-config-daemon pod. It watches CGU policy progress on the hub and collects node boot histories after observed
-policy transitions. The spoke credentials need node and machine-config-daemon pod read access and `pods/exec` access.
+policy transitions. Hub credentials need `get`, `list`, and `watch` access to CGUs in their namespaces. The watch starts
+from a fresh CGU list resource version and re-lists after interruptions; Kubernetes watch errors, including expired
+resource versions, are logged. The spoke credentials need node and machine-config-daemon pod read access and
+`pods/exec` access.
+
 The suite records a warning when more than one reboot is observed for a node around a policy; that warning does not
 stop the upgrade. A policy can advance before collection finishes, so per-policy attribution is approximate. Missing
 or rotated boot history, replaced nodes, and unobserved policy transitions are reported as unknown rather than zero.
@@ -147,14 +151,15 @@ Watch gaps also mark affected reboot observations unknown. The test fails after 
 are incomplete. Failed node captures mark affected comparisons unknown until a fresh baseline is established.
 For a watch gap, the suite also reports journal-observed reboots between the last successful node checkpoint before
 the gap was detected and a checkpoint after CGU monitoring finishes. It queues extra captures at gap detection and
-CGU completion, and preserves successful boot checkpoints in memory throughout the run. Consecutive checkpoint
-counts are combined, allowing recovery even when an older boot ID has since rotated out of the journal. Overlapping
-checkpoint windows are combined to avoid counting the same reboot twice. These windows may include time before or
-after the watch gap; they do not identify which policy caused a reboot. A missing previous boot ID, replaced node,
-or unavailable checkpoint leaves the count unknown. The count includes only boots retained in the journal, so lost
-journal entries may make it incomplete even when the endpoints are available. Recovered counts do not change the
-failure for incomplete policy observations. The separate gap results are included in the log, Ginkgo report, and
-the JSON report's `reboot_gap_observations` field; checkpoints do not persist across runs.
+CGU completion, and preserves successful boot checkpoints in memory throughout the run. During repeated reconnects,
+extra gap captures start at most once per minute per CGU; policy and completion captures are not subject to this limit.
+Consecutive checkpoint counts are combined, allowing recovery even when an older boot ID has since rotated out of the
+journal. Overlapping checkpoint windows are combined to avoid counting the same reboot twice. These windows may include
+time before or after the watch gap; they do not identify which policy caused a reboot. A missing previous boot ID,
+replaced node, or unavailable checkpoint leaves the count unknown. The count includes only boots retained in the
+journal, so lost journal entries may make it incomplete even when the endpoints are available. Recovered counts do not
+change the failure for incomplete policy observations. The separate gap results are included in the log, Ginkgo report,
+and the JSON report's `reboot_gap_observations` field; checkpoints do not persist across runs.
 When policy transitions overlap, the suite compares the retained boot history across the complete overlapping window.
 If no reboot is observed, each covered policy is reported as zero with approximate confidence. If reboots are observed,
 their combined count is reported for the window and per-policy counts remain unknown. A count above one is highlighted;
@@ -201,6 +206,14 @@ comparison results.
 
 The suite uses separate JUnit, reportxml and failure-dump names so its reports do not collide with the existing RDS Core
 suite. The scaffold can be checked without a cluster using `ECO_DRY_RUN=true` and the runner's `--dry-run` flag.
+The hub CGU list and watch can also be checked without changing cluster resources:
+
+```bash
+UNIT_TEST=true ECO_RDSCORE_UPDATE_TEST_HUB_KUBECONFIG=/path/to/hub-kubeconfig \
+  ECO_RDSCORE_UPDATE_TEST_HUB_CGU=namespace/name \
+  go test -tags=unit_test ./tests/system-tests/rdscore-update/internal/rdscoreupdatecommon \
+  -run '^TestCGUWatchOnHubReadOnly$'
+```
 
 On test failure, the suite dumps hub CGUs and policies separately for each of `ztp-common`, `ztp-core-policies`,
 `ztp-install`, `ztp-site`, `ztp-group`, and `ztp-update`. The failure report also includes cluster-wide resources when

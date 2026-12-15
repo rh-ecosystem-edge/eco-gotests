@@ -2,6 +2,7 @@ package rdscoreupdatecommon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -55,10 +57,10 @@ type policyTracker struct {
 }
 
 // startCGUWatch starts monitoring initial on the hub for clusterName and queues policy transitions on monitor.
-// It invokes onPolicyStarted for observed active policies when non-nil and returns a channel with the final result.
+// It returns a result channel, or an error if a valid initial watch boundary cannot be established.
 func startCGUWatch(
 	ctx context.Context, hub *clients.Settings, initial *cguv1alpha1.ClusterGroupUpgrade,
-	clusterName string, monitor policyTransitionMonitor, onPolicyStarted func(string)) <-chan cguWatchResult {
+	clusterName string, monitor policyTransitionMonitor, onPolicyStarted func(string)) (<-chan cguWatchResult, error) {
 	result := make(chan cguWatchResult, 1)
 	resource := hub.Interface.Resource(cguv1alpha1.SchemeGroupVersion.WithResource("clustergroupupgrades")).
 		Namespace(initial.Namespace)
@@ -69,19 +71,54 @@ func startCGUWatch(
 		onPolicyStarted: onPolicyStarted,
 	}
 
+	var (
+		snapshot *unstructured.Unstructured
+		version  string
+	)
+
+	operation := fmt.Sprintf("listing CGU %s for its watch", tracker.key)
+
+	err := retryAPIRead(ctx, operation, func(requestCtx context.Context) error {
+		var listErr error
+
+		snapshot, version, listErr = listCGUWatchSnapshot(requestCtx, resource, initial.Name)
+
+		return listErr
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if snapshot.GetUID() != initial.UID {
+		return nil, fmt.Errorf("CGU %s: %w", tracker.key, errCGURequiresRevalidation)
+	}
+
 	options := metav1.ListOptions{
 		FieldSelector:   fields.OneTermEqualSelector("metadata.name", initial.Name).String(),
-		ResourceVersion: initial.ResourceVersion,
+		ResourceVersion: version,
 	}
 
 	klog.Infof("Starting CGU watch for %s at resource version %q for spoke %q",
 		tracker.key, options.ResourceVersion, clusterName)
 
 	watcher, err := resource.Watch(ctx, options)
-	if err != nil {
-		monitor.notice(fmt.Sprintf("Could not watch CGU %s; polling instead: %v", tracker.key, err))
-		tracker.recordObservationGap("CGU watch could not be started")
-	} else {
+	switch {
+	case err != nil:
+		if watcher != nil {
+			watcher.Stop()
+			watcher = nil
+		}
+
+		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) || apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("starting CGU %s watch: %w", tracker.key, err)
+		}
+
+		detail := describeCGUWatchError(err)
+		monitor.notice(fmt.Sprintf("Could not watch CGU %s at resource version %q: %s", tracker.key, version, detail))
+		tracker.recordObservationGap("CGU watch could not be started: " + detail)
+	case watcher == nil:
+		return nil, fmt.Errorf("starting CGU %s watch: no watcher was returned", tracker.key)
+	default:
 		klog.V(90).Infof("Started watch for CGU %s", tracker.key)
 	}
 
@@ -91,7 +128,7 @@ func startCGUWatch(
 		close(result)
 	}()
 
-	return result
+	return result, nil
 }
 
 // followCGU consumes watch events for name, reconnecting with options when necessary and updating tracker.
@@ -99,6 +136,13 @@ func startCGUWatch(
 func followCGU(
 	ctx context.Context, resource dynamic.ResourceInterface, name string, options metav1.ListOptions,
 	watcher watch.Interface, tracker *policyTracker) cguWatchResult {
+	return followCGUWithRetry(ctx, resource, name, options, watcher, tracker, cguWatchRetryInterval)
+}
+
+// followCGUWithRetry follows the watch and applies retryInterval before each reconnection attempt.
+func followCGUWithRetry(
+	ctx context.Context, resource dynamic.ResourceInterface, name string, options metav1.ListOptions,
+	watcher watch.Interface, tracker *policyTracker, retryInterval time.Duration) cguWatchResult {
 	defer func() {
 		if watcher != nil {
 			watcher.Stop()
@@ -112,7 +156,7 @@ func followCGU(
 				done   bool
 			)
 
-			watcher, result, done = resumeCGUWatch(ctx, resource, name, &options, tracker)
+			watcher, result, done = resumeCGUWatch(ctx, resource, name, &options, tracker, retryInterval)
 			if done {
 				return result
 			}
@@ -124,67 +168,76 @@ func followCGU(
 		case <-ctx.Done():
 			return tracker.fail(ctx.Err())
 		case event, open := <-watcher.ResultChan():
-			if !open || event.Type == watch.Error {
+			result, action := tracker.handleCGUWatchEvent(event, open, &options)
+
+			switch action {
+			case cguWatchContinue:
+				continue
+			case cguWatchReconnect:
 				watcher.Stop()
 				watcher = nil
-
-				tracker.monitor.notice(fmt.Sprintf(
-					"CGU %s watch was interrupted; policy transitions may have been missed", tracker.key))
-				tracker.recordObservationGap("CGU watch was interrupted")
-
-				continue
-			}
-
-			if event.Type == watch.Deleted {
-				klog.Warningf("CGU %s was deleted during monitoring", tracker.key)
-
-				return tracker.fail(fmt.Errorf("CGU was deleted while being monitored"))
-			}
-
-			object, ok := event.Object.(interface{ UnstructuredContent() map[string]interface{} })
-			if !ok {
-				return tracker.fail(fmt.Errorf("unexpected CGU watch event %T", event.Object))
-			}
-
-			if result, done := tracker.observeObject(object.UnstructuredContent()); done {
+			case cguWatchFinished:
 				return result
-			}
-
-			if metadata, metadataErr := meta.Accessor(event.Object); metadataErr == nil {
-				options.ResourceVersion = metadata.GetResourceVersion()
 			}
 		}
 	}
 }
 
-// resumeCGUWatch reads the current CGU, updates options, and attempts to start a new watch.
+// resumeCGUWatch lists the current CGU and starts a new watch at the collection's resource version.
 // It returns the watch, a final result when available, and whether monitoring is complete.
 func resumeCGUWatch(
 	ctx context.Context, resource dynamic.ResourceInterface, name string, options *metav1.ListOptions,
-	tracker *policyTracker) (watch.Interface, cguWatchResult, bool) {
-	klog.V(90).Infof("Reading CGU %s before resuming its watch", tracker.key)
+	tracker *policyTracker, retryInterval time.Duration) (watch.Interface, cguWatchResult, bool) {
+	if !waitForWatchRetry(ctx, retryInterval) {
+		return nil, tracker.fail(ctx.Err()), true
+	}
 
-	current, err := resource.Get(ctx, name, metav1.GetOptions{})
+	requestGapCheckpoint(tracker.monitor, tracker.key)
+	klog.V(90).Infof("Listing CGU %s before resuming its watch", tracker.key)
+
+	requestCtx, cancel := context.WithTimeout(ctx, apiReadRequestTimeout)
+	current, version, err := listCGUWatchSnapshot(requestCtx, resource, name)
+
+	cancel()
+
 	switch {
 	case err == nil:
-		options.ResourceVersion = current.GetResourceVersion()
+		options.FieldSelector = fields.OneTermEqualSelector("metadata.name", name).String()
+		options.ResourceVersion = version
+
 		if result, done := tracker.observeObject(current.Object); done {
 			return nil, result, true
 		}
 	case apierrors.IsNotFound(err), apierrors.IsForbidden(err), apierrors.IsUnauthorized(err):
-		return nil, tracker.fail(fmt.Errorf("reading CGU: %w", err)), true
+		return nil, tracker.fail(fmt.Errorf("listing CGU for watch: %w", err)), true
 	default:
-		klog.Warningf("Cannot read CGU %s while reconnecting: %v", tracker.key, err)
-	}
+		if !isRetryableAPIError(err) {
+			return nil, tracker.fail(fmt.Errorf("listing CGU for watch: %w", err)), true
+		}
 
-	if !waitForWatchRetry(ctx) {
-		return nil, tracker.fail(ctx.Err()), true
+		klog.Warningf("Cannot list CGU %s while reconnecting: %v", tracker.key, err)
+
+		return nil, cguWatchResult{}, false
 	}
 
 	watcher, err := resource.Watch(ctx, *options)
-	if err != nil {
-		klog.Warningf("Cannot resume watch for CGU %s: %v", tracker.key, err)
-	} else {
+	switch {
+	case err != nil:
+		if watcher != nil {
+			watcher.Stop()
+			watcher = nil
+		}
+
+		detail := describeCGUWatchError(err)
+		tracker.monitor.notice(fmt.Sprintf("Cannot resume watch for CGU %s at resource version %q: %s",
+			tracker.key, options.ResourceVersion, detail))
+
+		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) || apierrors.IsNotFound(err) {
+			return nil, tracker.fail(fmt.Errorf("resuming CGU watch: %w", err)), true
+		}
+	case watcher == nil:
+		return nil, tracker.fail(errors.New("resuming CGU watch returned no watcher")), true
+	default:
 		klog.Infof("Resumed watch for CGU %s at resource version %q", tracker.key, options.ResourceVersion)
 	}
 
@@ -192,8 +245,8 @@ func resumeCGUWatch(
 }
 
 // waitForWatchRetry waits for the watch retry interval and returns false if ctx ends first.
-func waitForWatchRetry(ctx context.Context) bool {
-	timer := time.NewTimer(cguWatchRetryInterval)
+func waitForWatchRetry(ctx context.Context, interval time.Duration) bool {
+	timer := time.NewTimer(interval)
 	defer timer.Stop()
 
 	select {

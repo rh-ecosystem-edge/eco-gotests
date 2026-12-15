@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,27 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
+
+type gapTestClock struct {
+	mutex   sync.Mutex
+	current time.Time
+}
+
+// Now returns the current test time safely while the collector is running.
+func (clock *gapTestClock) Now() time.Time {
+	clock.mutex.Lock()
+	defer clock.mutex.Unlock()
+
+	return clock.current
+}
+
+// Step advances the test time.
+func (clock *gapTestClock) Step(duration time.Duration) {
+	clock.mutex.Lock()
+	defer clock.mutex.Unlock()
+
+	clock.current = clock.current.Add(duration)
+}
 
 // gapTestSnapshot returns a stable node capture with the last supplied ID as its current boot.
 func gapTestSnapshot(node string, uid types.UID, started, captured time.Time, boots ...string) nodeBootSnapshot {
@@ -238,17 +260,18 @@ func TestRebootGapQueueOverflow(t *testing.T) {
 	require.Equal(t, "unknown", results[len(results)-1].Status, "the dropped gap must still fail completeness checks")
 }
 
-// TestRepeatedWatchGapsCaptureCheckpoints captures separate gaps after earlier requests have finished.
+// TestRepeatedWatchGapsCaptureCheckpoints bounds extra captures during repeated interruptions.
 func TestRepeatedWatchGapsCaptureCheckpoints(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
 	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "node-uid"}}
 	start := time.Now().UTC().Add(-time.Minute)
 	initial := gapTestSnapshot(node.Name, node.UID, start.Add(-time.Second), start, "boot-a")
+	clock := &gapTestClock{current: time.Now()}
 	monitor := &rebootMonitor{cluster: "spoke", nodes: []corev1.Node{node},
 		baselines: map[string]nodeBootSnapshot{node.Name: initial}, events: make(chan rebootEvent, 4),
-		done: make(chan struct{}), cancel: cancel}
+		done: make(chan struct{}), cancel: cancel, gapCaptureNow: clock.Now}
 
 	var captures int
 
@@ -261,19 +284,192 @@ func TestRepeatedWatchGapsCaptureCheckpoints(t *testing.T) {
 	}
 	go monitor.collect(ctx, capture)
 
-	for _, reason := range []string{"first interruption", "second interruption"} {
+	for range 321 {
 		monitor.enqueue(policyTransition{CGU: "default/upgrade", Policy: "watch-gap", Status: "gap",
-			ObservedAt: time.Now().UTC(), Reason: reason})
+			ObservedAt: time.Now().UTC(), Reason: "watch interrupted"})
 		require.NoError(t, monitor.flush(ctx))
+		clock.Step(5 * time.Second)
 	}
 
 	monitor.finishCGU("default/upgrade")
-	monitor.finish(ctx)
+	results, _ := monitor.finish(ctx)
 
-	require.Equal(t, 3, captures)
+	require.Equal(t, 28, captures, "27 rate-limited captures plus the final CGU checkpoint")
+	require.Len(t, results, 321, "each missed policy boundary remains recorded")
 	require.Len(t, monitor.gapObservations, 1)
-	require.Equal(t, []string{"first interruption", "second interruption"}, monitor.gapObservations[0].Reasons)
+	require.Equal(t, []string{"watch interrupted"}, monitor.gapObservations[0].Reasons)
 	require.Zero(t, *monitor.gapObservations[0].Count)
+}
+
+// TestGapRetryCheckpoint refreshes history after the interval without inventing another policy gap.
+func TestGapRetryCheckpoint(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "node-uid"}}
+	start := time.Now().UTC().Add(-time.Minute)
+	initial := gapTestSnapshot(node.Name, node.UID, start.Add(-time.Second), start, "boot-a")
+	clock := &gapTestClock{current: time.Now()}
+	monitor := &rebootMonitor{cluster: "spoke", nodes: []corev1.Node{node},
+		baselines: map[string]nodeBootSnapshot{node.Name: initial}, events: make(chan rebootEvent, 4),
+		done: make(chan struct{}), cancel: cancel, gapCaptureNow: clock.Now}
+
+	var captures int
+
+	capture := func(context.Context, *clients.Settings, []corev1.Node) map[string]nodeBootResult {
+		captures++
+		started := time.Now().UTC()
+		snapshot := gapTestSnapshot(node.Name, node.UID, started, time.Now().UTC(), "boot-a")
+
+		return map[string]nodeBootResult{node.Name: {snapshot: snapshot}}
+	}
+	go monitor.collect(ctx, capture)
+
+	monitors := &policyObservationMonitors{reboots: monitor}
+	monitor.enqueue(policyTransition{CGU: "default/upgrade", Policy: "watch-gap", Status: "gap",
+		ObservedAt: time.Now().UTC(), Reason: "watch interrupted"})
+	require.NoError(t, monitor.flush(ctx))
+
+	clock.Step(59 * time.Second)
+	requestGapCheckpoint(monitors, "default/upgrade")
+	require.NoError(t, monitor.flush(ctx))
+	require.Equal(t, 1, captures)
+
+	clock.Step(time.Second)
+	requestGapCheckpoint(monitors, "default/upgrade")
+	require.NoError(t, monitor.flush(ctx))
+	require.Equal(t, 2, captures)
+
+	monitor.finishCGU("default/upgrade")
+	results, _ := monitor.finish(ctx)
+
+	require.Len(t, results, 1)
+	require.Equal(t, "unknown", results[0].Status)
+	require.Equal(t, 3, captures, "the final checkpoint bypasses the retry limit")
+}
+
+// TestGapCaptureDoesNotPileUp keeps one capture pending while an earlier node request is slow.
+func TestGapCaptureDoesNotPileUp(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "node-uid"}}
+	start := time.Now().UTC().Add(-time.Minute)
+	initial := gapTestSnapshot(node.Name, node.UID, start.Add(-time.Second), start, "boot-a")
+	clock := &gapTestClock{current: time.Now()}
+	monitor := &rebootMonitor{cluster: "spoke", nodes: []corev1.Node{node},
+		baselines: map[string]nodeBootSnapshot{node.Name: initial}, events: make(chan rebootEvent, 4),
+		done: make(chan struct{}), cancel: cancel, gapCaptureNow: clock.Now}
+	started, release := make(chan struct{}), make(chan struct{})
+
+	var (
+		captures    int
+		releaseOnce sync.Once
+	)
+
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+
+	capture := func(context.Context, *clients.Settings, []corev1.Node) map[string]nodeBootResult {
+		captures++
+		if captures == 1 {
+			close(started)
+			<-release
+		}
+
+		begin := time.Now().UTC()
+		snapshot := gapTestSnapshot(node.Name, node.UID, begin, time.Now().UTC(), "boot-a")
+
+		return map[string]nodeBootResult{node.Name: {snapshot: snapshot}}
+	}
+	go monitor.collect(ctx, capture)
+
+	monitor.enqueue(policyTransition{CGU: "default/upgrade", Policy: "watch-gap", Status: "gap",
+		ObservedAt: time.Now().UTC(), Reason: "watch interrupted"})
+	awaitTestSignal(t, ctx, started, "first gap checkpoint")
+
+	clock.Step(2 * time.Minute)
+	monitor.enqueue(policyTransition{CGU: "default/upgrade", Policy: "watch-gap", Status: "gap",
+		ObservedAt: time.Now().UTC(), Reason: "watch interrupted again"})
+	monitor.enqueueGapCheckpoint("default/upgrade")
+
+	unblock()
+	require.NoError(t, monitor.flush(ctx))
+	require.Equal(t, 1, captures, "the in-flight checkpoint must coalesce retry requests")
+
+	monitor.enqueueGapCheckpoint("default/upgrade")
+	require.NoError(t, monitor.flush(ctx))
+	require.Equal(t, 2, captures)
+
+	monitor.finishCGU("default/upgrade")
+	results, _ := monitor.finish(ctx)
+	require.Len(t, results, 2)
+}
+
+// TestGapCheckpointQueueFullThrottlesRetries avoids retrying a full queue until the next interval.
+func TestGapCheckpointQueueFullThrottlesRetries(t *testing.T) {
+	clock := &gapTestClock{current: time.Now()}
+	monitor := &rebootMonitor{events: make(chan rebootEvent, 1), gapCaptureNow: clock.Now}
+
+	monitor.events <- rebootEvent{transition: policyTransition{CGU: "default/upgrade", Policy: "policy-a"}}
+
+	monitor.enqueueGapCheckpoint("default/upgrade")
+	monitor.enqueueGapCheckpoint("default/upgrade")
+	clock.Step(59 * time.Second)
+	monitor.enqueueGapCheckpoint("default/upgrade")
+	require.Len(t, monitor.notices, 1)
+
+	requireTestEvent(t, monitor.events)
+	clock.Step(time.Second)
+	monitor.enqueueGapCheckpoint("default/upgrade")
+
+	event := requireTestEvent(t, monitor.events)
+	require.Equal(t, "gap-checkpoint", event.transition.Status)
+	require.True(t, event.captureGap)
+}
+
+// TestGapCaptureLimitUsesStartTime handles a checkpoint delayed in the observation queue.
+func TestGapCaptureLimitUsesStartTime(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "node-uid"}}
+	start := time.Now().UTC().Add(-time.Minute)
+	initial := gapTestSnapshot(node.Name, node.UID, start.Add(-time.Second), start, "boot-a")
+	clock := &gapTestClock{current: time.Now()}
+	monitor := &rebootMonitor{cluster: "spoke", nodes: []corev1.Node{node},
+		baselines: map[string]nodeBootSnapshot{node.Name: initial}, events: make(chan rebootEvent, 4),
+		done: make(chan struct{}), cancel: cancel, gapCaptureNow: clock.Now}
+
+	var captures int
+
+	capture := func(context.Context, *clients.Settings, []corev1.Node) map[string]nodeBootResult {
+		captures++
+		started := time.Now().UTC()
+		snapshot := gapTestSnapshot(node.Name, node.UID, started, time.Now().UTC(), "boot-a")
+
+		return map[string]nodeBootResult{node.Name: {snapshot: snapshot}}
+	}
+
+	monitor.enqueue(policyTransition{CGU: "default/upgrade", Policy: "watch-gap", Status: "gap",
+		ObservedAt: time.Now().UTC(), Reason: "watch interrupted"})
+	clock.Step(61 * time.Second)
+
+	go monitor.collect(ctx, capture)
+
+	require.NoError(t, monitor.flush(ctx))
+	clock.Step(time.Second)
+	monitor.enqueueGapCheckpoint("default/upgrade")
+	require.NoError(t, monitor.flush(ctx))
+	require.Equal(t, 1, captures, "the rate limit starts when the queued capture actually begins")
+
+	clock.Step(59 * time.Second)
+	monitor.enqueueGapCheckpoint("default/upgrade")
+	require.NoError(t, monitor.flush(ctx))
+	require.Equal(t, 2, captures)
+
+	monitor.finishCGU("default/upgrade")
+	monitor.finish(ctx)
 }
 
 // TestRebootGapCaptureFailureKeepsUnknown checks that failed recovery captures never become a zero count.
@@ -365,14 +561,18 @@ func TestPendingRebootGapEvents(t *testing.T) {
 
 	discarded := &pendingPolicyMonitor{target: target}
 	discarded.watchGap("default/upgrade", "stale watch")
+	discarded.requestGapCheckpoint("default/upgrade")
 	discarded.discard()
 	require.Empty(t, reboots.gapEvents)
+	require.Empty(t, reboots.events)
 
 	committed := &pendingPolicyMonitor{target: target}
 	committed.watchGap("default/upgrade", "watch interrupted")
+	committed.requestGapCheckpoint("default/upgrade")
 	committed.commit()
 	require.Len(t, reboots.gapEvents, 1, "predeclared and queued copies must not duplicate gap metadata")
 	require.Equal(t, "watch interrupted", reboots.gapEvents[0].Reason)
+	require.Len(t, reboots.events, 1, "buffered retries must not enqueue a duplicate capture")
 }
 
 // TestRebootGapReportKeepsPolicyUncertainty checks readable and structured gap results alongside an unknown policy.

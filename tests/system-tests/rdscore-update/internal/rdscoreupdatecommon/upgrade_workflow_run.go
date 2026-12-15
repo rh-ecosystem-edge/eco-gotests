@@ -286,25 +286,18 @@ func runConfiguredCGUAttempt(
 	watchCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	pending := &pendingPolicyMonitor{target: monitor}
-	resultChannel := startCGUWatch(watchCtx, hub, current, clusterName, pending, func(policy string) {
-		pending.policyStarted(policy, func(name string) {
-			steps.reportf("Policy %q is now progressing in CGU %s on spoke %q", name, key, clusterName)
-		})
-	})
+	pending, resultChannel, err := startConfiguredCGUWatch(watchCtx, hub, current, clusterName, monitor, steps)
+	if err != nil {
+		result.Error = err.Error()
+
+		return result, err
+	}
 
 	steps.reportf("Enabling CGU %s on spoke %q; waiting up to %s (including %s grace)",
 		key, clusterName, timeout, cguTimeoutGrace)
 
 	if err := enableValidatedCGU(watchCtx, hub, current, clusterName); err != nil {
-		if errors.Is(err, errCGURequiresRevalidation) || errors.Is(err, errCGUEnableNotApplied) {
-			pending.discard()
-		} else {
-			pending.commit()
-		}
-
-		cancel()
-		<-resultChannel
+		finishFailedCGUEnable(pending, cancel, resultChannel, err)
 
 		result.Error = err.Error()
 
@@ -345,6 +338,40 @@ func runConfiguredCGUAttempt(
 	klog.Infof("CGU %s completed successfully for spoke %q", key, clusterName)
 
 	return result, nil
+}
+
+// startConfiguredCGUWatch buffers watch events until the validated CGU is enabled.
+func startConfiguredCGUWatch(
+	ctx context.Context, hub *clients.Settings, current *cguv1alpha1.ClusterGroupUpgrade, clusterName string,
+	monitor policyTransitionMonitor, steps *workflowStepReporter) (*pendingPolicyMonitor, <-chan cguWatchResult, error) {
+	pending := &pendingPolicyMonitor{target: monitor}
+	key := client.ObjectKeyFromObject(current)
+
+	results, err := startCGUWatch(ctx, hub, current, clusterName, pending, func(policy string) {
+		pending.policyStarted(policy, func(name string) {
+			steps.reportf("Policy %q is now progressing in CGU %s on spoke %q", name, key, clusterName)
+		})
+	})
+	if err != nil {
+		pending.discard()
+
+		return nil, nil, err
+	}
+
+	return pending, results, nil
+}
+
+// finishFailedCGUEnable preserves observations only when the enable outcome might be uncertain.
+func finishFailedCGUEnable(
+	pending *pendingPolicyMonitor, cancel context.CancelFunc, results <-chan cguWatchResult, enableErr error) {
+	if errors.Is(enableErr, errCGURequiresRevalidation) || errors.Is(enableErr, errCGUEnableNotApplied) {
+		pending.discard()
+	} else {
+		pending.commit()
+	}
+
+	cancel()
+	<-results
 }
 
 // prepareConfiguredCGU validates a CGU snapshot and waits for its blockers before enablement.

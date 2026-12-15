@@ -47,6 +47,8 @@ type rebootMonitor struct {
 	gapEvents        []policyTransition
 	gapEnds          map[string]time.Time
 	gapCaptureQueued map[string]bool
+	gapCaptureLast   map[string]time.Time
+	gapCaptureNow    func() time.Time
 	checkpoints      map[string][]rebootCheckpoint
 	gapCaptureErrors map[rebootGapCaptureKey][]string
 	gapObservations  []RebootGapObservation
@@ -106,21 +108,28 @@ func (monitor *rebootMonitor) enqueue(event policyTransition) {
 		monitor.recordGapEventLocked(event)
 	}
 
-	captureGap := event.Status == "gap" && !monitor.gapCaptureQueued[event.CGU]
+	var captureTime time.Time
+
+	captureGap := false
+
+	if event.Status == "gap" {
+		captureTime = monitor.gapCaptureTime()
+		captureGap = monitor.canQueueGapCaptureLocked(event.CGU, captureTime)
+	}
 
 	select {
 	case monitor.events <- rebootEvent{transition: event, captureGap: captureGap}:
 		if captureGap {
-			if monitor.gapCaptureQueued == nil {
-				monitor.gapCaptureQueued = make(map[string]bool)
-			}
-
-			monitor.gapCaptureQueued[event.CGU] = true
+			monitor.markGapCaptureQueuedLocked(event.CGU, captureTime)
 		}
 
 		monitor.mutex.Unlock()
 		klog.Infof("Queued reboot observation for CGU %q policy %q (%s)", event.CGU, event.Policy, event.Status)
 	default:
+		if captureGap {
+			monitor.markGapCaptureAttemptLocked(event.CGU, captureTime)
+		}
+
 		if event.Status != "gap" {
 			monitor.watchGaps = append(monitor.watchGaps, event.ObservedAt)
 		}
@@ -197,6 +206,12 @@ func (monitor *rebootMonitor) collect(
 			continue
 		}
 
+		if transition.Status == "gap-checkpoint" {
+			monitor.collectGapCheckpoint(ctx, capture, transition)
+
+			continue
+		}
+
 		klog.Infof("Collecting reboot observation for CGU %q policy %q (%s)",
 			transition.CGU, transition.Policy, transition.Status)
 
@@ -204,11 +219,7 @@ func (monitor *rebootMonitor) collect(
 			monitor.recordUnobserved(transition)
 
 			if event.captureGap {
-				monitor.captureGapCheckpoint(ctx, capture, transition)
-
-				monitor.mutex.Lock()
-				delete(monitor.gapCaptureQueued, transition.CGU)
-				monitor.mutex.Unlock()
+				monitor.collectGapCheckpoint(ctx, capture, transition)
 			}
 
 			continue

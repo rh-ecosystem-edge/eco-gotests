@@ -11,6 +11,8 @@ import (
 	"k8s.io/klog/v2"
 )
 
+const gapCaptureInterval = time.Minute
+
 // RebootGapObservation describes journal-observed reboots between checkpoints spanning one or more gaps.
 // The count is independent of policy attribution and is unavailable when checkpoint continuity is lost.
 type RebootGapObservation struct {
@@ -58,6 +60,87 @@ func (monitor *rebootMonitor) recordGapEventLocked(event policyTransition) {
 	}
 
 	monitor.gapEvents = append(monitor.gapEvents, event)
+}
+
+// gapCaptureTime supplies the clock used to limit extra gap captures.
+func (monitor *rebootMonitor) gapCaptureTime() time.Time {
+	if monitor.gapCaptureNow != nil {
+		return monitor.gapCaptureNow()
+	}
+
+	return time.Now()
+}
+
+// canQueueGapCaptureLocked permits one pending capture and at most one attempt per interval.
+// The caller must hold monitor.mutex.
+func (monitor *rebootMonitor) canQueueGapCaptureLocked(cgu string, now time.Time) bool {
+	if monitor.gapCaptureQueued[cgu] {
+		return false
+	}
+
+	last, found := monitor.gapCaptureLast[cgu]
+
+	return !found || now.Sub(last) >= gapCaptureInterval
+}
+
+// markGapCaptureAttemptLocked records a capture start or an unsuccessful queue attempt.
+// The caller must hold monitor.mutex.
+func (monitor *rebootMonitor) markGapCaptureAttemptLocked(cgu string, now time.Time) {
+	if monitor.gapCaptureLast == nil {
+		monitor.gapCaptureLast = make(map[string]time.Time)
+	}
+
+	monitor.gapCaptureLast[cgu] = now
+}
+
+// markGapCaptureQueuedLocked marks a pending capture and records its queue time.
+// The caller must hold monitor.mutex.
+func (monitor *rebootMonitor) markGapCaptureQueuedLocked(cgu string, now time.Time) {
+	if monitor.gapCaptureQueued == nil {
+		monitor.gapCaptureQueued = make(map[string]bool)
+	}
+
+	monitor.gapCaptureQueued[cgu] = true
+	monitor.markGapCaptureAttemptLocked(cgu, now)
+}
+
+// enqueueGapCheckpoint requests an extra capture during a prolonged watch interruption without adding a gap event.
+func (monitor *rebootMonitor) enqueueGapCheckpoint(cgu string) {
+	monitor.mutex.Lock()
+
+	now := monitor.gapCaptureTime()
+	if !monitor.canQueueGapCaptureLocked(cgu, now) {
+		monitor.mutex.Unlock()
+
+		return
+	}
+
+	event := policyTransition{CGU: cgu, Policy: "watch-gap", Status: "gap-checkpoint", ObservedAt: now.UTC()}
+
+	select {
+	case monitor.events <- rebootEvent{transition: event, captureGap: true}:
+		monitor.markGapCaptureQueuedLocked(cgu, now)
+		monitor.mutex.Unlock()
+	default:
+		monitor.markGapCaptureAttemptLocked(cgu, now)
+		monitor.mutex.Unlock()
+		monitor.notice(fmt.Sprintf("Could not queue reboot gap checkpoint for CGU %s: observation queue is full", cgu))
+	}
+}
+
+// collectGapCheckpoint advances the rate limit when capture starts and clears the pending flag when it finishes.
+func (monitor *rebootMonitor) collectGapCheckpoint(
+	ctx context.Context, capture func(context.Context, *clients.Settings, []corev1.Node) map[string]nodeBootResult,
+	event policyTransition) {
+	monitor.mutex.Lock()
+	monitor.markGapCaptureAttemptLocked(event.CGU, monitor.gapCaptureTime())
+	monitor.mutex.Unlock()
+
+	monitor.captureGapCheckpoint(ctx, capture, event)
+
+	monitor.mutex.Lock()
+	delete(monitor.gapCaptureQueued, event.CGU)
+	monitor.mutex.Unlock()
 }
 
 // finishCGU records the end of monitoring and queues one recovery capture if that CGU encountered a gap.

@@ -1573,8 +1573,10 @@ func TestCGUAlreadyCompliantAfterWatchStartFailure(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
-	resultChannel := startCGUWatch(ctx, &clients.Settings{Interface: dynamicClient},
+	resultChannel, err := startCGUWatch(ctx, &clients.Settings{Interface: dynamicClient},
 		current, "spoke", &policyObservationMonitors{reboots: monitor}, nil)
+	require.NoError(t, err)
+
 	result := awaitTestResult(t, ctx, resultChannel, "CGU watch result")
 	require.Equal(t, "succeeded", result.Status)
 	require.Equal(t, "gap", requireTestEvent(t, monitor.events).transition.Status)
@@ -1620,7 +1622,9 @@ func TestCGUWatchWaitsForCompletionAndTracksPolicies(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
-	resultChannel := startCGUWatch(ctx, hub, initial, "spoke", monitor, func(policy string) { started <- policy })
+	resultChannel, err := startCGUWatch(ctx, hub, initial, "spoke", monitor, func(policy string) { started <- policy })
+	require.NoError(t, err)
+
 	resource := dynamicClient.Resource(cguv1alpha1.SchemeGroupVersion.WithResource("clustergroupupgrades")).
 		Namespace("default")
 
@@ -2698,9 +2702,13 @@ func TestWorkflowPreflightReadOnly(t *testing.T) {
 
 		resource := hub.Interface.Resource(cguv1alpha1.SchemeGroupVersion.WithResource("clustergroupupgrades")).
 			Namespace(upgrade.Namespace)
+		listed, version, listErr := listCGUWatchSnapshot(ctx, resource, upgrade.Name)
+		require.NoError(t, listErr)
+		require.Equal(t, current.UID, listed.GetUID())
+
 		watcher, watchErr := resource.Watch(ctx, metav1.ListOptions{
 			FieldSelector:   fields.OneTermEqualSelector("metadata.name", upgrade.Name).String(),
-			ResourceVersion: current.ResourceVersion,
+			ResourceVersion: version,
 		})
 		require.NoError(t, watchErr)
 		watcher.Stop()

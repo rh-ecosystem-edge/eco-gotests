@@ -83,6 +83,18 @@ func markPolicyObservationGap(monitor policyTransitionMonitor, cgu, reason strin
 	}
 }
 
+// requestGapCheckpoint refreshes reboot history during a prolonged watch interruption when supported.
+func requestGapCheckpoint(monitor policyTransitionMonitor, cgu string) {
+	if gapMonitor, ok := monitor.(interface{ requestGapCheckpoint(string) }); ok {
+		gapMonitor.requestGapCheckpoint(cgu)
+	}
+}
+
+// requestGapCheckpoint forwards a retry capture without recording a new policy gap.
+func (monitors *policyObservationMonitors) requestGapCheckpoint(cgu string) {
+	monitors.reboots.enqueueGapCheckpoint(cgu)
+}
+
 // pendingPolicyMonitor buffers watch events until the corresponding CGU has been enabled.
 type pendingPolicyMonitor struct {
 	target             policyTransitionMonitor
@@ -145,6 +157,11 @@ func (monitor *pendingPolicyMonitor) watchGap(cgu, reason string) {
 
 		markPolicyObservationGap(target, cgu, reason)
 	}, &transition)
+}
+
+// requestGapCheckpoint buffers retry captures until the enable attempt is committed.
+func (monitor *pendingPolicyMonitor) requestGapCheckpoint(cgu string) {
+	monitor.dispatch(func(target policyTransitionMonitor) { requestGapCheckpoint(target, cgu) }, nil)
 }
 
 // commit forwards buffered events in order and sends future events directly to the target.
