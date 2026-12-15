@@ -23,6 +23,7 @@ type policyTransition struct {
 type rebootEvent struct {
 	transition policyTransition
 	barrier    chan struct{}
+	captureGap bool
 }
 
 type rebootMonitor struct {
@@ -43,6 +44,12 @@ type rebootMonitor struct {
 	watchGaps        []time.Time
 	transitions      []policyTransition
 	dropped          []policyTransition
+	gapEvents        []policyTransition
+	gapEnds          map[string]time.Time
+	gapCaptureQueued map[string]bool
+	checkpoints      map[string][]rebootCheckpoint
+	gapCaptureErrors map[rebootGapCaptureKey][]string
+	gapObservations  []RebootGapObservation
 }
 
 // startRebootMonitor captures boot baselines for all spoke nodes and starts a background observation worker.
@@ -96,16 +103,32 @@ func (monitor *rebootMonitor) enqueue(event policyTransition) {
 
 	if event.Status == "gap" {
 		monitor.watchGaps = append(monitor.watchGaps, event.ObservedAt)
+		monitor.recordGapEventLocked(event)
 	}
 
+	captureGap := event.Status == "gap" && !monitor.gapCaptureQueued[event.CGU]
+
 	select {
-	case monitor.events <- rebootEvent{transition: event}:
+	case monitor.events <- rebootEvent{transition: event, captureGap: captureGap}:
+		if captureGap {
+			if monitor.gapCaptureQueued == nil {
+				monitor.gapCaptureQueued = make(map[string]bool)
+			}
+
+			monitor.gapCaptureQueued[event.CGU] = true
+		}
+
 		monitor.mutex.Unlock()
 		klog.Infof("Queued reboot observation for CGU %q policy %q (%s)", event.CGU, event.Policy, event.Status)
 	default:
 		if event.Status != "gap" {
 			monitor.watchGaps = append(monitor.watchGaps, event.ObservedAt)
 		}
+
+		monitor.recordGapEventLocked(policyTransition{
+			CGU: event.CGU, Policy: "watch-gap", Status: "gap", ObservedAt: event.ObservedAt,
+			Reason: "reboot observation queue was full",
+		})
 
 		event.Status = "unknown"
 		if event.Reason == "" {
@@ -155,7 +178,7 @@ func (monitor *rebootMonitor) notice(message string) {
 }
 
 // collect processes queued transitions and barriers until the event channel closes.
-// It records skipped, unknown, or gap transitions without taking snapshots and signals completion when it exits.
+// It records skipped, unknown, or gap transitions and signals completion when it exits.
 func (monitor *rebootMonitor) collect(
 	ctx context.Context, capture func(context.Context, *clients.Settings, []corev1.Node) map[string]nodeBootResult) {
 	defer close(monitor.done)
@@ -168,11 +191,25 @@ func (monitor *rebootMonitor) collect(
 		}
 
 		transition := event.transition
+		if transition.Status == "gap-recovery" {
+			monitor.captureGapCheckpoint(ctx, capture, transition)
+
+			continue
+		}
+
 		klog.Infof("Collecting reboot observation for CGU %q policy %q (%s)",
 			transition.CGU, transition.Policy, transition.Status)
 
 		if transition.Status == "skipped" || transition.Status == "unknown" || transition.Status == "gap" {
 			monitor.recordUnobserved(transition)
+
+			if event.captureGap {
+				monitor.captureGapCheckpoint(ctx, capture, transition)
+
+				monitor.mutex.Lock()
+				delete(monitor.gapCaptureQueued, transition.CGU)
+				monitor.mutex.Unlock()
+			}
 
 			continue
 		}
@@ -234,6 +271,7 @@ func (monitor *rebootMonitor) recordSnapshots(event policyTransition, snapshots 
 		}
 
 		if result.err == nil {
+			monitor.recordBootCheckpoint(node.Name, result.snapshot)
 			monitor.recordRebootsSinceBaseline(&observation, result.snapshot)
 		}
 
@@ -387,6 +425,8 @@ func (monitor *rebootMonitor) finish(ctx context.Context) ([]RebootObservation, 
 	for _, event := range dropped {
 		monitor.recordUnobserved(event)
 	}
+
+	monitor.gapObservations = monitor.summarizeRebootGaps()
 
 	monitor.mutex.Lock()
 	defer monitor.mutex.Unlock()

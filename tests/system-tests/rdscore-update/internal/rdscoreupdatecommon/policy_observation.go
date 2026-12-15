@@ -39,6 +39,7 @@ func (monitors *policyObservationMonitors) predeclareTransitions(events []policy
 			monitors.reboots.transitions = append(monitors.reboots.transitions, event)
 		case "gap":
 			monitors.reboots.watchGaps = append(monitors.reboots.watchGaps, event.ObservedAt)
+			monitors.reboots.recordGapEventLocked(event)
 		}
 	}
 	monitors.reboots.mutex.Unlock()

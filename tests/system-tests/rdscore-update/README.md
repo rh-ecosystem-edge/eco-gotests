@@ -145,6 +145,16 @@ stop the upgrade. A policy can advance before collection finishes, so per-policy
 or rotated boot history, replaced nodes, and unobserved policy transitions are reported as unknown rather than zero.
 Watch gaps also mark affected reboot observations unknown. The test fails after the workflow if reboot observations
 are incomplete. Failed node captures mark affected comparisons unknown until a fresh baseline is established.
+For a watch gap, the suite also reports journal-observed reboots between the last successful node checkpoint before
+the gap was detected and a checkpoint after CGU monitoring finishes. It queues extra captures at gap detection and
+CGU completion, and preserves successful boot checkpoints in memory throughout the run. Consecutive checkpoint
+counts are combined, allowing recovery even when an older boot ID has since rotated out of the journal. Overlapping
+checkpoint windows are combined to avoid counting the same reboot twice. These windows may include time before or
+after the watch gap; they do not identify which policy caused a reboot. A missing previous boot ID, replaced node,
+or unavailable checkpoint leaves the count unknown. The count includes only boots retained in the journal, so lost
+journal entries may make it incomplete even when the endpoints are available. Recovered counts do not change the
+failure for incomplete policy observations. The separate gap results are included in the log, Ginkgo report, and
+the JSON report's `reboot_gap_observations` field; checkpoints do not persist across runs.
 When policy transitions overlap, the suite compares the retained boot history across the complete overlapping window.
 If no reboot is observed, each covered policy is reported as zero with approximate confidence. If reboots are observed,
 their combined count is reported for the window and per-policy counts remain unknown. A count above one is highlighted;

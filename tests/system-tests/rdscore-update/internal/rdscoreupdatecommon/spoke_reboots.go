@@ -38,6 +38,7 @@ type nodeBootSnapshot struct {
 	UID                  types.UID `json:"node_uid"`
 	BootID               string    `json:"boot_id"`
 	BootIDs              []string  `json:"boot_history"`
+	CaptureStartedAt     time.Time `json:"capture_started_at"`
 	CapturedAt           time.Time `json:"captured_at"`
 	JournalReadStartedAt time.Time `json:"journal_read_started_at"`
 }
@@ -197,6 +198,8 @@ func captureNodeBootOnce(
 	ctx context.Context, spoke *clients.Settings, nodeName string, expectedUID types.UID) (nodeBootSnapshot, error) {
 	klog.V(90).Infof("Reading node %q and its boot journal", nodeName)
 
+	captureStartedAt := time.Now().UTC()
+
 	node, err := spoke.K8sClient.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{})
 	if err != nil {
 		return nodeBootSnapshot{}, err
@@ -235,7 +238,8 @@ func captureNodeBootOnce(
 	}
 
 	return nodeBootSnapshot{
-		Node: nodeName, UID: node.UID, BootID: bootID, BootIDs: bootIDs, CapturedAt: time.Now().UTC(),
+		Node: nodeName, UID: node.UID, BootID: bootID, BootIDs: bootIDs,
+		CaptureStartedAt: captureStartedAt, CapturedAt: time.Now().UTC(),
 		JournalReadStartedAt: journalReadStartedAt,
 	}, nil
 }

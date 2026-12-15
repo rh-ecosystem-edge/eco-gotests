@@ -34,6 +34,7 @@ type upgradeWorkflowReport struct {
 	FinishedAt             time.Time               `json:"finished_at"`
 	CGUs                   []cguWatchResult        `json:"cgus"`
 	Observations           []RebootObservation     `json:"reboot_observations"`
+	GapObservations        []RebootGapObservation  `json:"reboot_gap_observations,omitempty"`
 	Notices                []string                `json:"notices,omitempty"`
 	ImageCacheEnabled      bool                    `json:"image_cache_enabled,omitempty"`
 	ImageCacheObservations []ImageCacheObservation `json:"image_cache_observations,omitempty"`
@@ -86,6 +87,7 @@ func RunConfiguredClusterGroupUpgrades(ctx SpecContext) {
 
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cguTimeoutGrace)
 	report.Observations, report.Notices = monitor.finish(finishCtx)
+	report.GapObservations = monitor.gapObservations
 
 	cancel()
 
@@ -166,6 +168,8 @@ func runConfiguredCGUs(
 			upgrade.Namespace, upgrade.Name, index+1, len(upgrades))
 
 		result, err := runOneConfiguredCGU(ctx, HubAPIClient, upgrade, clusterName, monitors, monitors.steps)
+		monitors.reboots.finishCGU(upgrade.Namespace + "/" + upgrade.Name)
+
 		results = append(results, result)
 
 		if err != nil {

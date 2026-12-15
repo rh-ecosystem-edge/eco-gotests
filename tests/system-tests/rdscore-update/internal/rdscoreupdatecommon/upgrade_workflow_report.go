@@ -17,6 +17,7 @@ func (report upgradeWorkflowReport) String() string {
 
 	writeCGUResults(&output, report.CGUs)
 	writeRebootObservations(&output, report.Observations)
+	writeRebootGapObservations(&output, report.GapObservations)
 
 	if len(report.Notices) > 0 {
 		output.WriteString("\nReboot monitoring notices:\n")
@@ -27,6 +28,56 @@ func (report upgradeWorkflowReport) String() string {
 	}
 
 	return strings.TrimSuffix(output.String(), "\n")
+}
+
+// writeRebootGapObservations appends journal counts for checkpoint intervals spanning observation gaps.
+func writeRebootGapObservations(output *strings.Builder, observations []RebootGapObservation) {
+	if len(observations) == 0 {
+		return
+	}
+
+	output.WriteString("\nReboot observations spanning gaps:\n")
+
+	for _, observation := range observations {
+		count := "-"
+		if observation.Count != nil {
+			count = strconv.Itoa(*observation.Count)
+		}
+
+		fmt.Fprintf(output, "\n  Node: %s\n  CGUs: %s\n  Gap detected: %s\n  CGU monitoring finished: %s\n",
+			observation.Node, strings.Join(observation.CGUs, ", "), reportTime(observation.GapDetectedAt),
+			reportTime(observation.CGUFinishedAt))
+
+		if observation.NodeUID != "" {
+			fmt.Fprintf(output, "  Node UID: %s\n", observation.NodeUID)
+		}
+
+		before, after := observation.PreviousBoot, observation.CurrentBoot
+		if before == "" {
+			before = "-"
+		}
+
+		if after == "" {
+			after = "-"
+		}
+
+		fmt.Fprintf(output, "  Checkpoints: %s -> %s\n  Boot IDs: %s -> %s\n",
+			reportTime(observation.From), reportTime(observation.To), before, after)
+		fmt.Fprintf(output, "  Journal-observed reboots: %s (%s)\n  Policy attribution: %s\n",
+			count, observation.Status, observation.Attribution)
+
+		if len(observation.BootIDs) > 0 {
+			fmt.Fprintf(output, "  Observed boot IDs: %s\n", strings.Join(observation.BootIDs, ", "))
+		}
+
+		if len(observation.Reasons) > 0 {
+			fmt.Fprintf(output, "  Gap reasons: %s\n", strings.Join(observation.Reasons, "; "))
+		}
+
+		if observation.Error != "" {
+			fmt.Fprintf(output, "  Explanation: %s\n", observation.Error)
+		}
+	}
 }
 
 // writeCGUResults appends CGU statuses and any explanations to the human-readable report.
