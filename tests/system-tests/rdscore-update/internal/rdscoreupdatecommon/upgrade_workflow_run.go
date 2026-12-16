@@ -29,17 +29,18 @@ const (
 )
 
 type upgradeWorkflowReport struct {
-	Cluster                string                  `json:"cluster"`
-	StartedAt              time.Time               `json:"started_at"`
-	FinishedAt             time.Time               `json:"finished_at"`
-	CGUs                   []cguWatchResult        `json:"cgus"`
-	Observations           []RebootObservation     `json:"reboot_observations"`
-	GapObservations        []RebootGapObservation  `json:"reboot_gap_observations,omitempty"`
-	Notices                []string                `json:"notices,omitempty"`
-	ImageCacheEnabled      bool                    `json:"image_cache_enabled,omitempty"`
-	ImageCacheObservations []ImageCacheObservation `json:"image_cache_observations,omitempty"`
-	ImageCacheNotices      []string                `json:"image_cache_notices,omitempty"`
-	ImageCacheIncomplete   bool                    `json:"image_cache_incomplete,omitempty"`
+	Cluster                string                     `json:"cluster"`
+	StartedAt              time.Time                  `json:"started_at"`
+	FinishedAt             time.Time                  `json:"finished_at"`
+	CGUs                   []cguWatchResult           `json:"cgus"`
+	Observations           []RebootObservation        `json:"reboot_observations"`
+	GapObservations        []RebootGapObservation     `json:"reboot_gap_observations,omitempty"`
+	Notices                []string                   `json:"notices,omitempty"`
+	ImageCacheEnabled      bool                       `json:"image_cache_enabled,omitempty"`
+	ImageCacheObservations []ImageCacheObservation    `json:"image_cache_observations,omitempty"`
+	ImageCacheGaps         []ImageCacheGapObservation `json:"image_cache_gap_observations,omitempty"`
+	ImageCacheNotices      []string                   `json:"image_cache_notices,omitempty"`
+	ImageCacheIncomplete   bool                       `json:"image_cache_incomplete,omitempty"`
 }
 
 // RunConfiguredClusterGroupUpgrades monitors spoke nodes and enables the configured CGUs in order.
@@ -93,8 +94,12 @@ func RunConfiguredClusterGroupUpgrades(ctx SpecContext) {
 
 	if monitors.images != nil {
 		finishCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), cguTimeoutGrace)
+
 		report.ImageCacheObservations, report.ImageCacheNotices, report.ImageCacheIncomplete =
 			monitors.images.finish(finishCtx)
+		if monitors.images.imageGaps != nil {
+			report.ImageCacheGaps = monitors.images.imageGaps.results
+		}
 
 		cancel()
 	}
@@ -170,6 +175,10 @@ func runConfiguredCGUs(
 		result, err := runOneConfiguredCGU(ctx, HubAPIClient, upgrade, clusterName, monitors, monitors.steps)
 		monitors.reboots.finishCGU(upgrade.Namespace + "/" + upgrade.Name)
 
+		if monitors.images != nil && monitors.images.imageGaps != nil {
+			monitors.images.imageGaps.finishCGU(upgrade.Namespace + "/" + upgrade.Name)
+		}
+
 		results = append(results, result)
 
 		if err != nil {
@@ -218,6 +227,10 @@ func reportAndVerifyUpgradeWorkflow(report upgradeWorkflowReport, runErr error, 
 
 	if report.ImageCacheEnabled {
 		AddReportEntry("RDS Core update image cache observations", imageCacheReport(report.ImageCacheObservations))
+
+		if len(report.ImageCacheGaps) > 0 {
+			AddReportEntry("RDS Core update image cache gap observations", imageGapReport(report.ImageCacheGaps))
+		}
 	}
 
 	By("Saving the CGU and node observation report")

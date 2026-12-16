@@ -197,12 +197,24 @@ default these conditions produce warnings and the upgrade continues. Set `fail_o
 enabling CGUs when the baseline is incomplete, or fail the test after the workflow for later incomplete observations.
 Pinned-image changes themselves do not fail the test.
 
+If a policy watch has a gap, the suite also requests image checkpoints at gap detection, during repeated reconnects at
+most once per minute, and after CGU monitoring finishes. These are best-effort samples; policy observations take priority
+and can interrupt a diagnostic capture. The gap report compares the last successful inventory completed before the
+gap with an inventory started after CGU monitoring finished. Its actual timestamps can span more than the watch outage
+and may include later policies or CGUs. Overlapping windows are combined, and the report keeps policy attribution
+unknown even if a net comparison succeeds. It separately shows observed differences between samples; changes that occur
+and reverse between samples cannot be recovered. A missing pin state is shown as unknown, while known image ID and
+digest differences remain available. A missed required reboot observation still fails the workflow independently of
+the image `fail_on_incomplete` setting.
+
 Image results are included in the workflow JSON and a separate Ginkgo report entry. The report groups observations by
 CGU and policy, showing counts before and after, pin/unpin counts, capture times, explanations, and snapshot paths.
 It lists digests only for pinned images added to or removed from the node; complete comparison details remain in JSON.
-A dash indicates that a count or timestamp is unavailable. When `save_snapshots` is true, full inventories are saved in
-a unique `rdscore-update-images-*` directory under `ECO_REPORTS_DUMP_DIR`. Set it to `false` to keep only the
-comparison results.
+A separate image gap entry reports endpoint differences, sampled differences, errors and snapshot paths. A dash indicates
+that a count or timestamp is unavailable. When `save_snapshots` is true, every successful node inventory, including each
+gap checkpoint, is saved in a unique `rdscore-update-images-*` directory under `ECO_REPORTS_DUMP_DIR`. A long outage can
+therefore produce approximately one additional file per node per minute, plus boundary captures. Set `save_snapshots` to
+`false` to keep only the comparison results.
 
 The suite uses separate JUnit, reportxml and failure-dump names so its reports do not collide with the existing RDS Core
 suite. The scaffold can be checked without a cluster using `ECO_DRY_RUN=true` and the runner's `--dry-run` flag.
@@ -213,6 +225,15 @@ UNIT_TEST=true ECO_RDSCORE_UPDATE_TEST_HUB_KUBECONFIG=/path/to/hub-kubeconfig \
   ECO_RDSCORE_UPDATE_TEST_HUB_CGU=namespace/name \
   go test -tags=unit_test ./tests/system-tests/rdscore-update/internal/rdscoreupdatecommon \
   -run '^TestCGUWatchOnHubReadOnly$'
+```
+
+The spoke image inventory and a simulated watch gap can be checked without enabling a CGU:
+
+```bash
+UNIT_TEST=true ECO_RDSCORE_UPDATE_READ_ONLY_CHECKS=true \
+  ECO_RDSCORE_UPDATE_KUBECONFIG_SPOKE=/path/to/spoke-kubeconfig \
+  go test -tags=unit_test ./tests/system-tests/rdscore-update/internal/rdscoreupdatecommon \
+  -run '^TestSpokeImage(Inventory|Gap)ReadOnly$'
 ```
 
 On test failure, the suite dumps hub CGUs and policies separately for each of `ztp-common`, `ztp-core-policies`,

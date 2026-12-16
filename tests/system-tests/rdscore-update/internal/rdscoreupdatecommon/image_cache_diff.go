@@ -1,11 +1,14 @@
 package rdscoreupdatecommon
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 )
+
+var errImagePinStateUnknown = errors.New("CRI did not report the pin state for every image")
 
 // ImageCacheObservation describes one node's image inventory change around a policy transition.
 type ImageCacheObservation struct {
@@ -23,6 +26,7 @@ type ImageCacheObservation struct {
 	TotalAfter           *int             `json:"total_after,omitempty"`
 	PinnedBefore         *int             `json:"pinned_before,omitempty"`
 	PinnedAfter          *int             `json:"pinned_after,omitempty"`
+	PinComparisonStatus  string           `json:"pin_comparison_status,omitempty"`
 	Added                []cachedImage    `json:"added,omitempty"`
 	Removed              []cachedImage    `json:"removed,omitempty"`
 	AddedDigests         []string         `json:"added_digests,omitempty"`
@@ -65,12 +69,19 @@ func compareImageSnapshots(observation *ImageCacheObservation, before, after nod
 
 	compareImageIDs(observation, before.Images, after.Images)
 	observation.AddedDigests, observation.RemovedDigests = compareImageDigests(before.Images, after.Images)
-	observation.PinnedAddedDigests, observation.PinnedRemovedDigests =
-		compareImageDigests(pinnedImages(before.Images), pinnedImages(after.Images))
 
 	if !beforeKnown || !afterKnown {
-		return fmt.Errorf("CRI did not report the pin state for every image")
+		observation.PinComparisonStatus = "unknown"
+		observation.PinChanges = nil
+		observation.PinnedAddedDigests = nil
+		observation.PinnedRemovedDigests = nil
+
+		return errImagePinStateUnknown
 	}
+
+	observation.PinComparisonStatus = "observed"
+	observation.PinnedAddedDigests, observation.PinnedRemovedDigests =
+		compareImageDigests(pinnedImages(before.Images), pinnedImages(after.Images))
 
 	return nil
 }

@@ -57,7 +57,25 @@ func (monitors *policyObservationMonitors) predeclareTransitions(events []policy
 			monitors.images.transitions = append(monitors.images.transitions, event)
 		case "gap":
 			monitors.images.watchGaps = append(monitors.images.watchGaps, event.ObservedAt)
+			if monitors.images.imageGaps != nil {
+				monitors.images.imageGaps.recordGap(event)
+			}
 		}
+	}
+}
+
+// holdPendingImageGap preserves an inventory boundary without publishing an uncommitted gap.
+func (monitors *policyObservationMonitors) holdPendingImageGap(
+	attempt *pendingPolicyMonitor, event policyTransition) {
+	if monitors.images != nil && monitors.images.imageGaps != nil {
+		monitors.images.imageGaps.holdPendingGap(attempt, event)
+	}
+}
+
+// resolvePendingImageGap promotes or discards an attempt's temporary inventory boundary.
+func (monitors *policyObservationMonitors) resolvePendingImageGap(attempt *pendingPolicyMonitor, commit bool) {
+	if monitors.images != nil && monitors.images.imageGaps != nil {
+		monitors.images.imageGaps.resolvePendingGap(attempt, commit)
 	}
 }
 
@@ -83,7 +101,7 @@ func markPolicyObservationGap(monitor policyTransitionMonitor, cgu, reason strin
 	}
 }
 
-// requestGapCheckpoint refreshes reboot history during a prolonged watch interruption when supported.
+// requestGapCheckpoint refreshes node diagnostics during a prolonged watch interruption when supported.
 func requestGapCheckpoint(monitor policyTransitionMonitor, cgu string) {
 	if gapMonitor, ok := monitor.(interface{ requestGapCheckpoint(string) }); ok {
 		gapMonitor.requestGapCheckpoint(cgu)
@@ -93,6 +111,10 @@ func requestGapCheckpoint(monitor policyTransitionMonitor, cgu string) {
 // requestGapCheckpoint forwards a retry capture without recording a new policy gap.
 func (monitors *policyObservationMonitors) requestGapCheckpoint(cgu string) {
 	monitors.reboots.enqueueGapCheckpoint(cgu)
+
+	if monitors.images != nil && monitors.images.imageGaps != nil {
+		monitors.images.imageGaps.requestCheckpoint(cgu, false)
+	}
 }
 
 // pendingPolicyMonitor buffers watch events until the corresponding CGU has been enabled.
@@ -118,6 +140,14 @@ func (monitor *pendingPolicyMonitor) dispatch(event func(policyTransitionMonitor
 		event(monitor.target)
 
 		return
+	}
+
+	if transition != nil && transition.Status == "gap" {
+		if target, ok := monitor.target.(interface {
+			holdPendingImageGap(*pendingPolicyMonitor, policyTransition)
+		}); ok {
+			target.holdPendingImageGap(monitor, *transition)
+		}
 	}
 
 	monitor.pending = append(monitor.pending, event)
@@ -169,6 +199,12 @@ func (monitor *pendingPolicyMonitor) commit() {
 	monitor.mutex.Lock()
 	defer monitor.mutex.Unlock()
 
+	if target, ok := monitor.target.(interface {
+		resolvePendingImageGap(*pendingPolicyMonitor, bool)
+	}); ok {
+		target.resolvePendingImageGap(monitor, true)
+	}
+
 	if target, ok := monitor.target.(interface{ predeclareTransitions([]policyTransition) }); ok {
 		target.predeclareTransitions(monitor.pendingTransitions)
 	}
@@ -186,6 +222,12 @@ func (monitor *pendingPolicyMonitor) commit() {
 func (monitor *pendingPolicyMonitor) discard() {
 	monitor.mutex.Lock()
 	defer monitor.mutex.Unlock()
+
+	if target, ok := monitor.target.(interface {
+		resolvePendingImageGap(*pendingPolicyMonitor, bool)
+	}); ok {
+		target.resolvePendingImageGap(monitor, false)
+	}
 
 	monitor.pending = nil
 	monitor.pendingTransitions = nil

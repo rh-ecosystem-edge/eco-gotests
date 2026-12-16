@@ -82,6 +82,12 @@ func writeImageCacheDetails(output *strings.Builder, observation ImageCacheObser
 // writePinnedImageChanges summarizes pin operations and lists digests of pinned images added or removed.
 // observation must represent a comparison between two snapshots.
 func writePinnedImageChanges(output *strings.Builder, observation ImageCacheObservation) {
+	if observation.PinComparisonStatus == "unknown" || observation.PinnedBefore == nil || observation.PinnedAfter == nil {
+		fmt.Fprintln(output, "    Pin state changes: unknown")
+
+		return
+	}
+
 	added, removed := pinnedImages(observation.Added), pinnedImages(observation.Removed)
 	pinned, unpinned := countPinChanges(observation.PinChanges)
 	fmt.Fprintf(output, "    Pin state changes: %d pinned, %d unpinned\n", pinned, unpinned)
