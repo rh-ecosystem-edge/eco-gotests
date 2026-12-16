@@ -147,19 +147,39 @@ func GetSpokeNodes() ([]SpokeNode, error) {
 		return nil, err
 	}
 
+	return spokeNodesForTemplate(prTemplate, cachedPRSource)
+}
+
+func spokeNodesForTemplate(prTemplate *provisioningRequestFile, source string) ([]SpokeNode, error) {
 	ciParamsRaw, hasParams := prTemplate.Spec.TemplateParameters[tsparams.ClusterInstanceParamsKey]
 	if !hasParams {
 		return nil, fmt.Errorf("ProvisioningRequest from %s has no %s in templateParameters",
-			cachedPRSource, tsparams.ClusterInstanceParamsKey)
+			source, tsparams.ClusterInstanceParamsKey)
 	}
 
 	ciMap, isMap := ciParamsRaw.(map[string]any)
 	if !isMap {
 		return nil, fmt.Errorf("ProvisioningRequest from %s: %s is not a map",
-			cachedPRSource, tsparams.ClusterInstanceParamsKey)
+			source, tsparams.ClusterInstanceParamsKey)
 	}
 
-	return extractSpokeNodes(ciMap, cachedPRSource)
+	var groupRoles map[string]string
+
+	if _, grouped := ciMap["nodeGroups"]; grouped {
+		if prTemplate.Spec.TemplateVersion == "" {
+			return nil, fmt.Errorf("ProvisioningRequest from %s requires spec.templateVersion to resolve node group roles",
+				source)
+		}
+
+		var err error
+
+		groupRoles, err = nodeGroupRolesForTemplate(prTemplate.Spec.TemplateName, prTemplate.Spec.TemplateVersion)
+		if err != nil {
+			return nil, fmt.Errorf("resolve node group roles for ProvisioningRequest from %s: %w", source, err)
+		}
+	}
+
+	return extractSpokeNodes(ciMap, source, groupRoles)
 }
 
 // IsMultiNode returns true when more than one spoke hostname is configured in the PR template.
@@ -215,9 +235,16 @@ func GetPolicySelectorLabel() (string, error) {
 }
 
 // extractSpokeNodes reads hostname and role pairs from clusterInstanceParameters.
-func extractSpokeNodes(ciParams map[string]any, source string) ([]SpokeNode, error) {
+func extractSpokeNodes(ciParams map[string]any, source string, groupRoles map[string]string) ([]SpokeNode, error) {
+	if _, grouped := ciParams["nodeGroups"]; grouped {
+		if _, flat := ciParams["nodes"]; flat {
+			return nil, fmt.Errorf("ProvisioningRequest from %s: clusterInstanceParameters has both nodeGroups and nodes",
+				source)
+		}
+	}
+
 	if nodeGroups, ok := ciParams["nodeGroups"]; ok {
-		return extractSpokeNodesFromNodeGroups(nodeGroups, source)
+		return extractSpokeNodesFromNodeGroups(nodeGroups, source, groupRoles)
 	}
 
 	if nodes, ok := ciParams["nodes"]; ok {
@@ -229,7 +256,8 @@ func extractSpokeNodes(ciParams map[string]any, source string) ([]SpokeNode, err
 }
 
 // extractSpokeNodesFromNodeGroups reads spoke nodes from the MNO nodeGroups structure.
-func extractSpokeNodesFromNodeGroups(nodeGroupsRaw any, source string) ([]SpokeNode, error) {
+func extractSpokeNodesFromNodeGroups(
+	nodeGroupsRaw any, source string, groupRoles map[string]string) ([]SpokeNode, error) {
 	nodeGroups, ok := nodeGroupsRaw.([]any)
 	if !ok {
 		return nil, fmt.Errorf("ProvisioningRequest from %s: nodeGroups is not a list", source)
@@ -243,13 +271,19 @@ func extractSpokeNodesFromNodeGroups(nodeGroupsRaw any, source string) ([]SpokeN
 			return nil, fmt.Errorf("ProvisioningRequest from %s: nodeGroups[%d] is not a map", source, groupIndex)
 		}
 
-		role, _ := group["role"].(string)
-		if role == "" {
-			role, _ = group["name"].(string)
+		name, _ := group["name"].(string)
+
+		role, err := spokeNodeRole(group["role"], groupRoles[name])
+		if err != nil {
+			return nil, fmt.Errorf("ProvisioningRequest from %s: nodeGroups[%d]: %w", source, groupIndex, err)
 		}
 
-		if role != "master" && role != "worker" {
-			role = "master"
+		if role == "" {
+			// Older fixtures use installer roles as group names. Arbitrary names must resolve through
+			// the template or an explicit node role; they must never silently become masters.
+			if name == "master" || name == "worker" {
+				role = name
+			}
 		}
 
 		groupNodes, err := extractSpokeNodesFromNodes(group["nodes"], source, role)
@@ -287,15 +321,42 @@ func extractSpokeNodesFromNodes(nodesRaw any, source string, defaultRole string)
 			return nil, fmt.Errorf("ProvisioningRequest from %s: nodes[%d] has no hostName", source, nodeIndex)
 		}
 
-		role := defaultRole
-		if nodeRole, hasRole := node["role"].(string); hasRole && nodeRole != "" {
-			role = nodeRole
+		role, err := spokeNodeRole(node["role"], defaultRole)
+		if err != nil {
+			return nil, fmt.Errorf("ProvisioningRequest from %s: nodes[%d] (%s): %w", source, nodeIndex, hostname, err)
+		}
+
+		if role == "" {
+			return nil, fmt.Errorf("ProvisioningRequest from %s: nodes[%d] (%s) has no installer role in the input or template",
+				source, nodeIndex, hostname)
 		}
 
 		spokeNodes = append(spokeNodes, SpokeNode{HostName: hostname, Role: role})
 	}
 
 	return spokeNodes, nil
+}
+
+// spokeNodeRole resolves explicit installer roles over template defaults. Empty defaults remain unresolved.
+func spokeNodeRole(rawRole any, defaultRole string) (string, error) {
+	role := defaultRole
+
+	if rawRole != nil {
+		explicitRole, ok := rawRole.(string)
+		if !ok {
+			return "", fmt.Errorf("role must be a string")
+		}
+
+		if explicitRole != "" {
+			role = explicitRole
+		}
+	}
+
+	if role != "" && role != "master" && role != "worker" {
+		return "", fmt.Errorf("unsupported installer role %q", role)
+	}
+
+	return role, nil
 }
 
 // extractHostnames reads hostnames from a clusterInstanceParameters map. It checks for nodeGroups (MNO) first, then

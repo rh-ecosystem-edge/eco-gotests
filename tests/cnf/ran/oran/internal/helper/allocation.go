@@ -205,20 +205,16 @@ func verifyBMHAllocatedNodeLabel(allocatedNode *oran.AllocatedNodeBuilder) error
 // expectedHwProfilesByGroup returns a map of nodeGroupData name (and role) to HardwareProfile name from the PR's
 // ClusterTemplate.
 func expectedHwProfilesByGroup(prBuilder *oran.ProvisioningRequestBuilder) (map[string]string, error) {
-	clusterTemplateName := fmt.Sprintf("%s.%s",
-		prBuilder.Object.Spec.TemplateName, prBuilder.Object.Spec.TemplateVersion)
-	clusterTemplateNamespace := prBuilder.Object.Spec.TemplateName + "-" + RANConfig.ClusterTemplateAffix
-
-	clusterTemplate, err := oran.PullClusterTemplate(HubAPIClient, clusterTemplateName, clusterTemplateNamespace)
+	clusterTemplate, err := pullClusterTemplate(prBuilder.Object.Spec.TemplateName, prBuilder.Object.Spec.TemplateVersion)
 	if err != nil {
-		return nil, fmt.Errorf("pull ClusterTemplate %s/%s: %w", clusterTemplateNamespace, clusterTemplateName, err)
+		return nil, err
 	}
 
 	nodeGroupData := clusterTemplate.Object.Spec.TemplateDefaults.HwMgmtDefaults.NodeGroupData
 	if len(nodeGroupData) == 0 {
 		klog.V(tsparams.LogLevel).Infof(
 			"ClusterTemplate %s has no hwMgmtDefaults.nodeGroupData; skipping Day0 hwProfile checks",
-			clusterTemplateName)
+			clusterTemplate.Object.Name)
 
 		return nil, errSkipHwProfileVerification
 	}
@@ -241,7 +237,7 @@ func expectedHwProfilesByGroup(prBuilder *oran.ProvisioningRequestBuilder) (map[
 
 	if len(profiles) == 0 {
 		return nil, fmt.Errorf("ClusterTemplate %s hwMgmtDefaults.nodeGroupData has no hwProfile entries",
-			clusterTemplateName)
+			clusterTemplate.Object.Name)
 	}
 
 	return profiles, nil
@@ -249,25 +245,37 @@ func expectedHwProfilesByGroup(prBuilder *oran.ProvisioningRequestBuilder) (map[
 
 // NodeGroupRolesByName maps ClusterTemplate nodeGroupData names to roles for AllocatedNode GroupName resolution.
 func NodeGroupRolesByName(prBuilder *oran.ProvisioningRequestBuilder) (map[string]string, error) {
-	clusterTemplateName := fmt.Sprintf("%s.%s",
-		prBuilder.Object.Spec.TemplateName, prBuilder.Object.Spec.TemplateVersion)
-	clusterTemplateNamespace := prBuilder.Object.Spec.TemplateName + "-" + RANConfig.ClusterTemplateAffix
-
-	clusterTemplate, err := oran.PullClusterTemplate(HubAPIClient, clusterTemplateName, clusterTemplateNamespace)
+	roles, err := nodeGroupRolesForTemplate(prBuilder.Object.Spec.TemplateName, prBuilder.Object.Spec.TemplateVersion)
 	if err != nil {
-		return nil, fmt.Errorf("pull ClusterTemplate %s/%s: %w", clusterTemplateNamespace, clusterTemplateName, err)
+		return nil, err
+	}
+
+	if len(roles) == 0 {
+		return nil, fmt.Errorf("ClusterTemplate %s.%s has no hwMgmtDefaults.nodeGroupData",
+			prBuilder.Object.Spec.TemplateName, prBuilder.Object.Spec.TemplateVersion)
+	}
+
+	for name, role := range roles {
+		if role != "master" && role != "worker" {
+			return nil, fmt.Errorf("ClusterTemplate node group %q has no valid installer role", name)
+		}
+	}
+
+	return roles, nil
+}
+
+func nodeGroupRolesForTemplate(templateName, templateVersion string) (map[string]string, error) {
+	clusterTemplate, err := pullClusterTemplate(templateName, templateVersion)
+	if err != nil {
+		return nil, err
 	}
 
 	nodeGroupData := clusterTemplate.Object.Spec.TemplateDefaults.HwMgmtDefaults.NodeGroupData
-	if len(nodeGroupData) == 0 {
-		return nil, fmt.Errorf("ClusterTemplate %s has no hwMgmtDefaults.nodeGroupData", clusterTemplateName)
-	}
-
 	rolesByName := make(map[string]string, len(nodeGroupData))
 
 	for _, group := range nodeGroupData {
 		role := group.Role
-		if role == "" {
+		if role == "" && (group.Name == "master" || group.Name == "worker") {
 			role = group.Name
 		}
 
@@ -277,6 +285,27 @@ func NodeGroupRolesByName(prBuilder *oran.ProvisioningRequestBuilder) (map[strin
 	}
 
 	return rolesByName, nil
+}
+
+func pullClusterTemplate(templateName, templateVersion string) (*oran.ClusterTemplateBuilder, error) {
+	name := templateName + "." + templateVersion
+	namespace := GetClusterTemplateNamespace(templateName)
+
+	clusterTemplate, err := oran.PullClusterTemplate(HubAPIClient, name, namespace)
+	if err != nil {
+		return nil, fmt.Errorf("pull ClusterTemplate %s/%s: %w", namespace, name, err)
+	}
+
+	return clusterTemplate, nil
+}
+
+// GetClusterTemplateNamespace returns the configured template namespace, or the historical naming convention.
+func GetClusterTemplateNamespace(templateName string) string {
+	if RANConfig.ClusterTemplateNamespace != "" {
+		return RANConfig.ClusterTemplateNamespace
+	}
+
+	return templateName + "-" + RANConfig.ClusterTemplateAffix
 }
 
 // joinErrors combines accumulated validation errors into a single error value.

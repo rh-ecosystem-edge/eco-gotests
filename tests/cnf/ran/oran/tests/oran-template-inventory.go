@@ -71,7 +71,7 @@ var _ = Describe("ORAN Template Inventory", Label(tsparams.LabelPreProvision, ts
 		clusterTemplateBaseName, err := helper.GetClusterTemplateName()
 		Expect(err).ToNot(HaveOccurred(), "Failed to resolve ClusterTemplate name")
 
-		clusterTemplateNamespace := clusterTemplateBaseName + "-" + RANConfig.ClusterTemplateAffix
+		clusterTemplateNamespace := helper.GetClusterTemplateNamespace(clusterTemplateBaseName)
 		clusterTemplateName := fmt.Sprintf("%s.%s-%s",
 			clusterTemplateBaseName, RANConfig.ClusterTemplateAffix, tsparams.TemplateValid)
 
@@ -111,7 +111,7 @@ var _ = Describe("ORAN Template Inventory", Label(tsparams.LabelPreProvision, ts
 		clusterTemplateBaseName, err := helper.GetClusterTemplateName()
 		Expect(err).ToNot(HaveOccurred(), "Failed to resolve ClusterTemplate name")
 
-		clusterTemplateNamespace := clusterTemplateBaseName + "-" + RANConfig.ClusterTemplateAffix
+		clusterTemplateNamespace := helper.GetClusterTemplateNamespace(clusterTemplateBaseName)
 		clusterTemplateName := fmt.Sprintf("%s.%s-%s",
 			clusterTemplateBaseName, RANConfig.ClusterTemplateAffix, tsparams.TemplateValid)
 
