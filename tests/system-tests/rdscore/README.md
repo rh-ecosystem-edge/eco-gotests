@@ -1,6 +1,80 @@
 # RDS Core System Tests
 
-Documentaion of parameters to be set for running this test suite.
+Documentation of parameters to be set for running this test suite.
+
+## Loki log storage tests (CNF-14592)
+
+The authorization record for the Loki additions is [CNF-14592](https://redhat.atlassian.net/browse/CNF-14592).
+Its acceptance criteria cover five-day and configurable retention, audit and infrastructure log forwarding,
+Loki capture and retrieval, management-partition resources, ingestion rate and storage guidance, disconnected
+operation, IPv6 access, and availability during maintenance. The additional bounded checks below are the
+automated portions of the CNF-14592 test plan for log scope and application exclusion, tenant read/write authorization,
+stability and large queries, and zone placement. This is the scope record for those probes; they map to the
+ticket's acceptance criteria as follows:
+
+| Test plan case | Test plan area | Checks | Acceptance criteria | Boundaries |
+|---------------|-----------------|--------|---------------------|------------|
+| TC12 | Log scope and application exclusion | 91417, 91418 | AC 3, 4 | 91417 reads ClusterLogForwarder configuration; 91418 only queries when an independently confirmed marker and authorized application reader are supplied. |
+| TC14 | Tenant read/write authorization | 91423, 91424 | AC 3, 4 | Read probes are non-mutating; 91424 sends one synthetic unauthenticated push only when explicitly enabled for an approved security window. |
+| TC2 and TC5 | Stability / ingestion diagnostics | 91373, 91391 | AC 3, 4 | Read-only restart observation and recent component log checks; neither changes Loki resources. |
+| TC17 | Bounded large audit query | 91431 | AC 5, 6 | Runs only with explicit opt-in in an approved representative-load window; it is not a substitute for sustained rate/capacity validation. |
+| TC18 | Zone placement configuration | 91434 | AC 9 | Read-only inspection of declared topology constraints; it does not claim HA or maintenance availability. |
+
+These probes do not change cluster resources except for the explicitly gated synthetic unauthenticated push.
+
+Select the Loki tests with the `loki-log-storage` label:
+
+```bash
+go test -count=1 ./tests/system-tests/rdscore \
+  -ginkgo.label-filter='loki-log-storage'
+```
+
+The suite covers Operator/LokiStack readiness, storage and schema configuration, forwarding and collector
+authorization, retention configuration, disconnected image references, IPv6 service families, resource
+requests, local-pipeline scope, and read-only stability/zone checks. Gateway checks cover authorized and
+denied tenant queries, optional application-tenant exclusion, an opt-in anonymous-write rejection, and an
+opt-in bounded large audit query. These checks are not evidence of five-day expiry, physical object deletion,
+capacity headroom, HA, or full disconnected/IPv6 conformance; see the CNF-14592 test plan and record skipped
+or lab-specific results as not validated rather than as passes.
+
+### Loki test prerequisites
+
+- The target cluster has the OCP 5.0 Core logging configuration deployed: the Loki Operator, a Ready
+  `openshift-logging/logging-loki` LokiStack, and the `openshift-logging/instance` ClusterLogForwarder.
+- The reference-conformance checks expect the disconnected catalog, the reference StorageClass
+  `ocs-external-storagecluster-ceph-rbd`, and a dual-output forwarder with the `kafka-open` Kafka output.
+  A lab using different storage or catalog settings may run but will not pass those reference assertions.
+- The kubeconfig identity can read the Loki route, cluster Image configuration, and
+  `openshift-ingress/router-certs-default` Secret. The disconnected-image checks require the cluster's
+  `Image.status.internalRegistryHostname` to be configured and compare every regular, init, and ephemeral
+  Loki container image to that hostname.
+- Gateway probes require network access to the Loki route over HTTPS/443. The configured route URL must
+  match the Loki route on the target cluster. TLS trust is built from system roots and CA certificates in
+  the cluster-published default ingress certificate chain; a caller-supplied CA file is not accepted.
+- Do not place tokens in command history, logs, or reports. Gateway reader credentials must be scoped to
+  the required tenant(s); use a separate token with no Loki read bindings for the negative authorization
+  check.
+
+### Loki gateway environment variables
+
+Unset gateway variables cause the corresponding probe to skip; a skip is not a conformance pass. Do not
+set the opt-in variables outside their approved test windows.
+
+| Variable | Required or optional | Purpose and behavior |
+|----------|---------------------|----------------------|
+| `LOKI_TEST_ROUTE_URL` | Required for gateway probes | HTTPS URL for the Loki route, with no path, query, fragment, or credentials; only the default port or `443` is accepted. Must match the route read from the cluster. |
+| `LOKI_TEST_READER_TOKEN` | Required for tenant authorization and large-query probes | Bearer token authorized to query both `infrastructure` and `audit` tenants. |
+| `LOKI_TEST_UNPRIVILEGED_TOKEN` | Required for tenant authorization probe | Bearer token with no Loki read permission; the test expects denial. |
+| `LOKI_TEST_APP_SOURCE_CONFIRMED` | Optional opt-in; set to `1` only after confirming the source marker independently | Enables the application-tenant exclusion query. Without `1`, the check skips. |
+| `LOKI_TEST_APPLICATION_TOKEN` | Required when the application exclusion check is enabled | Bearer token authorized to query the application tenant. |
+| `LOKI_TEST_APP_MARKER` | Required when the application exclusion check is enabled | Confirmed, non-sensitive marker containing only letters, digits, `_`, or `-`. |
+| `LOKI_TEST_ALLOW_UNAUTH_PUSH` | Optional opt-in; set to `1` only in an approved gateway write-security window | Enables one synthetic unauthenticated push-rejection probe. It may write the marker if the gateway accepts it. |
+| `LOKI_TEST_LARGE_QUERY` | Optional opt-in; set to `1` only in an approved representative-load window | Enables a bounded audit query over the preceding hour with a 5,000-line limit. Requires `LOKI_TEST_READER_TOKEN`. |
+| `LOKI_TEST_RESTART_OBSERVATION` | Optional | Restart observation duration accepted from `30s` through `10m`; defaults to `30s`. |
+
+The suite reads the ingress CA from the cluster API, so `LOKI_TEST_CA_FILE` is not used. Gateway URLs on
+nonstandard ports and redirects are rejected/not followed so bearer credentials cannot be sent to another
+service on the same host or redirected endpoint.
 
 ## Environment Variables
 
@@ -663,4 +737,3 @@ Lightweight function designed to capture current CPU/Memory metrics snapshot for
 This function never fails and logs output to GinkgoWriter.
 
 **Usage**: Can be called manually or from test hooks when diagnostic snapshots are needed.
-

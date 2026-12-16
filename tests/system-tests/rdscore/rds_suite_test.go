@@ -1,7 +1,9 @@
 package rds_core_system_test
 
 import (
+	"maps"
 	"runtime"
+	"slices"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -25,8 +27,19 @@ func TestRDSCore(t *testing.T) {
 }
 
 var _ = JustAfterEach(func() {
+	specReport := CurrentSpecReport()
+	namespacesToDump := rdscoreparams.ReporterNamespacesToDump
+	crdsToDump := rdscoreparams.ReporterCRDsToDump
+
+	if slices.Contains(specReport.Labels(), rdscoreparams.LabelLokiLogStorage) {
+		namespacesToDump = maps.Clone(namespacesToDump)
+		maps.Copy(namespacesToDump, rdscoreparams.LokiReporterNamespacesToDump)
+
+		crdsToDump = slices.Concat(crdsToDump, rdscoreparams.LokiReporterCRDsToDump)
+	}
+
 	reporter.ReportIfFailed(
-		CurrentSpecReport(), currentFile, rdscoreparams.ReporterNamespacesToDump, rdscoreparams.ReporterCRDsToDump)
+		specReport, currentFile, namespacesToDump, crdsToDump)
 })
 
 var _ = ReportAfterSuite("", func(report Report) {
