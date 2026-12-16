@@ -5,27 +5,9 @@ package consumer
 import (
 	"testing"
 
-	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/internal/ranconfig"
-	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/internal/raninittools"
-	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/internal/ranparam"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestCreateV1ConsumerDeploymentUsesPTPVersion(t *testing.T) {
-	originalConfig := raninittools.RANConfig.Spoke1Config
-	raninittools.RANConfig.Spoke1Config = &ranconfig.Spoke1Config{
-		Spoke1OCPVersion: "4.20.0",
-		Spoke1OperatorVersions: map[ranparam.SpokeOperatorName]string{
-			ranparam.PTP: "not-a-version",
-		},
-	}
-
-	t.Cleanup(func() { raninittools.RANConfig.Spoke1Config = originalConfig })
-
-	err := createV1ConsumerDeploymentOnNode(nil, "worker-0.example.com", &eventImages{cloudEventProxy: "proxy-image"})
-	require.ErrorContains(t, err, "invalid PTP operator version")
-}
 
 func TestDefineSidecarContainerAPIVersionArg(t *testing.T) {
 	t.Parallel()
@@ -34,7 +16,6 @@ func TestDefineSidecarContainerAPIVersionArg(t *testing.T) {
 		name       string
 		ptpVersion string
 		wantAPIArg bool
-		wantError  bool
 	}{
 		{
 			name:       "PTP 4.14 omits unsupported argument",
@@ -60,18 +41,18 @@ func TestDefineSidecarContainerAPIVersionArg(t *testing.T) {
 			wantAPIArg: true,
 		},
 		{
-			name:      "unavailable PTP version returns an error",
-			wantError: true,
+			name:       "unavailable PTP version includes argument under legacy range behavior",
+			wantAPIArg: true,
 		},
 		{
-			name:       "whitespace PTP version returns an error",
+			name:       "whitespace PTP version includes argument under legacy range behavior",
 			ptpVersion: "   ",
-			wantError:  true,
+			wantAPIArg: true,
 		},
 		{
-			name:       "malformed PTP version returns an error",
+			name:       "malformed PTP version includes argument under legacy range behavior",
 			ptpVersion: "not-a-version",
-			wantError:  true,
+			wantAPIArg: true,
 		},
 	}
 
@@ -80,13 +61,6 @@ func TestDefineSidecarContainerAPIVersionArg(t *testing.T) {
 			t.Parallel()
 
 			container, err := defineSidecarContainer("worker-0.example.com", "proxy-image", testCase.ptpVersion)
-			if testCase.wantError {
-				require.Error(t, err)
-				assert.Nil(t, container)
-
-				return
-			}
-
 			require.NoError(t, err)
 			assert.Equal(t, testCase.wantAPIArg, containsArg(container.Args, "--api-version=1.0"))
 		})

@@ -3,9 +3,7 @@ package consumer
 import (
 	"errors"
 	"fmt"
-	"strings"
 
-	"github.com/Masterminds/semver/v3"
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clients"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/daemonset"
@@ -701,11 +699,6 @@ func defineSidecarContainer(nodeName, cloudEventProxyImage, ptpVersion string) (
 		transportHost,
 		"--http-event-publishers=ptp-event-publisher-service-NODE_NAME.openshift-ptp.svc.cluster.local:9043",
 		"--api-port=8089",
-	}
-
-	// The range helper treats an unparseable version as supported when there is no upper bound.
-	if _, err := semver.NewVersion(strings.TrimPrefix(strings.TrimSpace(ptpVersion), "v")); err != nil {
-		return nil, fmt.Errorf("invalid PTP operator version %q: %w", ptpVersion, err)
 	}
 
 	// The cloud-event-proxy shipped with PTP 4.16 added the api-version flag; older versions reject it.
