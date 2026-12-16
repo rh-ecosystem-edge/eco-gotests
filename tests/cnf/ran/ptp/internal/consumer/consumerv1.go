@@ -3,7 +3,9 @@ package consumer
 import (
 	"errors"
 	"fmt"
+	"strings"
 
+	"github.com/Masterminds/semver/v3"
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clients"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/daemonset"
@@ -251,7 +253,8 @@ func createV1ConsumerDeploymentOnNode(client *clients.Settings, nodeName string,
 		return err
 	}
 
-	sidecarContainer, err := defineSidecarContainer(nodeName, images.cloudEventProxy, RANConfig.Spoke1OCPVersion)
+	sidecarContainer, err := defineSidecarContainer(
+		nodeName, images.cloudEventProxy, RANConfig.Spoke1OperatorVersions[ranparam.PTP])
 	if err != nil {
 		return err
 	}
@@ -672,7 +675,7 @@ func defineConsumerContainer(nodeName string) (*corev1.Container, error) {
 
 // defineSidecarContainer creates the cloud-event-sidecar container. It uses the definition from
 // https://github.com/redhat-cne/cloud-event-proxy/blob/release-4.18/examples/manifests/consumer.yaml.
-func defineSidecarContainer(nodeName, cloudEventProxyImage, ocpVersion string) (*corev1.Container, error) {
+func defineSidecarContainer(nodeName, cloudEventProxyImage, ptpVersion string) (*corev1.Container, error) {
 	container, err := pod.NewContainerBuilder(
 		"cloud-event-sidecar", cloudEventProxyImage, []string{"cloud-event-proxy"}).
 		WithImagePullPolicy(corev1.PullAlways).
@@ -700,10 +703,15 @@ func defineSidecarContainer(nodeName, cloudEventProxyImage, ocpVersion string) (
 		"--api-port=8089",
 	}
 
-	// cloud-event-proxy added the api-version flag in OCP 4.16. Older versions reject it at startup.
-	supportsAPIVersionArg, err := version.IsVersionStringInRange(ocpVersion, "4.16.0-0", "")
+	// The range helper treats an unparseable version as supported when there is no upper bound.
+	if _, err := semver.NewVersion(strings.TrimPrefix(strings.TrimSpace(ptpVersion), "v")); err != nil {
+		return nil, fmt.Errorf("invalid PTP operator version %q: %w", ptpVersion, err)
+	}
+
+	// The cloud-event-proxy shipped with PTP 4.16 added the api-version flag; older versions reject it.
+	supportsAPIVersionArg, err := version.IsVersionStringInRange(ptpVersion, "4.16.0-0", "")
 	if err != nil {
-		return nil, fmt.Errorf("failed to check whether OCP version supports the sidecar api-version argument: %w", err)
+		return nil, fmt.Errorf("failed to check whether PTP version supports the sidecar api-version argument: %w", err)
 	}
 
 	if supportsAPIVersionArg {
