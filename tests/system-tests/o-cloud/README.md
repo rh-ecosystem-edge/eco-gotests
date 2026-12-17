@@ -33,7 +33,7 @@
 | `ECO_OCLOUD_INVENTORY_POOL_NAMESPACE` | _(empty)_ | Namespace of the inventory pool |
 | `ECO_OCLOUD_BMH_SPOKE1` | _(empty)_ | BareMetalHost resource name for spoke 1 |
 | `ECO_OCLOUD_BMH_SPOKE2` | _(empty)_ | BareMetalHost resource name for spoke 2 |
-| `ECO_OCLOUD_TEMPLATE_NAME` | _(empty)_ | Base name of the referenced ClusterTemplate |
+| `ECO_OCLOUD_TEMPLATE_NAME` | _(empty)_ | `namespace~name` reference used as ProvisioningRequest `spec.templateName` for SNO provisioning. All SNO template versions use this reference. |
 | `ECO_OCLOUD_TEMPLATE_VERSION_AI_SUCCESS` | _(empty)_ | ClusterTemplate version for successful AI-based SNO provisioning |
 | `ECO_OCLOUD_TEMPLATE_VERSION_AI_FAILURE` | _(empty)_ | ClusterTemplate version for failing AI-based SNO provisioning |
 | `ECO_OCLOUD_TEMPLATE_VERSION_SIMULTANEOUS_1` | _(empty)_ | First ClusterTemplate version for multi-cluster provisioning |
@@ -42,6 +42,7 @@
 | `ECO_OCLOUD_TEMPLATE_VERSION_IBI_FAILURE` | _(empty)_ | ClusterTemplate version for failing IBI-based SNO provisioning |
 | `ECO_OCLOUD_TEMPLATE_VERSION_DAY2` | _(empty)_ | ClusterTemplate version for Day 2 operations |
 | `ECO_OCLOUD_TEMPLATE_VERSION_SEED` | _(empty)_ | ClusterTemplate version for IBI seed cluster provisioning |
+| `ECO_OCLOUD_TEMPLATE_NAME_MNO_UPGRADE` | _(empty)_ | Required `namespace~name` reference for the target ClusterTemplate of an MNO upgrade |
 | `ECO_OCLOUD_TEMPLATE_VERSION_MNO_UPGRADE` | _(empty)_ | ClusterTemplate version used to trigger an MNO upgrade |
 | `ECO_OCLOUD_MNO_UPGRADE_TARGET_VERSION` | _(empty)_ | Expected spoke OpenShift version after the MNO upgrade |
 | `ECO_OCLOUD_MNO_UPGRADE_TARGET_IMAGE` | _(empty)_ | Optional payload image pull spec written to PR upgradeParameters |

@@ -39,8 +39,8 @@ On the hub (the ACM hub that owns the O-Cloud Manager; see the operator's
 - An identity the suite can authenticate with (OAuth client credentials, or a bearer token).
 - The hardware inventory: `Location`, `OCloudSite`, `ResourcePool`, `BareMetalHost`, and
   `HardwareProfile` resources ([server onboarding](https://github.com/openshift-kni/oran-o2ims/blob/main/docs/user-guide/server-onboarding.md)).
-- The ClusterTemplate family the suite refers to: `<template-name>.<affix>-v1` through
-  `<template-name>.<affix>-v20`, in namespace `<template-name>-<affix>` (see
+- The ClusterTemplate family the suite uses, from `<ct-name>.<affix>-v1` through
+  `<ct-name>.<affix>-v20`, in the namespace specified by the ProvisioningRequest's `spec.templateName` (see
   [Known limitations](#known-limitations-when-running-outside-the-vendor-lab)).
 - For the alarms and notification specs: a mock SMO server (deployment `oran-smo-server`)
   in `ECO_CNF_RAN_MOCK_SMO_NAMESPACE`, exposed at
@@ -67,7 +67,7 @@ suite README, under
 | `ECO_CNF_RAN_O2IMS_TOKEN` | Token mode | Bearer token for the O2IMS API. Used when OAuth client credentials are not set. |
 | `ECO_CNF_RAN_O2IMS_OAUTH_CLIENT_ID` / `_SECRET` | OAuth mode | Client-credentials client for the O2IMS API. |
 | `ECO_CNF_RAN_O2IMS_CLIENT_CERT_SECRET` / `_NAMESPACE` | OAuth mode | Secret with the mTLS client certificate (`tls.crt`, `tls.key`, optional `ca.crt`). |
-| `ECO_CNF_RAN_CLUSTER_TEMPLATE_AFFIX` | Template specs | Affix in `<template-name>.<affix>-vN` names and the `<template-name>-<affix>` namespace. |
+| `ECO_CNF_RAN_CLUSTER_TEMPLATE_AFFIX` | Template specs | Affix in `<affix>-vN` versions and `<ct-name>.<affix>-vN` ClusterTemplate names. The namespace comes from `spec.templateName`. |
 | `ECO_CNF_RAN_PROVISIONING_REQUEST_URL` / `_PATH` | Template specs | Site-config ProvisioningRequest YAML. The URL form must be `https`. |
 | `ECO_CNF_RAN_MOCK_SMO_NAMESPACE` / `_SUBDOMAIN` | Alarms/notifications | Location of the externally deployed mock SMO. |
 
@@ -276,9 +276,12 @@ The same inputs, by hand, on top of the hub exports in
    for fulfillment. Mint a fresh token before each phase rather than reusing one across
    phases. The `oran.env` that `ocloud qe env` writes does this on every `source`.
 
-3. **ProvisioningRequest template** (template specs only). The suite overrides
-   `metadata.name` and `templateVersion` per test case. `templateName` and
-   `templateParameters` come from this file.
+3. **ProvisioningRequest template** (template specs only). The site-config YAML must use
+   `templateName: <ct-namespace>~<ct-name>` under `spec`, for example
+   `templateName: sno-ran-du-v4-22-15~sno-ran-du`. The suite reads `templateName` and
+   `templateParameters` from this file and overrides only `metadata.name` and `templateVersion`
+   when loading it. The affix determines the `<affix>-vN` version and the
+   `<ct-name>.<affix>-vN` ClusterTemplate resource name.
 
    ```bash
    export ECO_CNF_RAN_CLUSTER_TEMPLATE_AFFIX=<affix>

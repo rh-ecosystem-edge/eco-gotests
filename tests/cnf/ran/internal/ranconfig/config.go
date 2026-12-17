@@ -75,8 +75,8 @@ type RANConfig struct {
 	// O2IMSMustGatherImage is the image to use for O2IMS must-gather on the hub cluster.
 	O2IMSMustGatherImage string `yaml:"o2imsMustGatherImage" envconfig:"ECO_CNF_RAN_O2IMS_MUST_GATHER_IMAGE"`
 
-	// ClusterTemplateAffix is the version-dependent affix used for naming ClusterTemplates and other O-RAN
-	// resources.
+	// ClusterTemplateAffix prefixes ClusterTemplate versions and appears in their resource names. The template
+	// namespace comes from spec.templateName in the site-config ProvisioningRequest YAML.
 	ClusterTemplateAffix string `envconfig:"ECO_CNF_RAN_CLUSTER_TEMPLATE_AFFIX"`
 }
 
@@ -137,9 +137,9 @@ type Spoke1Config struct {
 	Spoke1Name string `envconfig:"ECO_CNF_RAN_SPOKE1_NAME"`
 	// OranProvisioningRequestURL is a raw HTTPS URL to a site-config ProvisioningRequest YAML for the O-RAN
 	// suite (preferred for Jenkins/container runs). Takes precedence over OranProvisioningRequestPath. The
-	// suite loads the YAML and uses it as the basis for ProvisioningRequest creation (overriding metadata.name
-	// and templateVersion per test case). Named distinctly from IBIPreinstallConfig.ClusterInstanceURL to avoid
-	// an ambiguous promoted field on RANConfig.
+	// suite takes the namespace~name reference from spec.templateName and overrides metadata.name and templateVersion
+	// per test case. Named distinctly from IBIPreinstallConfig.ClusterInstanceURL to avoid an ambiguous promoted
+	// field on RANConfig.
 	OranProvisioningRequestURL string `envconfig:"ECO_CNF_RAN_PROVISIONING_REQUEST_URL"`
 	// OranProvisioningRequestPath is an optional local path to a site-config ProvisioningRequest YAML. Used
 	// when URL is unset (e.g. a one-time local smoke test). Same loading behavior as the URL input.

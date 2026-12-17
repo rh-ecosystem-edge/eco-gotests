@@ -205,9 +205,12 @@ func verifyBMHAllocatedNodeLabel(allocatedNode *oran.AllocatedNodeBuilder) error
 // expectedHwProfilesByGroup returns a map of nodeGroupData name (and role) to HardwareProfile name from the PR's
 // ClusterTemplate.
 func expectedHwProfilesByGroup(prBuilder *oran.ProvisioningRequestBuilder) (map[string]string, error) {
-	clusterTemplateName := fmt.Sprintf("%s.%s",
-		prBuilder.Object.Spec.TemplateName, prBuilder.Object.Spec.TemplateVersion)
-	clusterTemplateNamespace := prBuilder.Object.Spec.TemplateName + "-" + RANConfig.ClusterTemplateAffix
+	clusterTemplateNamespace, clusterTemplateBaseName, err := SplitClusterTemplateName(prBuilder.Object.Spec.TemplateName)
+	if err != nil {
+		return nil, err
+	}
+
+	clusterTemplateName := clusterTemplateBaseName + "." + prBuilder.Object.Spec.TemplateVersion
 
 	clusterTemplate, err := oran.PullClusterTemplate(HubAPIClient, clusterTemplateName, clusterTemplateNamespace)
 	if err != nil {
@@ -249,9 +252,12 @@ func expectedHwProfilesByGroup(prBuilder *oran.ProvisioningRequestBuilder) (map[
 
 // NodeGroupRolesByName maps ClusterTemplate nodeGroupData names to roles for AllocatedNode GroupName resolution.
 func NodeGroupRolesByName(prBuilder *oran.ProvisioningRequestBuilder) (map[string]string, error) {
-	clusterTemplateName := fmt.Sprintf("%s.%s",
-		prBuilder.Object.Spec.TemplateName, prBuilder.Object.Spec.TemplateVersion)
-	clusterTemplateNamespace := prBuilder.Object.Spec.TemplateName + "-" + RANConfig.ClusterTemplateAffix
+	clusterTemplateNamespace, clusterTemplateBaseName, err := SplitClusterTemplateName(prBuilder.Object.Spec.TemplateName)
+	if err != nil {
+		return nil, err
+	}
+
+	clusterTemplateName := clusterTemplateBaseName + "." + prBuilder.Object.Spec.TemplateVersion
 
 	clusterTemplate, err := oran.PullClusterTemplate(HubAPIClient, clusterTemplateName, clusterTemplateNamespace)
 	if err != nil {

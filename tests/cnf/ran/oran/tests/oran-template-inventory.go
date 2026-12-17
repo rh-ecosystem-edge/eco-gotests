@@ -71,7 +71,9 @@ var _ = Describe("ORAN Template Inventory", Label(tsparams.LabelPreProvision, ts
 		clusterTemplateBaseName, err := helper.GetClusterTemplateName()
 		Expect(err).ToNot(HaveOccurred(), "Failed to resolve ClusterTemplate name")
 
-		clusterTemplateNamespace := clusterTemplateBaseName + "-" + RANConfig.ClusterTemplateAffix
+		clusterTemplateNamespace, err := helper.GetClusterTemplateNamespace()
+		Expect(err).ToNot(HaveOccurred(), "Failed to resolve ClusterTemplate namespace")
+
 		clusterTemplateName := fmt.Sprintf("%s.%s-%s",
 			clusterTemplateBaseName, RANConfig.ClusterTemplateAffix, tsparams.TemplateValid)
 
@@ -79,17 +81,18 @@ var _ = Describe("ORAN Template Inventory", Label(tsparams.LabelPreProvision, ts
 		Expect(err).ToNot(HaveOccurred(),
 			"Failed to pull ClusterTemplate %s from namespace %s", clusterTemplateName, clusterTemplateNamespace)
 
-		chosenClusterTemplateName := chosenClusterTemplate.Definition.Spec.Name
+		qualifiedName := chosenClusterTemplate.Definition.Namespace + "~" + chosenClusterTemplate.Definition.Spec.Name
 		chosenClusterTemplateVersion := chosenClusterTemplate.Definition.Spec.Version
 
 		By("verifying the ManagedInfrastructureTemplate exists from the API")
 
-		_, err = artifactsClient.GetManagedInfrastructureTemplate(clusterTemplateName)
-		Expect(err).ToNot(HaveOccurred(), "Failed to get ManagedInfrastructureTemplate %s", clusterTemplateName)
+		templateID := chosenClusterTemplate.Definition.Namespace + "~" + chosenClusterTemplate.Definition.Name
+		_, err = artifactsClient.GetManagedInfrastructureTemplate(templateID)
+		Expect(err).ToNot(HaveOccurred(), "Failed to get ManagedInfrastructureTemplate %s", templateID)
 
 		By("filtering ManagedInfrastructureTemplates by name and version")
 
-		nameFilter := filter.Equals("name", chosenClusterTemplateName)
+		nameFilter := filter.Equals("name", qualifiedName)
 		versionFilter := filter.Equals("version", chosenClusterTemplateVersion)
 		combinedFilter := filter.And(nameFilter, versionFilter)
 
@@ -111,7 +114,9 @@ var _ = Describe("ORAN Template Inventory", Label(tsparams.LabelPreProvision, ts
 		clusterTemplateBaseName, err := helper.GetClusterTemplateName()
 		Expect(err).ToNot(HaveOccurred(), "Failed to resolve ClusterTemplate name")
 
-		clusterTemplateNamespace := clusterTemplateBaseName + "-" + RANConfig.ClusterTemplateAffix
+		clusterTemplateNamespace, err := helper.GetClusterTemplateNamespace()
+		Expect(err).ToNot(HaveOccurred(), "Failed to resolve ClusterTemplate namespace")
+
 		clusterTemplateName := fmt.Sprintf("%s.%s-%s",
 			clusterTemplateBaseName, RANConfig.ClusterTemplateAffix, tsparams.TemplateValid)
 
@@ -121,8 +126,9 @@ var _ = Describe("ORAN Template Inventory", Label(tsparams.LabelPreProvision, ts
 
 		By("retrieving ManagedInfrastructureTemplate defaults")
 
-		managedTemplateDefaults, err := artifactsClient.GetManagedInfrastructureTemplateDefaults(clusterTemplateName)
-		Expect(err).ToNot(HaveOccurred(), "Failed to retrieve ManagedInfrastructureTemplate defaults")
+		templateID := chosenClusterTemplate.Definition.Namespace + "~" + chosenClusterTemplate.Definition.Name
+		managedTemplateDefaults, err := artifactsClient.GetManagedInfrastructureTemplateDefaults(templateID)
+		Expect(err).ToNot(HaveOccurred(), "Failed to retrieve ManagedInfrastructureTemplate defaults for %s", templateID)
 		Expect(managedTemplateDefaults).ToNot(BeNil(),
 			"ManagedInfrastructureTemplate defaults should not be nil")
 
@@ -189,7 +195,8 @@ var _ = Describe("ORAN Template Inventory", Label(tsparams.LabelPreProvision, ts
 func managedInfrastructureTemplateMatchesClusterTemplate(
 	managedInfrastructureTemplate oranapi.ManagedInfrastructureTemplate,
 	clusterTemplate *oran.ClusterTemplateBuilder) bool {
-	if managedInfrastructureTemplate.Name != clusterTemplate.Definition.Spec.Name ||
+	qualifiedName := clusterTemplate.Definition.Namespace + "~" + clusterTemplate.Definition.Spec.Name
+	if managedInfrastructureTemplate.Name != qualifiedName ||
 		managedInfrastructureTemplate.Version != clusterTemplate.Definition.Spec.Version ||
 		managedInfrastructureTemplate.Description != clusterTemplate.Definition.Spec.Description ||
 		managedInfrastructureTemplate.ArtifactResourceId.String() != clusterTemplate.Definition.Spec.TemplateID {
