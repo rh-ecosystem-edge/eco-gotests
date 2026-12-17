@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	"github.com/kelseyhightower/envconfig"
 	"gopkg.in/yaml.v2"
@@ -33,8 +34,20 @@ type Config struct {
 	LabelsToRemove []string `yaml:"rdscoreupdate_labels_to_remove" envconfig:"ECO_RDSCORE_UPDATE_LABELS_TO_REMOVE"`
 	// Upgrades describes the ClusterGroupUpgrades for the workflow.
 	Upgrades []Upgrade `yaml:"rdscoreupdate_upgrades" ignored:"true"`
+	//nolint:lll // Keep the environment variable name consistent with the suite prefix.
+	RebootCaptureTimeoutMinutes int `yaml:"rdscoreupdate_reboot_capture_timeout_minutes" envconfig:"ECO_RDSCORE_UPDATE_REBOOT_CAPTURE_TIMEOUT_MINUTES"`
 	// ImageCacheMonitoring controls optional spoke-node image observations.
 	ImageCacheMonitoring `yaml:"rdscoreupdate_image_cache_monitoring"`
+}
+
+// RebootCaptureTimeout returns the configured per-node reboot collection limit.
+// A zero value uses the default so custom configuration files remain backwards compatible.
+func (cfg *Config) RebootCaptureTimeout() time.Duration {
+	if cfg.RebootCaptureTimeoutMinutes == 0 {
+		return 15 * time.Minute
+	}
+
+	return time.Duration(cfg.RebootCaptureTimeoutMinutes) * time.Minute
 }
 
 // ImageCacheMonitoring configures image inventory collection during the update.

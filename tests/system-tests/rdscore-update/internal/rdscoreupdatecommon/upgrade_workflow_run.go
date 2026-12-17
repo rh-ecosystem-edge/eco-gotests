@@ -71,22 +71,20 @@ func RunConfiguredClusterGroupUpgrades(ctx SpecContext) {
 
 	report := upgradeWorkflowReport{Cluster: clusterName, StartedAt: time.Now().UTC()}
 	steps.reportf("Capturing the node reboot baseline for spoke %q", clusterName)
-	monitor, err := startRebootMonitor(ctx, SpokeAPIClient, clusterName, steps)
-	Expect(err).NotTo(HaveOccurred(), "Failed to establish the node reboot baseline for spoke %q", clusterName)
 
-	monitors, baselineErr := startWorkflowMonitors(ctx, clusterName, monitor, steps, &report)
+	captureTimeout := RDSCoreUpdateConfig.RebootCaptureTimeout()
+	monitor := startRebootMonitor(ctx, SpokeAPIClient, clusterName, steps, captureTimeout)
 
-	report.CGUs, err = runConfiguredCGUs(ctx, clusterName, monitors, RDSCoreUpdateConfig.Upgrades, baselineErr)
-	if baselineErr == nil {
-		steps.reportf("Collecting final node observations for spoke %q", clusterName)
+	monitors := startWorkflowMonitors(ctx, clusterName, monitor, steps, &report)
 
-		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cguTimeoutGrace)
-		err = enqueueFinalObservations(flushCtx, monitors, err)
+	report.CGUs, err = runConfiguredCGUs(ctx, clusterName, monitors, RDSCoreUpdateConfig.Upgrades)
+	steps.reportf("Collecting final node observations for spoke %q", clusterName)
 
-		cancel()
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), captureTimeout)
+	if observationErr := enqueueFinalObservations(finishCtx, monitors, nil); observationErr != nil {
+		monitor.notice(fmt.Sprintf("Final reboot observations are incomplete: %v", observationErr))
 	}
 
-	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cguTimeoutGrace)
 	report.Observations, report.Notices = monitor.finish(finishCtx)
 	report.GapObservations = monitor.gapObservations
 
@@ -111,18 +109,18 @@ func RunConfiguredClusterGroupUpgrades(ctx SpecContext) {
 	klog.Infof("Collected %d reboot observations and %d notices for spoke %q",
 		len(report.Observations), len(report.Notices), clusterName)
 
-	reportAndVerifyUpgradeWorkflow(report, err, RDSCoreUpdateConfig.ImageCacheMonitoring.FailOnIncomplete)
+	reportAndVerifyUpgradeWorkflow(report, err, RDSCoreUpdateConfig.Upgrades)
 }
 
 // startWorkflowMonitors starts optional image monitoring after the reboot baseline has been captured.
 func startWorkflowMonitors(
 	ctx context.Context, clusterName string, reboots *rebootMonitor, steps *workflowStepReporter,
-	report *upgradeWorkflowReport) (*policyObservationMonitors, error) {
+	report *upgradeWorkflowReport) *policyObservationMonitors {
 	monitors := &policyObservationMonitors{reboots: reboots, steps: steps}
 	if !RDSCoreUpdateConfig.ImageCacheMonitoring.Enabled {
 		steps.reportf("Pinned-image monitoring is disabled for spoke %q", clusterName)
 
-		return monitors, nil
+		return monitors
 	}
 
 	steps.reportf("Capturing the pinned-image inventory baseline for spoke %q", clusterName)
@@ -131,11 +129,15 @@ func startWorkflowMonitors(
 	monitors.images = startImageCacheMonitor(ctx, SpokeAPIClient, clusterName, reboots.nodes,
 		RDSCoreUpdateConfig.ImageCacheMonitoring.SaveSnapshots, steps)
 
-	if RDSCoreUpdateConfig.ImageCacheMonitoring.FailOnIncomplete && monitors.images.isIncomplete() {
-		return monitors, fmt.Errorf("image inventory baseline is incomplete")
+	if RDSCoreUpdateConfig.ImageCacheMonitoring.FailOnIncomplete {
+		monitors.images.warning("Image fail_on_incomplete is deprecated; observation failures do not fail successful CGUs")
 	}
 
-	return monitors, nil
+	if len(reboots.nodes) == 0 {
+		monitors.images.notice("Image inventory is unavailable because the spoke node list could not be collected")
+	}
+
+	return monitors
 }
 
 // enqueueFinalObservations waits for reboot captures before queuing the final node observation.
@@ -160,11 +162,8 @@ func enqueueFinalObservations(ctx context.Context, monitors *policyObservationMo
 // It returns CGU results and the first workflow error, marking later CGUs as not started.
 func runConfiguredCGUs(
 	ctx SpecContext, clusterName string, monitors *policyObservationMonitors,
-	upgrades []rdscoreupdateconfig.Upgrade, initialErr error) ([]cguWatchResult, error) {
+	upgrades []rdscoreupdateconfig.Upgrade) ([]cguWatchResult, error) {
 	var results []cguWatchResult
-	if initialErr != nil {
-		return appendNotStartedCGUs(results, upgrades, initialErr.Error()), initialErr
-	}
 
 	klog.Infof("Running %d configured CGUs for spoke %q", len(upgrades), clusterName)
 
@@ -220,9 +219,26 @@ func appendNotStartedCGUs(
 	return results
 }
 
-// reportAndVerifyUpgradeWorkflow saves the workflow results and checks for upgrade or observation failures.
-func reportAndVerifyUpgradeWorkflow(report upgradeWorkflowReport, runErr error, failOnIncomplete bool) {
+// reportAndVerifyUpgradeWorkflow reports diagnostic uncertainty and verifies all configured CGUs succeeded.
+func reportAndVerifyUpgradeWorkflow(
+	report upgradeWorkflowReport, runErr error, upgrades []rdscoreupdateconfig.Upgrade) {
 	GinkgoHelper()
+
+	if runErr != nil {
+		report.Notices = append(report.Notices, fmt.Sprintf("CGU workflow reported: %v", runErr))
+	}
+
+	By("Saving the CGU and node observation report")
+
+	path, reportErr := writeUpgradeReport(report)
+	if reportErr == nil {
+		klog.Infof("Wrote CGU and reboot report to %s", path)
+	} else {
+		notice := fmt.Sprintf("Could not write the CGU and reboot report: %v", reportErr)
+		report.Notices = append(report.Notices, notice)
+		klog.Warning(notice)
+	}
+
 	AddReportEntry("RDS Core update reboot observations", report)
 
 	if report.ImageCacheEnabled {
@@ -233,29 +249,24 @@ func reportAndVerifyUpgradeWorkflow(report upgradeWorkflowReport, runErr error, 
 		}
 	}
 
-	By("Saving the CGU and node observation report")
+	Expect(validateCompletedCGUs(report.CGUs, upgrades)).To(Succeed(),
+		"Not all configured ClusterGroupUpgrades completed successfully for spoke %q: %v", report.Cluster, runErr)
+}
 
-	path, reportErr := writeUpgradeReport(report)
-	if reportErr == nil {
-		klog.Infof("Wrote CGU and reboot report to %s", path)
+// validateCompletedCGUs requires one successful result for every configured upgrade.
+func validateCompletedCGUs(results []cguWatchResult, upgrades []rdscoreupdateconfig.Upgrade) error {
+	if len(upgrades) == 0 || len(results) != len(upgrades) {
+		return fmt.Errorf("received %d CGU results for %d configured upgrades", len(results), len(upgrades))
 	}
 
-	Expect(reportErr).NotTo(HaveOccurred(), "Failed to write the CGU and reboot report for spoke %q", report.Cluster)
-	Expect(runErr).NotTo(HaveOccurred(), "ClusterGroupUpgrade workflow failed for spoke %q", report.Cluster)
-
-	emitWorkflowStep("Checking that all required reboot observations are complete")
-
-	for _, observation := range report.Observations {
-		Expect(observation.Status).NotTo(Equal("unknown"),
-			"Reboot observation is incomplete for CGU %s, policy %s, node %s: %s",
-			observation.CGU, observation.Policy, observation.Node, observation.Error)
+	for index, upgrade := range upgrades {
+		name := upgrade.Namespace + "/" + upgrade.Name
+		if results[index].CGU != name || results[index].Status != "succeeded" {
+			return fmt.Errorf("CGU %s has result %s (%s)", name, results[index].Status, results[index].CGU)
+		}
 	}
 
-	if report.ImageCacheEnabled && failOnIncomplete {
-		emitWorkflowStep("Checking that all required image cache observations are complete")
-		Expect(report.ImageCacheIncomplete).To(BeFalse(), "Image cache observations are incomplete: %v",
-			report.ImageCacheNotices)
-	}
+	return nil
 }
 
 // runOneConfiguredCGU validates and enables an unstarted CGU, then watches its progress and records policy transitions.

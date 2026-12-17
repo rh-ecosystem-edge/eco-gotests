@@ -107,6 +107,191 @@ func TestCGUWatchStartsFromCollectionVersion(t *testing.T) {
 	require.Equal(t, "failed", result.Status)
 }
 
+// TestCGUWatchResumesFromBookmark verifies a closed watch keeps its processed cursor and does not invent a gap.
+func TestCGUWatchResumesFromBookmark(t *testing.T) {
+	current := testValidatedCGU()
+	current.ResourceVersion = "object-version"
+	fake := testCGUWatchClient(t, current, "new-list-version")
+	resource := fake.Resource(cguv1alpha1.SchemeGroupVersion.WithResource("clustergroupupgrades")).
+		Namespace(current.Namespace)
+	first, resumed := watch.NewRaceFreeFake(), watch.NewRaceFreeFake()
+	restrictions := make(chan clienttesting.WatchRestrictions, 1)
+	fake.PrependWatchReactor("clustergroupupgrades", testWatchReactor(restrictions, resumed))
+
+	monitor := &rebootMonitor{events: make(chan rebootEvent, 4)}
+	tracker := &policyTracker{key: "default/upgrade", cluster: "spoke", uid: current.UID,
+		policies: current.Spec.ManagedPolicies, reported: make(map[string]bool), monitor: monitor,
+		lastObjectVersion: current.ResourceVersion}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	results := make(chan cguWatchResult, 1)
+	go func() {
+		results <- followCGUWithRetry(ctx, resource, current.Name,
+			metav1.ListOptions{ResourceVersion: "old-version"}, first, tracker, time.Millisecond)
+	}()
+
+	bookmark := &unstructured.Unstructured{}
+	bookmark.SetResourceVersion("bookmark-version")
+	first.Action(watch.Bookmark, bookmark)
+	first.Stop()
+
+	started := awaitTestResult(t, ctx, restrictions, "resumed watch")
+	require.Equal(t, "bookmark-version", started.ResourceVersion)
+	require.Equal(t, "metadata.name=upgrade", started.Fields.String())
+
+	finished := current.DeepCopy()
+	finished.ResourceVersion = "finished-version"
+	finished.Status.Status.CompletedAt = metav1.Now()
+	finished.Status.Conditions = []metav1.Condition{{Type: "Succeeded", Status: metav1.ConditionTrue}}
+	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(finished)
+	require.NoError(t, err)
+	resumed.Modify(&unstructured.Unstructured{Object: object})
+
+	require.Equal(t, "succeeded", awaitTestResult(t, ctx, results, "CGU completion").Status)
+	require.False(t, tracker.observationGap)
+
+	for len(monitor.events) > 0 {
+		require.NotEqual(t, "gap", requireTestEvent(t, monitor.events).transition.Status)
+	}
+}
+
+// TestReplayedPolicyBoundaryRemainsUncertain verifies a recovered event does not imply a timely node capture.
+func TestReplayedPolicyBoundaryRemainsUncertain(t *testing.T) {
+	index := 1
+	current := testValidatedCGU()
+	current.ResourceVersion = "catch-up-version"
+	current.Spec.ManagedPolicies = []string{"policy-a", "policy-b"}
+	current.Status.ManagedPoliciesForUpgrade = []cguv1alpha1.ManagedPolicyForUpgrade{
+		{Name: "policy-a"}, {Name: "policy-b"},
+	}
+	current.Status.Status.CurrentBatchRemediationProgress = map[string]*cguv1alpha1.ClusterRemediationProgress{
+		"spoke": {State: cguv1alpha1.InProgress, PolicyIndex: &index},
+	}
+
+	monitor := &rebootMonitor{events: make(chan rebootEvent, 4)}
+	tracker := &policyTracker{key: "default/upgrade", cluster: "spoke", uid: current.UID,
+		policies: current.Spec.ManagedPolicies, reported: make(map[string]bool), monitor: monitor,
+		active: "policy-a", catchingUp: true, catchUpVersion: current.ResourceVersion}
+	options := metav1.ListOptions{ResourceVersion: "previous-version"}
+	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(current)
+	require.NoError(t, err)
+
+	_, action := tracker.handleCGUWatchEvent(watch.Event{Type: watch.Modified,
+		Object: &unstructured.Unstructured{Object: object}}, true, &options)
+	require.Equal(t, cguWatchContinue, action)
+	transition := requireTestEvent(t, monitor.events).transition
+	require.Equal(t, "policy-a", transition.Policy)
+	require.True(t, transition.Uncertain)
+	require.Contains(t, transition.Reason, "snapshot timing is uncertain")
+	require.False(t, tracker.catchingUp)
+	require.False(t, tracker.observationGap)
+	require.Equal(t, "catch-up-version", options.ResourceVersion)
+}
+
+// TestCGUWatchReplaysPolicyTransition checks reconnect, replay ordering, and uncertain snapshot attribution together.
+func TestCGUWatchReplaysPolicyTransition(t *testing.T) {
+	index := 1
+	current := testValidatedCGU()
+	current.ResourceVersion = "after-disconnect"
+	current.Spec.ManagedPolicies = []string{"policy-a", "policy-b"}
+	current.Status.ManagedPoliciesForUpgrade = []cguv1alpha1.ManagedPolicyForUpgrade{
+		{Name: "policy-a"}, {Name: "policy-b"},
+	}
+	current.Status.Status.CurrentBatchRemediationProgress = map[string]*cguv1alpha1.ClusterRemediationProgress{
+		"spoke": {State: cguv1alpha1.InProgress, PolicyIndex: &index},
+	}
+	fake := testCGUWatchClient(t, current, "list-version")
+	resource := fake.Resource(cguv1alpha1.SchemeGroupVersion.WithResource("clustergroupupgrades")).
+		Namespace(current.Namespace)
+	first, resumed := watch.NewRaceFreeFake(), watch.NewRaceFreeFake()
+	restrictions := make(chan clienttesting.WatchRestrictions, 1)
+	fake.PrependWatchReactor("clustergroupupgrades", testWatchReactor(restrictions, resumed))
+
+	monitor := &rebootMonitor{events: make(chan rebootEvent, 4)}
+	tracker := &policyTracker{key: "default/upgrade", cluster: "spoke", uid: current.UID,
+		policies: current.Spec.ManagedPolicies, reported: make(map[string]bool), monitor: monitor,
+		active: "policy-a", lastObjectVersion: "before-disconnect"}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	results := make(chan cguWatchResult, 1)
+
+	first.Stop()
+	go func() {
+		results <- followCGUWithRetry(ctx, resource, current.Name,
+			metav1.ListOptions{ResourceVersion: "before-disconnect"}, first, tracker, time.Millisecond)
+	}()
+
+	require.Equal(t, "before-disconnect",
+		awaitTestResult(t, ctx, restrictions, "resumed watch").ResourceVersion)
+
+	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(current)
+	require.NoError(t, err)
+	resumed.Modify(&unstructured.Unstructured{Object: object})
+
+	transition := awaitTestResult(t, ctx, monitor.events, "replayed policy transition").transition
+	require.Equal(t, "policy-a", transition.Policy)
+	require.True(t, transition.Uncertain)
+
+	finished := current.DeepCopy()
+	finished.ResourceVersion = "completion"
+	finished.Status.Status.CurrentBatchRemediationProgress["spoke"].State = cguv1alpha1.Completed
+	finished.Status.Status.CompletedAt = metav1.Now()
+	finished.Status.Conditions = []metav1.Condition{{Type: "Succeeded", Status: metav1.ConditionTrue}}
+	object, err = runtime.DefaultUnstructuredConverter.ToUnstructured(finished)
+	require.NoError(t, err)
+	resumed.Modify(&unstructured.Unstructured{Object: object})
+	require.Equal(t, "succeeded", awaitTestResult(t, ctx, results, "CGU completion").Status)
+	require.False(t, tracker.observationGap)
+	require.False(t, requireTestEvent(t, monitor.events).transition.Uncertain)
+}
+
+// TestCGUWatchExpiresOnReconnect checks an HTTP 410 before the watch stream is created.
+func TestCGUWatchExpiresOnReconnect(t *testing.T) {
+	current := testValidatedCGU()
+	fake := testCGUWatchClient(t, current, "fresh-version")
+	resource := fake.Resource(cguv1alpha1.SchemeGroupVersion.WithResource("clustergroupupgrades")).
+		Namespace(current.Namespace)
+	restrictions := make(chan clienttesting.WatchRestrictions, 1)
+	resumed := watch.NewRaceFreeFake()
+	requests := 0
+
+	fake.PrependWatchReactor("clustergroupupgrades", func(action clienttesting.Action) (bool, watch.Interface, error) {
+		requests++
+		if requests == 1 {
+			return true, nil, apierrors.NewResourceExpired("too old")
+		}
+
+		return testWatchReactor(restrictions, resumed)(action)
+	})
+
+	monitor := &rebootMonitor{events: make(chan rebootEvent, 4)}
+	tracker := &policyTracker{key: "default/upgrade", cluster: "spoke", uid: current.UID,
+		policies: current.Spec.ManagedPolicies, reported: make(map[string]bool),
+		monitor: &policyObservationMonitors{reboots: monitor}}
+	options := metav1.ListOptions{ResourceVersion: "old-version"}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	watcher, _, done := resumeCGUWatch(ctx, resource, current.Name, &options, tracker, time.Millisecond)
+	require.False(t, done)
+	require.Nil(t, watcher)
+	require.True(t, tracker.needsRelist)
+	require.Equal(t, "gap", requireTestEvent(t, monitor.events).transition.Status)
+
+	watcher, _, done = resumeCGUWatch(ctx, resource, current.Name, &options, tracker, time.Millisecond)
+	require.False(t, done)
+
+	require.NotNil(t, watcher)
+	defer watcher.Stop()
+
+	require.Equal(t, "fresh-version", awaitTestResult(t, ctx, restrictions, "relisted watch").ResourceVersion)
+}
+
 // TestCGUWatchRecoversExpiredEvent verifies the logged status, relist, and resumed watch boundary.
 func TestCGUWatchRecoversExpiredEvent(t *testing.T) {
 	current := testValidatedCGU()
@@ -182,7 +367,7 @@ func TestCGUWatchRetriesTheList(t *testing.T) {
 
 	tracker := &policyTracker{key: "default/upgrade", cluster: "spoke", uid: current.UID,
 		policies: current.Spec.ManagedPolicies, reported: make(map[string]bool),
-		monitor: &rebootMonitor{events: make(chan rebootEvent, 4)}}
+		monitor: &rebootMonitor{events: make(chan rebootEvent, 4)}, needsRelist: true}
 	options := metav1.ListOptions{ResourceVersion: "678660"}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -242,7 +427,7 @@ func TestCGUWatchRetryRefreshesGapCheckpoint(t *testing.T) {
 	clock.Step(time.Minute)
 
 	tracker := &policyTracker{key: "default/upgrade", cluster: "spoke", uid: current.UID,
-		policies: current.Spec.ManagedPolicies, reported: make(map[string]bool), monitor: monitor}
+		policies: current.Spec.ManagedPolicies, reported: make(map[string]bool), monitor: monitor, needsRelist: true}
 	options := metav1.ListOptions{ResourceVersion: "678660"}
 
 	watcher, _, done := resumeCGUWatch(ctx, resource, current.Name, &options, tracker, time.Millisecond)
@@ -342,7 +527,7 @@ func TestCGUWatchRejectsReplacedCGU(t *testing.T) {
 	resource := fake.Resource(cguv1alpha1.SchemeGroupVersion.WithResource("clustergroupupgrades")).
 		Namespace(current.Namespace)
 	tracker := &policyTracker{key: "default/upgrade", cluster: "spoke", uid: current.UID,
-		policies: current.Spec.ManagedPolicies, reported: make(map[string]bool), monitor: monitor}
+		policies: current.Spec.ManagedPolicies, reported: make(map[string]bool), monitor: monitor, needsRelist: true}
 	options := metav1.ListOptions{ResourceVersion: "678660"}
 
 	watcher, result, done := resumeCGUWatch(ctx, resource, current.Name, &options, tracker, time.Millisecond)
@@ -474,6 +659,17 @@ func TestCGUWatchOnHubReadOnly(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotNil(t, watcher)
+	watcher.Stop()
+
+	monitor := &rebootMonitor{events: make(chan rebootEvent, 4)}
+	tracker := &policyTracker{key: cgu, uid: snapshot.GetUID(), monitor: monitor,
+		lastObjectVersion: snapshot.GetResourceVersion()}
+	options := metav1.ListOptions{ResourceVersion: version}
+	watcher, _, done := resumeCGUWatch(ctx, resource, parts[1], &options, tracker, time.Millisecond)
+	require.False(t, done)
+	require.NotNil(t, watcher)
+	require.Equal(t, version, options.ResourceVersion)
+	require.False(t, tracker.observationGap)
 
 	defer watcher.Stop()
 
@@ -483,7 +679,7 @@ func TestCGUWatchOnHubReadOnly(t *testing.T) {
 	for {
 		select {
 		case <-timer.C:
-			t.Logf("CGU %s: list and watch available from collection resource version %s", cgu, version)
+			t.Logf("CGU %s: watch resumed from collection resource version %s", cgu, version)
 
 			return
 		case <-ctx.Done():

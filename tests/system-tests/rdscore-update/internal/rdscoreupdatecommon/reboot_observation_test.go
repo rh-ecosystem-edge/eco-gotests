@@ -60,6 +60,7 @@ func TestWorkflowReportFormatting(t *testing.T) {
 				RebootsSinceBaselineError: "initial boot rotated", Confidence: "approximate", PolicyObserved: transition},
 		},
 		Notices: []string{"capture incomplete"}, ImageCacheEnabled: true,
+		ImageCacheNotices: []string{"image baseline incomplete"},
 	}
 
 	entry := types.WrapEntryValue(report)
@@ -81,6 +82,7 @@ func TestWorkflowReportFormatting(t *testing.T) {
 	require.Contains(t, formatted, "comparison spans a missed observation")
 	require.Contains(t, formatted, "Since-baseline count unavailable: initial boot rotated")
 	require.Contains(t, formatted, "capture incomplete")
+	require.Contains(t, formatted, "image baseline incomplete")
 
 	encoded, err := json.Marshal(entry)
 	require.NoError(t, err)
@@ -1531,9 +1533,10 @@ func TestCGUAlreadyCompliantAfterRemediation(t *testing.T) {
 func TestCGUAlreadyCompliantAfterWatchGap(t *testing.T) {
 	current := testAlreadyCompliantCGU()
 	current.Spec.ManagedPolicies = []string{"validator"}
-	scheme := runtime.NewScheme()
-	require.NoError(t, cguv1alpha1.AddToScheme(scheme))
-	dynamicClient := dynamicfake.NewSimpleDynamicClient(scheme, current)
+	dynamicClient := testCGUWatchClient(t, current, "935377")
+	dynamicClient.PrependWatchReactor("clustergroupupgrades", func(clienttesting.Action) (bool, watch.Interface, error) {
+		return true, nil, apierrors.NewResourceExpired("too old resource version")
+	})
 	resource := dynamicClient.Resource(cguv1alpha1.SchemeGroupVersion.WithResource("clustergroupupgrades")).
 		Namespace(current.Namespace)
 	monitor := &rebootMonitor{events: make(chan rebootEvent, 2)}
@@ -1548,7 +1551,8 @@ func TestCGUAlreadyCompliantAfterWatchGap(t *testing.T) {
 
 	resultChannel := make(chan cguWatchResult, 1)
 	go func() {
-		resultChannel <- followCGU(ctx, resource, current.Name, metav1.ListOptions{}, watcher, tracker)
+		resultChannel <- followCGUWithRetry(ctx, resource, current.Name,
+			metav1.ListOptions{ResourceVersion: "old"}, watcher, tracker, time.Millisecond)
 	}()
 
 	result := awaitTestResult(t, ctx, resultChannel, "CGU watch result")
@@ -1561,11 +1565,9 @@ func TestCGUAlreadyCompliantAfterWatchGap(t *testing.T) {
 func TestCGUAlreadyCompliantAfterWatchStartFailure(t *testing.T) {
 	current := testAlreadyCompliantCGU()
 	current.Spec.ManagedPolicies = []string{"validator"}
-	scheme := runtime.NewScheme()
-	require.NoError(t, cguv1alpha1.AddToScheme(scheme))
-	dynamicClient := dynamicfake.NewSimpleDynamicClient(scheme, current)
+	dynamicClient := testCGUWatchClient(t, current, "935377")
 	dynamicClient.PrependWatchReactor("clustergroupupgrades", func(clienttesting.Action) (bool, watch.Interface, error) {
-		return true, nil, errors.New("watch unavailable")
+		return true, nil, apierrors.NewResourceExpired("too old resource version")
 	})
 
 	monitor := &rebootMonitor{events: make(chan rebootEvent, 2)}

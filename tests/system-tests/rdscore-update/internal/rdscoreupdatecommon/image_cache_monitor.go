@@ -101,6 +101,15 @@ func (monitor *imageCacheMonitor) notice(message string) {
 	monitor.notices = append(monitor.notices, message)
 }
 
+// warning records a notice that does not indicate missing image evidence.
+func (monitor *imageCacheMonitor) warning(message string) {
+	klog.Warning(message)
+	monitor.mutex.Lock()
+	defer monitor.mutex.Unlock()
+
+	monitor.notices = append(monitor.notices, message)
+}
+
 // isIncomplete reports whether collection or snapshot persistence has produced an incomplete observation.
 func (monitor *imageCacheMonitor) isIncomplete() bool {
 	monitor.mutex.Lock()
@@ -443,6 +452,8 @@ func (monitor *imageCacheMonitor) compareAndRecord(
 			fmt.Errorf("image baseline was unavailable; this snapshot establishes a new baseline"))
 	case comparisonErr != nil:
 		monitor.markUnknown(observation, comparisonErr)
+	case event.Uncertain:
+		monitor.markUnknown(observation, fmt.Errorf("%s", event.Reason))
 	case overlaps:
 		monitor.markUnknown(observation, fmt.Errorf("snapshot overlaps a later policy transition"))
 	case watchGap:
@@ -456,7 +467,7 @@ func (monitor *imageCacheMonitor) compareAndRecord(
 	}
 
 	monitor.baselines[snapshot.Node] = snapshot
-	monitor.gaps[snapshot.Node] = overlaps || watchGap
+	monitor.gaps[snapshot.Node] = overlaps || watchGap || event.Uncertain
 	monitor.saveObservationSnapshot(observation, snapshot)
 }
 

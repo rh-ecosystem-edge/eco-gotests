@@ -101,6 +101,19 @@ func markPolicyObservationGap(monitor policyTransitionMonitor, cgu, reason strin
 	}
 }
 
+// markPolicyObservationGapAt preserves the original interruption time when history is later found to be lost.
+func markPolicyObservationGapAt(monitor policyTransitionMonitor, cgu, reason string, observedAt time.Time) {
+	if timed, ok := monitor.(interface {
+		watchGapAt(string, string, time.Time)
+	}); ok {
+		timed.watchGapAt(cgu, reason, observedAt)
+
+		return
+	}
+
+	markPolicyObservationGap(monitor, cgu, reason)
+}
+
 // requestGapCheckpoint refreshes node diagnostics during a prolonged watch interruption when supported.
 func requestGapCheckpoint(monitor policyTransitionMonitor, cgu string) {
 	if gapMonitor, ok := monitor.(interface{ requestGapCheckpoint(string) }); ok {
@@ -173,7 +186,11 @@ func (monitor *pendingPolicyMonitor) policyStarted(policy string, report func(st
 
 // watchGap buffers or forwards a missed-policy observation.
 func (monitor *pendingPolicyMonitor) watchGap(cgu, reason string) {
-	observedAt := time.Now().UTC()
+	monitor.watchGapAt(cgu, reason, time.Now().UTC())
+}
+
+// watchGapAt buffers a gap while retaining the time at which the watch stopped.
+func (monitor *pendingPolicyMonitor) watchGapAt(cgu, reason string, observedAt time.Time) {
 	transition := policyTransition{CGU: cgu, Policy: "watch-gap", ObservedAt: observedAt, Status: "gap", Reason: reason}
 
 	monitor.dispatch(func(target policyTransitionMonitor) {

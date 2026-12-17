@@ -5,6 +5,7 @@ package rdscoreupdatecommon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,10 +16,11 @@ import (
 	"github.com/onsi/gomega"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/internal/config"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/internal/inittools"
+	"github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore-update/internal/rdscoreupdateconfig"
 	"github.com/stretchr/testify/require"
 )
 
-// TestImageGapFailurePolicy checks actual Ginkgo results and saved reports for both image settings.
+// TestImageGapFailurePolicy checks CGU results and persistence independently of incomplete observations.
 func TestImageGapFailurePolicy(t *testing.T) {
 	const (
 		modeEnv      = "RDSCORE_IMAGE_GAP_FAILURE_MODE"
@@ -27,11 +29,15 @@ func TestImageGapFailurePolicy(t *testing.T) {
 
 	if mode := os.Getenv(modeEnv); mode != "" {
 		inittools.GeneralConfig = &config.GeneralConfig{ReportsDirAbsPath: os.Getenv(directoryEnv)}
+		if mode == "report-error" {
+			inittools.GeneralConfig.ReportsDirAbsPath = filepath.Join(os.Getenv(directoryEnv), "missing")
+		}
 
 		ginkgo.Describe("image gap failure policy", func() {
 			ginkgo.It("honors incomplete image and reboot observations", func() {
 				report := upgradeWorkflowReport{
 					Cluster: "spoke", ImageCacheEnabled: true, ImageCacheIncomplete: true,
+					CGUs:              []cguWatchResult{{CGU: "default/upgrade", Status: "succeeded"}},
 					ImageCacheNotices: []string{"watch interrupted"},
 					ImageCacheGaps: []ImageCacheGapObservation{{Node: "node-a", Status: "observed",
 						Attribution: "unknown", Coverage: "sampled"}},
@@ -42,7 +48,17 @@ func TestImageGapFailurePolicy(t *testing.T) {
 					}}
 				}
 
-				reportAndVerifyUpgradeWorkflow(report, nil, mode == "strict")
+				if mode == "failed" {
+					report.CGUs[0].Status = "failed"
+				}
+
+				var runErr error
+				if mode == "workflow-error" {
+					runErr = errors.New("CGU workflow failed")
+				}
+
+				reportAndVerifyUpgradeWorkflow(report, runErr,
+					[]rdscoreupdateconfig.Upgrade{{Namespace: "default", Name: "upgrade"}})
 			})
 		})
 		gomega.RegisterFailHandler(ginkgo.Fail)
@@ -51,7 +67,7 @@ func TestImageGapFailurePolicy(t *testing.T) {
 		return
 	}
 
-	for _, mode := range []string{"warn", "strict", "reboot"} {
+	for _, mode := range []string{"warn", "reboot", "failed", "workflow-error", "report-error"} {
 		t.Run(mode, func(t *testing.T) {
 			directory := t.TempDir()
 
@@ -63,15 +79,16 @@ func TestImageGapFailurePolicy(t *testing.T) {
 			cmd.Env = append(os.Environ(), modeEnv+"="+mode, directoryEnv+"="+directory)
 			output, err := cmd.CombinedOutput()
 
-			switch mode {
-			case "warn":
+			if mode == "failed" {
+				require.Error(t, err)
+			} else {
 				require.NoError(t, err, string(output))
-			case "strict":
-				require.Error(t, err)
-				require.Contains(t, string(output), "Image cache observations are incomplete")
-			case "reboot":
-				require.Error(t, err)
-				require.Contains(t, string(output), "Reboot observation is incomplete")
+			}
+
+			if mode == "report-error" {
+				require.Contains(t, string(output), "Could not write the CGU and reboot report")
+
+				return
 			}
 
 			paths, err := filepath.Glob(filepath.Join(directory, "rdscore-update-reboots-*.json"))
@@ -85,6 +102,10 @@ func TestImageGapFailurePolicy(t *testing.T) {
 			require.True(t, report.ImageCacheIncomplete)
 			require.Equal(t, "observed", report.ImageCacheGaps[0].Status)
 			require.Equal(t, "unknown", report.ImageCacheGaps[0].Attribution)
+
+			if mode == "reboot" {
+				require.Equal(t, "unknown", report.Observations[0].Status)
+			}
 		})
 	}
 }

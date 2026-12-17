@@ -27,6 +27,14 @@ func (report upgradeWorkflowReport) String() string {
 		}
 	}
 
+	if len(report.ImageCacheNotices) > 0 {
+		output.WriteString("\nImage monitoring notices:\n")
+
+		for _, notice := range report.ImageCacheNotices {
+			fmt.Fprintf(&output, "  - %s\n", notice)
+		}
+	}
+
 	return strings.TrimSuffix(output.String(), "\n")
 }
 

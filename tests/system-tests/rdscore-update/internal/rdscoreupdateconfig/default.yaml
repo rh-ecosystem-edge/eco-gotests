@@ -6,6 +6,7 @@ rdscoreupdate_managed_clusters: []
 rdscoreupdate_labels_to_add: {}
 rdscoreupdate_labels_to_remove: []
 rdscoreupdate_upgrades: []
+rdscoreupdate_reboot_capture_timeout_minutes: 15
 rdscoreupdate_image_cache_monitoring:
   enabled: false
   fail_on_incomplete: false

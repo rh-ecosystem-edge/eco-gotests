@@ -3,7 +3,9 @@ package rdscoreupdateconfig
 import (
 	"fmt"
 	"maps"
+	"math"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/validate/content"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,6 +29,11 @@ func validateConfig(cfg *Config) (err error) {
 		klog.Infof("RDS Core update configuration validated: %d managed clusters, %d CGUs",
 			len(cfg.ManagedClusters), len(cfg.Upgrades))
 	}()
+
+	if cfg.RebootCaptureTimeoutMinutes < 0 ||
+		int64(cfg.RebootCaptureTimeoutMinutes) > math.MaxInt64/int64(time.Minute) {
+		return fmt.Errorf("reboot capture timeout minutes must be non-negative and representable as a duration")
+	}
 
 	if cfg.ClustersAppName != "" {
 		if err := validateSubdomain("clusters application name", cfg.ClustersAppName); err != nil {

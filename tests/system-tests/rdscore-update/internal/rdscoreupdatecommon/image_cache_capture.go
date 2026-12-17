@@ -94,7 +94,7 @@ func captureNodeImagesWithRetry(
 		attempt  int
 	)
 
-	err := wait.PollUntilContextTimeout(ctx, bootRetryInterval, bootCaptureTimeout, true,
+	err := wait.PollUntilContextTimeout(ctx, bootRetryInterval, imageCaptureTimeout, true,
 		func(attemptCtx context.Context) (bool, error) {
 			attempt++
 			requestCtx, cancel := context.WithTimeout(attemptCtx, bootRequestTimeout)

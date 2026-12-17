@@ -18,6 +18,7 @@ type policyTransition struct {
 	ObservedAt time.Time
 	Status     string
 	Reason     string
+	Uncertain  bool
 }
 
 type rebootEvent struct {
@@ -38,6 +39,8 @@ type rebootMonitor struct {
 	events           chan rebootEvent
 	done             chan struct{}
 	cancel           context.CancelFunc
+	activeCapture    context.CancelFunc
+	activeCaptureAt  time.Time
 	results          []RebootObservation
 	mutex            sync.Mutex
 	notices          []string
@@ -54,46 +57,71 @@ type rebootMonitor struct {
 	gapObservations  []RebootGapObservation
 }
 
-// startRebootMonitor captures boot baselines for all spoke nodes and starts a background observation worker.
-// It returns the monitor or an error if nodes cannot be listed or any baseline cannot be captured.
+// startRebootMonitor records available baselines and preserves unavailable ones as unknown observations.
 func startRebootMonitor(
-	ctx context.Context, spoke *clients.Settings, cluster string, steps *workflowStepReporter) (*rebootMonitor, error) {
+	ctx context.Context, spoke *clients.Settings, cluster string, steps *workflowStepReporter,
+	timeout time.Duration) *rebootMonitor {
 	klog.Infof("Listing nodes on spoke %q before capturing reboot baselines", cluster)
 
 	nodes, err := listSpokeNodes(ctx, spoke)
-	if err != nil {
-		return nil, err
-	}
-
-	klog.Infof("Capturing reboot baseline for %d nodes on spoke %q", len(nodes), cluster)
-	initial := captureNodeBoots(ctx, spoke, nodes)
-	baselines := make(map[string]nodeBootSnapshot, len(nodes))
-
-	for _, node := range nodes {
-		result := initial[node.Name]
-		if result.err != nil {
-			return nil, fmt.Errorf("reboot baseline for node %q: %w", node.Name, result.err)
-		}
-
-		klog.Infof("Recorded reboot baseline for node %q on spoke %q: 0 reboots observed since baseline",
-			node.Name, cluster)
-
-		baselines[node.Name] = result.snapshot
-	}
-
 	monitorCtx, monitorCancel := context.WithCancel(ctx)
 	monitor := &rebootMonitor{
-		cluster: cluster, spoke: spoke, steps: steps, nodes: nodes, baselines: baselines,
-		initialBaselines: maps.Clone(baselines),
-		gaps:             make(map[string]bool),
-		events:           make(chan rebootEvent, 4096), done: make(chan struct{}), cancel: monitorCancel,
+		cluster: cluster, spoke: spoke, steps: steps, nodes: nodes, baselines: make(map[string]nodeBootSnapshot),
+		gaps:   make(map[string]bool),
+		events: make(chan rebootEvent, 4096), done: make(chan struct{}), cancel: monitorCancel,
 	}
 
-	go monitor.collect(monitorCtx, captureNodeBoots)
+	if err != nil {
+		monitor.recordBaselineFailure("", fmt.Errorf("listing spoke nodes: %w", err))
+	} else {
+		klog.Infof("Capturing reboot baseline for %d nodes on spoke %q", len(nodes), cluster)
+
+		baselineCtx, cancel := context.WithTimeout(ctx, min(timeout, baselineCaptureTimeout))
+		initial := captureNodeBootsWithTimeout(baselineCtx, spoke, nodes, timeout)
+
+		cancel()
+
+		for _, node := range nodes {
+			result, found := initial[node.Name]
+			if !found {
+				result.err = fmt.Errorf("no reboot baseline result")
+			}
+
+			if result.err != nil {
+				monitor.recordBaselineFailure(node.Name, result.err)
+
+				continue
+			}
+
+			monitor.baselines[node.Name] = result.snapshot
+			klog.Infof("Recorded reboot baseline for node %q on spoke %q", node.Name, cluster)
+		}
+	}
+
+	monitor.initialBaselines = maps.Clone(monitor.baselines)
+	go monitor.collect(monitorCtx, func(
+		ctx context.Context, spoke *clients.Settings, nodes []corev1.Node) map[string]nodeBootResult {
+		return captureNodeBootsWithTimeout(ctx, spoke, nodes, timeout)
+	})
 
 	klog.Infof("Started reboot monitor for spoke %q", cluster)
 
-	return monitor, nil
+	return monitor
+}
+
+// recordBaselineFailure preserves a missing initial observation without stopping the upgrade.
+func (monitor *rebootMonitor) recordBaselineFailure(node string, err error) {
+	message := fmt.Sprintf("Reboot baseline for node %q is unavailable: %v", node, err)
+
+	monitor.results = append(monitor.results, RebootObservation{
+		Cluster: monitor.cluster, CGU: "workflow", Policy: "baseline", Node: node,
+		Status: "unknown", Confidence: "unknown", Error: message,
+	})
+	if node != "" {
+		monitor.markGap(node)
+	}
+
+	monitor.notice(message)
 }
 
 // enqueue submits a policy transition and preserves dropped events as unknown if the queue is full.
@@ -101,6 +129,9 @@ func (monitor *rebootMonitor) enqueue(event policyTransition) {
 	monitor.mutex.Lock()
 	if event.Status == "observed" {
 		monitor.transitions = append(monitor.transitions, event)
+		if monitor.activeCapture != nil && event.ObservedAt.After(monitor.activeCaptureAt) {
+			monitor.activeCapture()
+		}
 	}
 
 	if event.Status == "gap" {
@@ -201,13 +232,17 @@ func (monitor *rebootMonitor) collect(
 
 		transition := event.transition
 		if transition.Status == "gap-recovery" {
-			monitor.captureGapCheckpoint(ctx, capture, transition)
+			captureCtx, cancel := monitor.captureContext(ctx, transition.ObservedAt)
+			monitor.captureGapCheckpoint(captureCtx, capture, transition)
+			monitor.endCapture(cancel)
 
 			continue
 		}
 
 		if transition.Status == "gap-checkpoint" {
-			monitor.collectGapCheckpoint(ctx, capture, transition)
+			captureCtx, cancel := monitor.captureContext(ctx, transition.ObservedAt)
+			monitor.collectGapCheckpoint(captureCtx, capture, transition)
+			monitor.endCapture(cancel)
 
 			continue
 		}
@@ -219,7 +254,9 @@ func (monitor *rebootMonitor) collect(
 			monitor.recordUnobserved(transition)
 
 			if event.captureGap {
-				monitor.collectGapCheckpoint(ctx, capture, transition)
+				captureCtx, cancel := monitor.captureContext(ctx, transition.ObservedAt)
+				monitor.collectGapCheckpoint(captureCtx, capture, transition)
+				monitor.endCapture(cancel)
 			}
 
 			continue
@@ -232,8 +269,38 @@ func (monitor *rebootMonitor) collect(
 				transition.Policy, transition.CGU, monitor.cluster)
 		}
 
-		monitor.recordSnapshots(transition, capture(ctx, monitor.spoke, monitor.nodes))
+		captureCtx, cancel := monitor.captureContext(ctx, transition.ObservedAt)
+		monitor.recordSnapshots(transition, capture(captureCtx, monitor.spoke, monitor.nodes))
+		monitor.endCapture(cancel)
 	}
+}
+
+// captureContext preempts a slow capture when a later policy boundary is already known or arrives.
+func (monitor *rebootMonitor) captureContext(
+	ctx context.Context, observedAt time.Time) (context.Context, context.CancelFunc) {
+	captureCtx, cancel := context.WithCancel(ctx)
+
+	monitor.mutex.Lock()
+
+	monitor.activeCapture, monitor.activeCaptureAt = cancel, observedAt
+	for _, transition := range monitor.transitions {
+		if transition.ObservedAt.After(observedAt) {
+			cancel()
+
+			break
+		}
+	}
+	monitor.mutex.Unlock()
+
+	return captureCtx, cancel
+}
+
+// endCapture clears the active capture after its worker has returned.
+func (monitor *rebootMonitor) endCapture(cancel context.CancelFunc) {
+	monitor.mutex.Lock()
+	monitor.activeCapture = nil
+	monitor.mutex.Unlock()
+	cancel()
 }
 
 // recordUnobserved records a skipped or unknown policy transition and marks affected baselines as incomplete.
@@ -293,6 +360,11 @@ func (monitor *rebootMonitor) recordSnapshots(event policyTransition, snapshots 
 			observation.Error = result.err.Error()
 			monitor.notice(fmt.Sprintf("Reboot count for node %s, CGU %s, policy %s is unknown: %v",
 				node.Name, event.CGU, event.Policy, result.err))
+			delete(monitor.overlaps, node.Name)
+			monitor.markGap(node.Name)
+		case event.Uncertain:
+			monitor.markIncompleteSnapshot(&observation, result.snapshot, event.Reason)
+			monitor.baselines[node.Name] = result.snapshot
 			delete(monitor.overlaps, node.Name)
 			monitor.markGap(node.Name)
 		default:

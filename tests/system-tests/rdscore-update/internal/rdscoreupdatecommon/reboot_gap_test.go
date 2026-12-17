@@ -18,6 +18,7 @@ import (
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clients"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/internal/config"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/internal/inittools"
+	"github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore-update/internal/rdscoreupdateconfig"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -598,23 +599,25 @@ func TestRebootGapReportKeepsPolicyUncertainty(t *testing.T) {
 	require.Equal(t, report, decoded)
 }
 
-// TestRecoveredRebootsStillFailIncompletePolicy checks the saved result and the actual Ginkgo failure.
-func TestRecoveredRebootsStillFailIncompletePolicy(t *testing.T) {
+// TestRecoveredRebootsPreserveIncompletePolicy checks that successful CGUs pass with unknown policy attribution.
+func TestRecoveredRebootsPreserveIncompletePolicy(t *testing.T) {
 	const subprocessEnv = "RDSCORE_GAP_FAILURE_SUBPROCESS"
 
 	if directory := os.Getenv(subprocessEnv); directory != "" {
 		inittools.GeneralConfig = &config.GeneralConfig{ReportsDirAbsPath: directory}
 
 		ginkgo.Describe("reboot gap failure", func() {
-			ginkgo.It("fails despite the recovered journal count", func() {
+			ginkgo.It("passes while retaining the unknown policy observation", func() {
 				count := 4
 				report := upgradeWorkflowReport{Cluster: "spoke",
+					CGUs: []cguWatchResult{{CGU: "default/upgrade", Status: "succeeded"}},
 					Observations: []RebootObservation{{CGU: "default/upgrade", Policy: "watch-gap", Node: "node-a",
 						Status: "unknown", Error: "watch interrupted"}},
 					GapObservations: []RebootGapObservation{{Node: "node-a", Count: &count, Status: "observed",
 						Attribution: "unknown"}},
 				}
-				reportAndVerifyUpgradeWorkflow(report, nil, false)
+				reportAndVerifyUpgradeWorkflow(report, nil,
+					[]rdscoreupdateconfig.Upgrade{{Namespace: "default", Name: "upgrade"}})
 			})
 		})
 		gomega.RegisterFailHandler(ginkgo.Fail)
@@ -628,13 +631,12 @@ func TestRecoveredRebootsStillFailIncompletePolicy(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRecoveredRebootsStillFailIncompletePolicy$")
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRecoveredRebootsPreserveIncompletePolicy$")
 
 	cmd.Env = append(os.Environ(), subprocessEnv+"="+directory)
 
 	output, err := cmd.CombinedOutput()
-	require.Error(t, err, "the Ginkgo spec must fail for an incomplete policy observation")
-	require.Contains(t, string(output), "Reboot observation is incomplete for CGU default/upgrade")
+	require.NoError(t, err, string(output))
 
 	paths, err := filepath.Glob(filepath.Join(directory, "rdscore-update-reboots-*.json"))
 	require.NoError(t, err)

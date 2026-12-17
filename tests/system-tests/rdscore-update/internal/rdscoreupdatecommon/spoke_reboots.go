@@ -25,10 +25,12 @@ import (
 )
 
 const (
-	bootCaptureTimeout = 2 * time.Minute
-	bootRequestTimeout = 30 * time.Second
-	bootRetryInterval  = 5 * time.Second
-	bootParallelism    = 4
+	baselineCaptureTimeout      = 2 * time.Minute
+	imageCaptureTimeout         = 2 * time.Minute
+	defaultRebootCaptureTimeout = 15 * time.Minute
+	bootRequestTimeout          = 30 * time.Second
+	bootRetryInterval           = 5 * time.Second
+	bootParallelism             = 4
 )
 
 var errNodeDaemonUnavailable = errors.New("no running machine-config-daemon pod")
@@ -98,6 +100,12 @@ func listSpokeNodes(ctx context.Context, spoke *clients.Settings) ([]corev1.Node
 // captureNodeBoots captures boot histories for nodes concurrently using the spoke client.
 // It returns a result keyed by node name, including per-node capture or context errors.
 func captureNodeBoots(ctx context.Context, spoke *clients.Settings, nodes []corev1.Node) map[string]nodeBootResult {
+	return captureNodeBootsWithTimeout(ctx, spoke, nodes, defaultRebootCaptureTimeout)
+}
+
+// captureNodeBootsWithTimeout gives each node a retry budget while sharing a limit on active requests.
+func captureNodeBootsWithTimeout(
+	ctx context.Context, spoke *clients.Settings, nodes []corev1.Node, timeout time.Duration) map[string]nodeBootResult {
 	klog.V(90).Infof("Capturing boot histories for %d spoke nodes with parallelism %d", len(nodes), bootParallelism)
 
 	results := make(map[string]nodeBootResult, len(nodes))
@@ -115,18 +123,7 @@ func captureNodeBoots(ctx context.Context, spoke *clients.Settings, nodes []core
 		go func(node corev1.Node) {
 			defer workers.Done()
 
-			select {
-			case semaphore <- struct{}{}:
-				defer func() { <-semaphore }()
-			case <-ctx.Done():
-				mutex.Lock()
-				results[node.Name] = nodeBootResult{err: ctx.Err()}
-				mutex.Unlock()
-
-				return
-			}
-
-			snapshot, err := captureNodeBootWithRetry(ctx, spoke, node.Name, node.UID)
+			snapshot, err := captureNodeBootWithRetry(ctx, spoke, node.Name, node.UID, timeout, semaphore)
 
 			mutex.Lock()
 			results[node.Name] = nodeBootResult{snapshot: snapshot, err: err}
@@ -144,8 +141,19 @@ func captureNodeBoots(ctx context.Context, spoke *clients.Settings, nodes []core
 // captureNodeBootWithRetry captures nodeName's boot history, requiring its UID to match expectedUID.
 // It returns a snapshot or an error after authorization failure, context cancellation, or retry timeout.
 func captureNodeBootWithRetry(
-	ctx context.Context, spoke *clients.Settings, nodeName string, expectedUID types.UID) (nodeBootSnapshot, error) {
-	klog.V(90).Infof("Capturing boot history for node %q with retry timeout %s", nodeName, bootCaptureTimeout)
+	ctx context.Context, spoke *clients.Settings, nodeName string, expectedUID types.UID,
+	timeout time.Duration, semaphore chan struct{}) (nodeBootSnapshot, error) {
+	return captureNodeBootWithTiming(ctx, spoke, nodeName, expectedUID, timeout, bootRetryInterval,
+		bootRequestTimeout, semaphore, captureNodeBootOnce)
+}
+
+// captureNodeBootWithTiming retries individual requests without holding a concurrency slot between attempts.
+func captureNodeBootWithTiming(
+	ctx context.Context, spoke *clients.Settings, nodeName string, expectedUID types.UID,
+	timeout, interval, requestTimeout time.Duration, semaphore chan struct{},
+	capture func(context.Context, *clients.Settings, string, types.UID) (nodeBootSnapshot, error),
+) (nodeBootSnapshot, error) {
+	klog.V(90).Infof("Capturing boot history for node %q with retry timeout %s", nodeName, timeout)
 
 	var (
 		snapshot nodeBootSnapshot
@@ -154,16 +162,23 @@ func captureNodeBootWithRetry(
 
 	attempt := 0
 
-	err := wait.PollUntilContextTimeout(ctx, bootRetryInterval, bootCaptureTimeout, true,
+	err := wait.PollUntilContextTimeout(ctx, interval, timeout, true,
 		func(attemptCtx context.Context) (bool, error) {
 			attempt++
 
-			requestCtx, cancel := context.WithTimeout(attemptCtx, bootRequestTimeout)
+			select {
+			case semaphore <- struct{}{}:
+				defer func() { <-semaphore }()
+			case <-attemptCtx.Done():
+				return false, attemptCtx.Err()
+			}
+
+			requestCtx, cancel := context.WithTimeout(attemptCtx, requestTimeout)
 			defer cancel()
 
 			var captureErr error
 
-			snapshot, captureErr = captureNodeBootOnce(requestCtx, spoke, nodeName, expectedUID)
+			snapshot, captureErr = capture(requestCtx, spoke, nodeName, expectedUID)
 			if captureErr == nil {
 				klog.Infof("Captured boot history for node %q: boot ID %s, %d retained boots, attempt %d",
 					nodeName, snapshot.BootID, len(snapshot.BootIDs), attempt)
@@ -209,6 +224,10 @@ func captureNodeBootOnce(
 		return nodeBootSnapshot{}, fmt.Errorf("node %q was replaced (UID %s, expected %s)", nodeName, node.UID, expectedUID)
 	}
 
+	if !nodeReady(node) {
+		return nodeBootSnapshot{}, fmt.Errorf("node %q is not Ready", nodeName)
+	}
+
 	bootID := normalizeBootID(node.Status.NodeInfo.BootID)
 	if bootID == "" {
 		return nodeBootSnapshot{}, fmt.Errorf("node %q has no boot ID", nodeName)
@@ -231,10 +250,10 @@ func captureNodeBootOnce(
 		return nodeBootSnapshot{}, err
 	}
 
-	if latest.UID != node.UID || normalizeBootID(latest.Status.NodeInfo.BootID) != bootID ||
+	if latest.UID != node.UID || !nodeReady(latest) || normalizeBootID(latest.Status.NodeInfo.BootID) != bootID ||
 		bootIDs[len(bootIDs)-1] != bootID {
-		return nodeBootSnapshot{}, fmt.Errorf("node %q boot ID changed or its latest boot is not yet in the journal",
-			nodeName)
+		return nodeBootSnapshot{}, fmt.Errorf("node %q is not Ready, its boot ID changed, "+
+			"or its latest boot is not in the journal", nodeName)
 	}
 
 	return nodeBootSnapshot{
@@ -242,6 +261,17 @@ func captureNodeBootOnce(
 		CaptureStartedAt: captureStartedAt, CapturedAt: time.Now().UTC(),
 		JournalReadStartedAt: journalReadStartedAt,
 	}, nil
+}
+
+// nodeReady reports whether the API currently considers node ready for host commands.
+func nodeReady(node *corev1.Node) bool {
+	for _, condition := range node.Status.Conditions {
+		if condition.Type == corev1.NodeReady {
+			return condition.Status == corev1.ConditionTrue
+		}
+	}
+
+	return false
 }
 
 // readNodeBootJournal runs journalctl through the node's machine-config-daemon pod using the spoke client.

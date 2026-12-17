@@ -2,6 +2,7 @@ package rdscoreupdatecommon
 
 import (
 	"fmt"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -23,25 +24,15 @@ func (tracker *policyTracker) handleCGUWatchEvent(
 	event watch.Event, open bool, options *metav1.ListOptions) (cguWatchResult, cguWatchAction) {
 	if !open {
 		tracker.monitor.notice(fmt.Sprintf(
-			"CGU %s watch closed at resource version %q; policy transitions may have been missed",
+			"CGU %s watch closed at resource version %q; attempting to resume",
 			tracker.key, options.ResourceVersion))
-		tracker.recordObservationGap("CGU watch was interrupted")
+		tracker.startDisconnection()
 
 		return cguWatchResult{}, cguWatchReconnect
 	}
 
 	if event.Type == watch.Error {
-		watchErr := cguWatchEventError(event.Object)
-		detail := describeCGUWatchError(watchErr)
-		tracker.monitor.notice(fmt.Sprintf("CGU %s watch error at resource version %q: %s",
-			tracker.key, options.ResourceVersion, detail))
-		tracker.recordObservationGap("CGU watch error: " + detail)
-
-		if apierrors.IsForbidden(watchErr) || apierrors.IsUnauthorized(watchErr) {
-			return tracker.fail(fmt.Errorf("watching CGU: %w", watchErr)), cguWatchFinished
-		}
-
-		return cguWatchResult{}, cguWatchReconnect
+		return tracker.handleCGUWatchError(event, options)
 	}
 
 	if event.Type == watch.Bookmark {
@@ -52,6 +43,10 @@ func (tracker *policyTracker) handleCGUWatchEvent(
 
 		options.ResourceVersion = metadata.GetResourceVersion()
 
+		if !tracker.catchingUp {
+			tracker.disconnectedAt = time.Time{}
+		}
+
 		return cguWatchResult{}, cguWatchContinue
 	}
 
@@ -61,17 +56,60 @@ func (tracker *policyTracker) handleCGUWatchEvent(
 		return tracker.fail(fmt.Errorf("CGU was deleted while being monitored")), cguWatchFinished
 	}
 
+	return tracker.handleCGUWatchObject(event, options)
+}
+
+// handleCGUWatchError distinguishes expired history from a recoverable connection failure.
+func (tracker *policyTracker) handleCGUWatchError(
+	event watch.Event, options *metav1.ListOptions) (cguWatchResult, cguWatchAction) {
+	watchErr := cguWatchEventError(event.Object)
+	detail := describeCGUWatchError(watchErr)
+	tracker.monitor.notice(fmt.Sprintf("CGU %s watch error at resource version %q: %s",
+		tracker.key, options.ResourceVersion, detail))
+	tracker.startDisconnection()
+
+	if apierrors.IsForbidden(watchErr) || apierrors.IsUnauthorized(watchErr) {
+		tracker.recordObservationGap("CGU watch error: " + detail)
+
+		return tracker.fail(fmt.Errorf("watching CGU: %w", watchErr)), cguWatchFinished
+	}
+
+	if apierrors.IsResourceExpired(watchErr) || apierrors.IsGone(watchErr) {
+		tracker.expireWatch("CGU watch error: " + detail)
+	}
+
+	return cguWatchResult{}, cguWatchReconnect
+}
+
+// handleCGUWatchObject processes an object before advancing the cursor and replay boundary.
+func (tracker *policyTracker) handleCGUWatchObject(
+	event watch.Event, options *metav1.ListOptions) (cguWatchResult, cguWatchAction) {
 	object, ok := event.Object.(interface{ UnstructuredContent() map[string]interface{} })
 	if !ok {
 		return tracker.fail(fmt.Errorf("unexpected CGU watch event %T", event.Object)), cguWatchFinished
 	}
 
-	if result, done := tracker.observeObject(object.UnstructuredContent()); done {
-		return result, cguWatchFinished
+	metadata, metadataErr := meta.Accessor(event.Object)
+	if metadataErr != nil || metadata.GetResourceVersion() == "" {
+		tracker.recordObservationGap("CGU watch event has no resource version")
+
+		return tracker.fail(fmt.Errorf("CGU watch event has no resource version")), cguWatchFinished
 	}
 
-	if metadata, metadataErr := meta.Accessor(event.Object); metadataErr == nil {
-		options.ResourceVersion = metadata.GetResourceVersion()
+	result, done := tracker.observeObject(object.UnstructuredContent())
+	options.ResourceVersion = metadata.GetResourceVersion()
+
+	tracker.lastObjectVersion = metadata.GetResourceVersion()
+	if tracker.catchingUp && tracker.catchUpVersion != "" && tracker.catchUpVersion == tracker.lastObjectVersion {
+		tracker.catchingUp = false
+	}
+
+	if !tracker.catchingUp {
+		tracker.disconnectedAt = time.Time{}
+	}
+
+	if done {
+		return result, cguWatchFinished
 	}
 
 	return cguWatchResult{}, cguWatchContinue

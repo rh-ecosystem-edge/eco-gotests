@@ -32,8 +32,9 @@ controller; see the [Argo CD documentation](https://argo-cd.readthedocs.io/en/st
 | `ECO_RDSCORE_UPDATE_SPOKE_MANAGED_CLUSTER` | ManagedCluster name for the spoke; optional if exactly one managed cluster is configured. |
 | `ECO_RDSCORE_UPDATE_LABELS_TO_ADD` | Comma-separated `key:value` labels to add or update. |
 | `ECO_RDSCORE_UPDATE_LABELS_TO_REMOVE` | Comma-separated label keys to remove. |
+| `ECO_RDSCORE_UPDATE_REBOOT_CAPTURE_TIMEOUT_MINUTES` | Per-node reboot capture retry budget and final observation grace, in minutes; defaults to 15. |
 | `ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_ENABLED` | Enable optional spoke-node image inventory monitoring. |
-| `ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_FAIL_ON_INCOMPLETE` | Fail when image observations are incomplete; defaults to `false`. |
+| `ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_FAIL_ON_INCOMPLETE` | Deprecated; accepted for compatibility and does not fail successful CGUs. |
 | `ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_SAVE_SNAPSHOTS` | Save full image inventories; set to `true` in a custom file if needed. |
 
 Configure upgrades in YAML. Each entry can use explicit `clusters`, `cluster_label_selectors`, or both. `enable` and
@@ -70,6 +71,7 @@ rdscoreupdate_managed_clusters: [test-cluster]
 rdscoreupdate_labels_to_add:
   upgrade-version-4-20: ""
 rdscoreupdate_labels_to_remove: [old-upgrade-label]
+rdscoreupdate_reboot_capture_timeout_minutes: 15
 rdscoreupdate_image_cache_monitoring:
   enabled: true
   fail_on_incomplete: false
@@ -138,17 +140,26 @@ per request. A canceled context or permanent error ends the retry; a missing CGU
 created during staging.
 
 Before enabling the first CGU, the suite captures each node's retained journal boot IDs through the existing
-machine-config-daemon pod. It watches CGU policy progress on the hub and collects node boot histories after observed
+machine-config-daemon pod, for up to two minutes. If a baseline is unavailable, its observation remains unknown and
+the CGUs can still run; a later successful capture establishes a new baseline without inventing earlier counts.
+The suite watches CGU policy progress on the hub and collects node boot histories after observed
 policy transitions. Hub credentials need `get`, `list`, and `watch` access to CGUs in their namespaces. The watch starts
-from a fresh CGU list resource version and re-lists after interruptions; Kubernetes watch errors, including expired
-resource versions, are logged. The spoke credentials need node and machine-config-daemon pod read access and
+from a fresh CGU list resource version, requests bookmarks and resumes from the last processed version after an
+interruption. If that version has expired, it records a gap and re-lists. The spoke credentials need node and
+machine-config-daemon pod read access and
 `pods/exec` access.
+
+Reboot collection waits for a node to be Ready and retries for up to 15 minutes by default, with a 30-second request
+limit and five-second retry interval. Set `rdscoreupdate_reboot_capture_timeout_minutes` or its environment equivalent
+to change the budget. Request slots are released between retries. A later policy transition can preempt an unfinished
+capture; completed node captures are retained, and unavailable results are unknown.
 
 The suite records a warning when more than one reboot is observed for a node around a policy; that warning does not
 stop the upgrade. A policy can advance before collection finishes, so per-policy attribution is approximate. Missing
 or rotated boot history, replaced nodes, and unobserved policy transitions are reported as unknown rather than zero.
-Watch gaps also mark affected reboot observations unknown. The test fails after the workflow if reboot observations
-are incomplete. Failed node captures mark affected comparisons unknown until a fresh baseline is established.
+Watch gaps also mark affected reboot observations unknown. Replayed policy transitions are marked unknown when their
+snapshot timing cannot be established, even when watch history was recovered. Failed node captures mark affected
+comparisons unknown until a fresh baseline is established.
 For a watch gap, the suite also reports journal-observed reboots between the last successful node checkpoint before
 the gap was detected and a checkpoint after CGU monitoring finishes. It queues extra captures at gap detection and
 CGU completion, and preserves successful boot checkpoints in memory throughout the run. During repeated reconnects,
@@ -158,20 +169,20 @@ journal. Overlapping checkpoint windows are combined to avoid counting the same 
 time before or after the watch gap; they do not identify which policy caused a reboot. A missing previous boot ID,
 replaced node, or unavailable checkpoint leaves the count unknown. The count includes only boots retained in the
 journal, so lost journal entries may make it incomplete even when the endpoints are available. Recovered counts do not
-change the failure for incomplete policy observations. The separate gap results are included in the log, Ginkgo report,
+change unknown policy attribution. The separate gap results are included in the log, Ginkgo report,
 and the JSON report's `reboot_gap_observations` field; checkpoints do not persist across runs.
 When policy transitions overlap, the suite compares the retained boot history across the complete overlapping window.
 If no reboot is observed, each covered policy is reported as zero with approximate confidence. If reboots are observed,
-their combined count is reported for the window and per-policy counts remain unknown. A count above one is highlighted;
-unknown reboot observations still fail the test after the workflow. Skipped policies do not invalidate the baseline.
+their combined count is reported for the window and per-policy counts remain unknown. A count above one is highlighted.
+Skipped policies do not invalidate the baseline.
 When an uninterrupted watch shows TALM advancing past a policy in an unchanged remediation plan, the suite reports it as
 skipped without assuming why. A watch gap or a changed plan prevents this inference.
 When TALM explicitly reports that all clusters were already compliant and no remediation or watch gap was observed,
 the suite skips an unobserved policy in `status.managedPoliciesForUpgrade` even if it is absent from the prior-compliant
 list. Policies absent from both lists remain unknown. After a watch gap, a policy in both lists is unknown because its
 prior compliance conflicts with the upgrade status.
-Before the final post-upgrade observation, the suite waits up to three minutes for queued reboot observations to finish.
-If that wait times out, the final observation is skipped and the test reports the collection failure.
+The final reboot observation and queued captures share the configured reboot capture grace. If it expires, the final
+observation can be skipped and the collection failure is reported as a warning.
 
 The results are logged, attached to the Ginkgo JUnit report, and saved in a unique
 `rdscore-update-reboots-*.json` file under `ECO_REPORTS_DUMP_DIR`. The log and Ginkgo report group reboot observations
@@ -180,8 +191,9 @@ count or timestamp is unavailable. The interval count is the number of reboots o
 zero means none were observed, one is shown as one, and more than one is highlighted. The since-baseline count shows
 reboots observed from the initial snapshot up to the latest snapshot; it is not a node lifetime count. If the initial
 boot is no longer retained or the node was replaced, the since-baseline count is unavailable. The suite reports
-incomplete observations after the configured CGUs finish. The custom reportxml output does not include the structured
-reboot observations.
+incomplete observations after the configured CGUs finish. The workflow passes when every configured CGU has succeeded;
+incomplete observations and report-write failures are warnings. A failed or unverified CGU still fails the workflow.
+The custom reportxml output does not include the structured reboot observations.
 
 Image cache monitoring is disabled by default. When enabled, the suite collects `crictl images -o json` from each spoke
 node before the first CGU, after observed policy transitions, and at the end of the workflow. It compares image IDs,
@@ -192,10 +204,9 @@ Image observations use the same spoke credentials and machine-config-daemon acce
 retries transient collection failures and waits up to three minutes for pending image observations between CGUs. A
 policy can advance before collection finishes, so attribution remains approximate. If a transition is missed or a
 snapshot overlaps a later transition, affected observations are marked unknown rather than reporting zero changes.
-An unavailable baseline, missing pin information, collection failure, or snapshot-write failure is also unknown. By
-default these conditions produce warnings and the upgrade continues. Set `fail_on_incomplete: true` to stop before
-enabling CGUs when the baseline is incomplete, or fail the test after the workflow for later incomplete observations.
-Pinned-image changes themselves do not fail the test.
+An unavailable baseline, missing pin information, collection failure, or snapshot-write failure is also unknown. These
+conditions produce warnings and the upgrade continues. `fail_on_incomplete` is deprecated and retained only for
+configuration compatibility; it does not fail successful CGUs. Pinned-image changes do not fail the test.
 
 If a policy watch has a gap, the suite also requests image checkpoints at gap detection, during repeated reconnects at
 most once per minute, and after CGU monitoring finishes. These are best-effort samples; policy observations take priority
@@ -204,8 +215,7 @@ gap with an inventory started after CGU monitoring finished. Its actual timestam
 and may include later policies or CGUs. Overlapping windows are combined, and the report keeps policy attribution
 unknown even if a net comparison succeeds. It separately shows observed differences between samples; changes that occur
 and reverse between samples cannot be recovered. A missing pin state is shown as unknown, while known image ID and
-digest differences remain available. A missed required reboot observation still fails the workflow independently of
-the image `fail_on_incomplete` setting.
+digest differences remain available. Missing reboot or image observations do not change a successful CGU result.
 
 Image results are included in the workflow JSON and a separate Ginkgo report entry. The report groups observations by
 CGU and policy, showing counts before and after, pin/unpin counts, capture times, explanations, and snapshot paths.

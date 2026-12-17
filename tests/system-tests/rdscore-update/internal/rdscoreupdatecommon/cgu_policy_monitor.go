@@ -38,22 +38,27 @@ type cguWatchResult struct {
 }
 
 type policyTracker struct {
-	key             string
-	cluster         string
-	uid             types.UID
-	policies        []string
-	active          string
-	activeIndex     *int
-	activeBatch     int
-	activePlan      []cguv1alpha1.ManagedPolicyForUpgrade
-	planChanged     bool
-	reported        map[string]bool
-	monitor         policyTransitionMonitor
-	lastMessage     string
-	onPolicyStarted func(string)
-	targetsVerified bool
-	observationGap  bool
-	remediationSeen bool
+	key               string
+	cluster           string
+	uid               types.UID
+	policies          []string
+	active            string
+	activeIndex       *int
+	activeBatch       int
+	activePlan        []cguv1alpha1.ManagedPolicyForUpgrade
+	planChanged       bool
+	reported          map[string]bool
+	monitor           policyTransitionMonitor
+	lastMessage       string
+	onPolicyStarted   func(string)
+	targetsVerified   bool
+	observationGap    bool
+	remediationSeen   bool
+	lastObjectVersion string
+	catchUpVersion    string
+	catchingUp        bool
+	needsRelist       bool
+	disconnectedAt    time.Time
 }
 
 // startCGUWatch starts monitoring initial on the hub for clusterName and queues policy transitions on monitor.
@@ -94,9 +99,11 @@ func startCGUWatch(
 	}
 
 	options := metav1.ListOptions{
-		FieldSelector:   fields.OneTermEqualSelector("metadata.name", initial.Name).String(),
-		ResourceVersion: version,
+		FieldSelector:       fields.OneTermEqualSelector("metadata.name", initial.Name).String(),
+		ResourceVersion:     version,
+		AllowWatchBookmarks: true,
 	}
+	tracker.lastObjectVersion = snapshot.GetResourceVersion()
 
 	klog.Infof("Starting CGU watch for %s at resource version %q for spoke %q",
 		tracker.key, options.ResourceVersion, clusterName)
@@ -115,7 +122,11 @@ func startCGUWatch(
 
 		detail := describeCGUWatchError(err)
 		monitor.notice(fmt.Sprintf("Could not watch CGU %s at resource version %q: %s", tracker.key, version, detail))
-		tracker.recordObservationGap("CGU watch could not be started: " + detail)
+		tracker.startDisconnection()
+
+		if apierrors.IsResourceExpired(err) || apierrors.IsGone(err) {
+			tracker.expireWatch("CGU watch could not be started: " + detail)
+		}
 	case watcher == nil:
 		return nil, fmt.Errorf("starting CGU %s watch: no watcher was returned", tracker.key)
 	default:
@@ -183,8 +194,7 @@ func followCGUWithRetry(
 	}
 }
 
-// resumeCGUWatch lists the current CGU and starts a new watch at the collection's resource version.
-// It returns the watch, a final result when available, and whether monitoring is complete.
+// resumeCGUWatch first retries from the last processed version and relists only when that version has expired.
 func resumeCGUWatch(
 	ctx context.Context, resource dynamic.ResourceInterface, name string, options *metav1.ListOptions,
 	tracker *policyTracker, retryInterval time.Duration) (watch.Interface, cguWatchResult, bool) {
@@ -192,34 +202,60 @@ func resumeCGUWatch(
 		return nil, tracker.fail(ctx.Err()), true
 	}
 
+	relisted := false
+
+	if tracker.needsRelist {
+		result, done, ready := relistExpiredCGU(ctx, resource, name, options, tracker)
+		if !ready {
+			return nil, result, done
+		}
+
+		relisted = true
+	}
+
+	options.FieldSelector = fields.OneTermEqualSelector("metadata.name", name).String()
+	options.AllowWatchBookmarks = true
+
+	return openResumedCGUWatch(ctx, resource, name, options, tracker, relisted)
+}
+
+// relistExpiredCGU obtains a new boundary only after the previous watch history is unavailable.
+func relistExpiredCGU(ctx context.Context, resource dynamic.ResourceInterface, name string,
+	options *metav1.ListOptions, tracker *policyTracker) (cguWatchResult, bool, bool) {
 	requestGapCheckpoint(tracker.monitor, tracker.key)
-	klog.V(90).Infof("Listing CGU %s before resuming its watch", tracker.key)
 
 	requestCtx, cancel := context.WithTimeout(ctx, apiReadRequestTimeout)
 	current, version, err := listCGUWatchSnapshot(requestCtx, resource, name)
 
 	cancel()
 
-	switch {
-	case err == nil:
-		options.FieldSelector = fields.OneTermEqualSelector("metadata.name", name).String()
-		options.ResourceVersion = version
+	if err != nil {
+		if isRetryableAPIError(err) && !apierrors.IsNotFound(err) &&
+			!apierrors.IsForbidden(err) && !apierrors.IsUnauthorized(err) {
+			klog.Warningf("Cannot list CGU %s while reconnecting: %v", tracker.key, err)
 
-		if result, done := tracker.observeObject(current.Object); done {
-			return nil, result, true
-		}
-	case apierrors.IsNotFound(err), apierrors.IsForbidden(err), apierrors.IsUnauthorized(err):
-		return nil, tracker.fail(fmt.Errorf("listing CGU for watch: %w", err)), true
-	default:
-		if !isRetryableAPIError(err) {
-			return nil, tracker.fail(fmt.Errorf("listing CGU for watch: %w", err)), true
+			return cguWatchResult{}, false, false
 		}
 
-		klog.Warningf("Cannot list CGU %s while reconnecting: %v", tracker.key, err)
-
-		return nil, cguWatchResult{}, false
+		return tracker.fail(fmt.Errorf("listing CGU for watch: %w", err)), true, false
 	}
 
+	options.ResourceVersion = version
+	tracker.lastObjectVersion = current.GetResourceVersion()
+	tracker.catchingUp = false
+	tracker.catchUpVersion = ""
+	tracker.needsRelist = false
+
+	if result, done := tracker.observeObject(current.Object); done {
+		return result, true, false
+	}
+
+	return cguWatchResult{}, false, true
+}
+
+// openResumedCGUWatch restarts a watch and establishes a replay boundary without advancing its cursor.
+func openResumedCGUWatch(ctx context.Context, resource dynamic.ResourceInterface, name string,
+	options *metav1.ListOptions, tracker *policyTracker, relisted bool) (watch.Interface, cguWatchResult, bool) {
 	watcher, err := resource.Watch(ctx, *options)
 	switch {
 	case err != nil:
@@ -233,15 +269,80 @@ func resumeCGUWatch(
 			tracker.key, options.ResourceVersion, detail))
 
 		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) || apierrors.IsNotFound(err) {
+			tracker.recordObservationGap("CGU watch cannot be resumed: " + detail)
+
 			return nil, tracker.fail(fmt.Errorf("resuming CGU watch: %w", err)), true
+		}
+
+		if apierrors.IsResourceExpired(err) || apierrors.IsGone(err) {
+			tracker.expireWatch("CGU watch history expired: " + detail)
 		}
 	case watcher == nil:
 		return nil, tracker.fail(errors.New("resuming CGU watch returned no watcher")), true
 	default:
+		if !relisted {
+			if err := tracker.setReplayBoundary(ctx, resource, name); err != nil {
+				watcher.Stop()
+
+				return nil, tracker.fail(err), true
+			}
+		}
+
+		if relisted {
+			tracker.disconnectedAt = time.Time{}
+		}
+
 		klog.Infof("Resumed watch for CGU %s at resource version %q", tracker.key, options.ResourceVersion)
 	}
 
 	return watcher, cguWatchResult{}, false
+}
+
+// setReplayBoundary uses a current object version only to identify replayed events; it never advances the watch cursor.
+func (tracker *policyTracker) setReplayBoundary(
+	ctx context.Context, resource dynamic.ResourceInterface, name string) error {
+	tracker.catchingUp = true
+	tracker.catchUpVersion = ""
+	requestCtx, cancel := context.WithTimeout(ctx, apiReadRequestTimeout)
+	current, _, err := listCGUWatchSnapshot(requestCtx, resource, name)
+
+	cancel()
+
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Errorf("checking CGU replay boundary: %w", err)
+		}
+
+		tracker.monitor.notice(fmt.Sprintf("Cannot determine CGU %s replay boundary: %v", tracker.key, err))
+
+		return nil
+	}
+
+	if current.GetUID() != tracker.uid {
+		return fmt.Errorf("CGU was replaced while being monitored")
+	}
+
+	tracker.catchUpVersion = current.GetResourceVersion()
+	if tracker.catchUpVersion != "" && tracker.catchUpVersion == tracker.lastObjectVersion {
+		tracker.catchingUp = false
+	}
+
+	return nil
+}
+
+// startDisconnection records the first detected interruption until watch history is resumed or relisted.
+func (tracker *policyTracker) startDisconnection() {
+	if tracker.disconnectedAt.IsZero() {
+		tracker.disconnectedAt = time.Now().UTC()
+	}
+}
+
+// expireWatch marks history as incomplete and requests a fresh list before the next watch.
+func (tracker *policyTracker) expireWatch(reason string) {
+	tracker.startDisconnection()
+	tracker.observationGap = true
+	tracker.needsRelist = true
+	markPolicyObservationGapAt(tracker.monitor, tracker.key, reason, tracker.disconnectedAt)
 }
 
 // waitForWatchRetry waits for the watch retry interval and returns false if ctx ends first.
@@ -307,6 +408,13 @@ func (tracker *policyTracker) observeObject(object map[string]interface{}) (cguW
 // recordObservationGap marks policy history incomplete and forwards the gap to the observation monitors.
 func (tracker *policyTracker) recordObservationGap(reason string) {
 	tracker.observationGap = true
+	if !tracker.disconnectedAt.IsZero() {
+		markPolicyObservationGapAt(tracker.monitor, tracker.key, reason, tracker.disconnectedAt)
+		tracker.disconnectedAt = time.Time{}
+
+		return
+	}
+
 	markPolicyObservationGap(tracker.monitor, tracker.key, reason)
 }
 
@@ -459,9 +567,13 @@ func (tracker *policyTracker) reportPolicy(policy string) {
 	tracker.reported[policy] = true
 	klog.Infof("Observed policy transition for CGU %s policy %q on spoke %q", tracker.key, policy, tracker.cluster)
 
-	tracker.monitor.enqueue(policyTransition{
-		CGU: tracker.key, Policy: policy, ObservedAt: time.Now().UTC(), Status: "observed",
-	})
+	transition := policyTransition{CGU: tracker.key, Policy: policy, ObservedAt: time.Now().UTC(), Status: "observed"}
+	if tracker.catchingUp {
+		transition.Uncertain = true
+		transition.Reason = "policy transition was replayed after a watch interruption; snapshot timing is uncertain"
+	}
+
+	tracker.monitor.enqueue(transition)
 }
 
 // finishPolicies records the active policy and marks unobserved policies as skipped or unknown using current's status.
@@ -518,6 +630,13 @@ func (tracker *policyTracker) finishPolicies(current *cguv1alpha1.ClusterGroupUp
 // fail records remaining policies as unknown after a monitoring error and returns a failed CGU result for err.
 func (tracker *policyTracker) fail(err error) cguWatchResult {
 	klog.Warningf("Stopping CGU %s monitoring after an error: %v", tracker.key, err)
+
+	if !tracker.disconnectedAt.IsZero() && !tracker.needsRelist {
+		tracker.observationGap = true
+		markPolicyObservationGapAt(tracker.monitor, tracker.key,
+			"CGU watch continuity was not recovered", tracker.disconnectedAt)
+		tracker.disconnectedAt = time.Time{}
+	}
 
 	if tracker.active != "" {
 		tracker.reportPolicy(tracker.active)

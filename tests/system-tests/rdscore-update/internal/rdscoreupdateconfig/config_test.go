@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -25,6 +26,33 @@ func TestNewConfigLoadsDefaults(t *testing.T) {
 	require.False(t, cfg.ImageCacheMonitoring.Enabled)
 	require.False(t, cfg.ImageCacheMonitoring.FailOnIncomplete)
 	require.True(t, cfg.ImageCacheMonitoring.SaveSnapshots)
+}
+
+// TestRebootCaptureTimeout checks the default, custom configuration, environment override, and validation.
+func TestRebootCaptureTimeout(t *testing.T) {
+	clearConfigEnvironment(t)
+	t.Setenv(configFileEnv, writeConfigFile(t, "rdscoreupdate_reboot_capture_timeout_minutes: 20"))
+
+	cfg, err := NewConfig()
+	require.NoError(t, err)
+	require.Equal(t, 20*time.Minute, cfg.RebootCaptureTimeout())
+
+	t.Setenv("ECO_RDSCORE_UPDATE_REBOOT_CAPTURE_TIMEOUT_MINUTES", "25")
+
+	cfg, err = NewConfig()
+	require.NoError(t, err)
+	require.Equal(t, 25*time.Minute, cfg.RebootCaptureTimeout())
+
+	t.Setenv("ECO_RDSCORE_UPDATE_REBOOT_CAPTURE_TIMEOUT_MINUTES", "0")
+
+	cfg, err = NewConfig()
+	require.NoError(t, err)
+	require.Equal(t, 15*time.Minute, cfg.RebootCaptureTimeout())
+
+	t.Setenv("ECO_RDSCORE_UPDATE_REBOOT_CAPTURE_TIMEOUT_MINUTES", "-1")
+
+	_, err = NewConfig()
+	require.ErrorContains(t, err, "reboot capture timeout")
 }
 
 func TestImageCacheMonitoringConfiguration(t *testing.T) {
@@ -296,6 +324,7 @@ func clearConfigEnvironment(t *testing.T) {
 		"ECO_RDSCORE_UPDATE_MANAGED_CLUSTERS",
 		"ECO_RDSCORE_UPDATE_LABELS_TO_ADD",
 		"ECO_RDSCORE_UPDATE_LABELS_TO_REMOVE",
+		"ECO_RDSCORE_UPDATE_REBOOT_CAPTURE_TIMEOUT_MINUTES",
 		"ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_ENABLED",
 		"ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_FAIL_ON_INCOMPLETE",
 		"ECO_RDSCORE_UPDATE_IMAGE_CACHE_MONITORING_SAVE_SNAPSHOTS",

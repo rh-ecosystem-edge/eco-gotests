@@ -184,7 +184,7 @@ func (monitor *imageGapMonitor) nextRequest(
 			continue
 		}
 
-		ctx, cancel := context.WithTimeout(parent, bootCaptureTimeout)
+		ctx, cancel := context.WithTimeout(parent, imageCaptureTimeout)
 		monitor.running, monitor.runningCGU, monitor.cancelCapture, monitor.preempted = true, selected.cgu, cancel, false
 
 		return selected, ctx, cancel, true
