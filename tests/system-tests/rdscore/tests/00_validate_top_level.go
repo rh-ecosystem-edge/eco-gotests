@@ -323,6 +323,11 @@ var _ = Describe(
 				Label("pod-level-bond", "pod-level-pod-failure"), reportxml.ID("80490"),
 				rdscorecommon.VerifyPodLevelBondWorkloadsAfterPodCrashing)
 
+			// CNF-24983 TC2: verify audit and infrastructure log continuity across a one-minute network outage.
+			It("Verify audit and infrastructure logs are delivered across a one-minute network outage",
+				Label("log-forwarding", "kafka", "log-continuity", "network-outage"), reportxml.ID("91225"),
+				rdscorecommon.VerifyLogContinuityAcrossNetworkOutage)
+
 			Context("DPDK Rootless Tests", Label("dpdk"), func() {
 				BeforeAll(func(ctx SpecContext) {
 					By("Cleaning up any stale DPDK client pods before tests")

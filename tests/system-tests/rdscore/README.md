@@ -244,6 +244,7 @@ See `default.yaml` in the same directory for default values.
 | `ECO_RDSCORE_ROOTLESS_DPDK_CLIENT_IPVLAN_IPV4_DUMMY` | Rootless DPDK client IP VLAN IPv4 dummy |
 | `ECO_RDSCORE_DPDK_TEST_CONTAINER` | DPDK test container |
 | `ECO_RDSCORE_KAFKA_LOGS_LABEL` | Kafka logs label |
+| `ECO_RDSCORE_KCAT_CONSUMER_IMAGE` | Log-continuity in-cluster Kafka consumer image |
 | `ECO_RDSCORE_WHEREABOUT_NS` | Whereabout namespace |
 | `ECO_RDSCORE_WHEREABOUTS_ST_IMAGE_ONE` | Whereabouts statefulset image one |
 | `ECO_RDSCORE_WHEREABOUTS_ST_IMAGE_TWO` | Whereabouts statefulset image two |

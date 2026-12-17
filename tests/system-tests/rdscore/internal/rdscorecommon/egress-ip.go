@@ -621,6 +621,8 @@ func gracefulNodeReboot(nodeName string) error {
 		return fmt.Errorf("failed to cordon node %q due to %w", nodeName, err)
 	}
 
+	registerCordonedNode(nodeName)
+
 	time.Sleep(5 * time.Second)
 
 	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("Draining node %q", nodeName)
@@ -747,6 +749,8 @@ func gracefulNodeReboot(nodeName string) error {
 		return err
 	}
 
+	unregisterCordonedNode(nodeName)
+
 	time.Sleep(15 * time.Second)
 
 	return nil
@@ -867,11 +871,6 @@ func verifyEgressIPFailOver(isIPv6 bool) {
 func EnsureInNodeReadiness(ctx SpecContext) {
 	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("\t*** Ensure nodes are uncordoned and Ready ***")
 
-	if len(RDSCoreConfig.NodesCredentialsMap) == 0 {
-		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("BMC Details not specified")
-		Skip("BMC Details not specified. Skipping...")
-	}
-
 	By("Getting list of all nodes")
 
 	allNodes, err := nodes.List(APIClient, metav1.ListOptions{})
@@ -908,10 +907,17 @@ func EnsureInNodeReadiness(ctx SpecContext) {
 		}).WithTimeout(25*time.Minute).WithPolling(15*time.Second).WithContext(ctx).Should(BeTrue(),
 			"Node hasn't reached Ready state")
 
-		if _node.Object.Spec.Unschedulable {
+		// Restore only the nodes this run cordoned: the shared cleanup is
+		// registered by specs that may skip before cordoning anything, and
+		// uncordoning every unschedulable node would undo changes made by
+		// other tests or by administrators. Ownership is released after a
+		// successful restore so a later maintenance cordon is not undone.
+		if nodeCordonedByThisRun(_node.Definition.Name) && _node.Object.Spec.Unschedulable {
 			err := UncordonNode(_node, uncordonNodeInterval, uncordonNodeTimeout)
 			Expect(err).ToNot(HaveOccurred(),
 				fmt.Sprintf("Failed to uncordon %q", _node.Definition.Name))
+
+			unregisterCordonedNode(_node.Definition.Name)
 
 			time.Sleep(15 * time.Second)
 		}

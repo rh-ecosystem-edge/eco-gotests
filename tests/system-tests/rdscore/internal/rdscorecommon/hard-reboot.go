@@ -207,10 +207,13 @@ func VerifySoftReboot(ctx SpecContext) {
 		err := _node.Cordon()
 		Expect(err).ToNot(HaveOccurred(),
 			fmt.Sprintf("Failed to cordon %q due to %v", _node.Definition.Name, err))
+		registerCordonedNode(_node.Definition.Name)
 
 		defer func() {
 			if err := UncordonNode(_node, uncordonNodeInterval, uncordonNodeTimeout); err != nil {
 				klog.V(rdscoreparams.RDSCoreLogLevel).Infof("Deferred uncordon failed: %v", err)
+			} else {
+				unregisterCordonedNode(_node.Definition.Name)
 			}
 		}()
 

@@ -1164,10 +1164,13 @@ func ensurePodConnectivityAfterNodeDrain(
 
 	Expect(err).ToNot(HaveOccurred(),
 		fmt.Sprintf("Failed to cordon node %s due to: %v", nodeToDrain, err))
+	registerCordonedNode(nodeToDrain)
 
 	defer func() {
 		if err := UncordonNode(nodeObj, uncordonNodeInterval, uncordonNodeTimeout); err != nil {
 			klog.V(rdscoreparams.RDSCoreLogLevel).Infof("Deferred uncordon failed: %v", err)
+		} else {
+			unregisterCordonedNode(nodeToDrain)
 		}
 	}()
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -24,6 +25,42 @@ const (
 	drainNodeSkipWait     = 300              // Skip wait for stuck pods (5 min)
 	drainNodeRetryTimeout = 2 * time.Minute  // Retry window for transient failures
 )
+
+// cordonedNodes records the nodes this test run cordoned, so the shared
+// node-readiness cleanup restores only the nodes it changed itself instead of
+// uncordoning every unschedulable node in the cluster.
+var (
+	cordonedNodesMu sync.Mutex
+	cordonedNodes   = map[string]struct{}{}
+)
+
+// registerCordonedNode records that this test run cordoned the node.
+func registerCordonedNode(nodeName string) {
+	cordonedNodesMu.Lock()
+	defer cordonedNodesMu.Unlock()
+
+	cordonedNodes[nodeName] = struct{}{}
+}
+
+// unregisterCordonedNode removes the node from the cordon registry after its
+// cordon was successfully restored, so a later maintenance cordon is not
+// undone by a cleanup of this run.
+func unregisterCordonedNode(nodeName string) {
+	cordonedNodesMu.Lock()
+	defer cordonedNodesMu.Unlock()
+
+	delete(cordonedNodes, nodeName)
+}
+
+// nodeCordonedByThisRun reports whether this test run cordoned the node.
+func nodeCordonedByThisRun(nodeName string) bool {
+	cordonedNodesMu.Lock()
+	defer cordonedNodesMu.Unlock()
+
+	_, cordoned := cordonedNodes[nodeName]
+
+	return cordoned
+}
 
 // UncordonNode uncordons a node referenced by nodeToUncordon parameter.
 // It retries uncordoning for the specified timeout duration at regular intervals.
