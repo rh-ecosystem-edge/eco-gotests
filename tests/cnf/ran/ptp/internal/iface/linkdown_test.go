@@ -3,10 +3,16 @@
 package iface
 
 import (
+	"context"
 	"testing"
 
 	sriovv1 "github.com/k8snetworkplumbingwg/sriov-network-operator/api/v1"
+	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clients"
 	"github.com/stretchr/testify/assert"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	runtimeclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 //nolint:funlen // long due to number of test cases
@@ -120,6 +126,72 @@ func TestPFRequiresConfigDaemonPause(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, testCase.want, pfRequiresConfigDaemonPause(testCase.state, testCase.ifaceName))
+		})
+	}
+}
+
+func TestUpdateConfigDaemonSelector(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name     string
+		existing map[string]string
+		selector map[string]string
+		want     string
+	}{
+		{
+			name:     "pause",
+			existing: map[string]string{"node-role.kubernetes.io/master": ""},
+			selector: map[string]string{"sriov-paused": "true"},
+			want: `{"spec":{"configDaemonNodeSelector":` +
+				`{"node-role.kubernetes.io/master":null,"sriov-paused":"true"}}}`,
+		},
+		{
+			name:     "restore",
+			existing: map[string]string{"sriov-paused": "true"},
+			selector: map[string]string{"node-role.kubernetes.io/master": ""},
+			want: `{"spec":{"configDaemonNodeSelector":` +
+				`{"node-role.kubernetes.io/master":"","sriov-paused":null}}}`,
+		},
+		{
+			name:     "clear",
+			existing: map[string]string{"sriov-paused": "true"},
+			want:     `{"spec":{"configDaemonNodeSelector":null}}`,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			var patch []byte
+
+			apiClient := clients.GetTestClients(clients.TestClientParams{
+				K8sMockObjects: []runtime.Object{&sriovv1.SriovOperatorConfig{
+					ObjectMeta: metav1.ObjectMeta{Name: sriovOperatorConfigName, Namespace: sriovOperatorNamespace},
+					Spec: sriovv1.SriovOperatorConfigSpec{
+						ConfigDaemonNodeSelector: testCase.existing,
+						DisableDrain:             true,
+					},
+				}},
+				SchemeAttachers: []clients.SchemeAttacher{sriovv1.AddToScheme},
+				InterceptorFuncs: interceptor.Funcs{
+					Patch: func(
+						ctx context.Context, fakeClient runtimeclient.WithWatch, obj runtimeclient.Object,
+						clientPatch runtimeclient.Patch, opts ...runtimeclient.PatchOption) error {
+						var err error
+
+						patch, err = clientPatch.Data(obj)
+						assert.NoError(t, err)
+
+						return fakeClient.Patch(ctx, obj, clientPatch, opts...)
+					},
+				},
+			})
+
+			assert.NoError(t, updateConfigDaemonSelector(apiClient, testCase.selector))
+			// Only the selector is sent, so the fields that are false or 0 in the cluster are not removed.
+			assert.JSONEq(t, testCase.want, string(patch))
 		})
 	}
 }
