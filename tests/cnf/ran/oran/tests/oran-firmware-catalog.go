@@ -385,9 +385,7 @@ var _ = Describe("ORAN Firmware Catalog", Label(tsparams.LabelPreProvision, tspa
 
 			original, backup = snapshot, restoreCopy
 
-			err = HubAPIClient.Delete(ctx, original, client.Preconditions{
-				UID: &original.UID, ResourceVersion: &original.ResourceVersion,
-			})
+			err = HubAPIClient.Delete(ctx, original, client.Preconditions{UID: &original.UID})
 			// Recover after accepted or inconclusive requests. A conflict or admission rejection leaves the catalog intact.
 			recoverCatalog = err == nil || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) ||
 				apierrors.ReasonForError(err) == metav1.StatusReasonUnknown
