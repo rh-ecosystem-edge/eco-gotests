@@ -3,7 +3,10 @@ package processes
 import (
 	"context"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -53,6 +56,45 @@ var ptpProcessRegex = regexp.MustCompile(`/var/run/(ptp4l|ts2phc|phc2sys)\.(\d+)
 
 // ptp4lSocketIndexRegex matches HA phc2sys -z paths such as "/var/run/ptp4l.0.socket".
 var ptp4lSocketIndexRegex = regexp.MustCompile(`/var/run/ptp4l\.(\d+)\.socket`)
+
+// daemonManagedProcesses are the linuxptp processes the PTP daemon starts and stops itself. A PtpConfig reload tears
+// down and restarts every one of them on the affected node, regardless of which profile changed, so watching this set
+// is enough to decide whether the daemon has reconciled a configuration change.
+var daemonManagedProcesses = []PtpProcess{Ptp4l, Phc2sys, Ts2phc}
+
+// listProcessesCommand lists every process with its PID, age in seconds, and full command line. Age is read on the
+// node rather than derived from a timestamp so that comparisons are between two durations, which cancels any constant
+// clock offset between the node and the test runner. That matters here because clock correctness is what the suite is
+// testing.
+const listProcessesCommand = "ps -eo pid=,etimes=,args="
+
+// RunningProcess describes one running linuxptp process.
+type RunningProcess struct {
+	// PID is the process ID, which changes every time the daemon restarts the process.
+	PID string
+	// Age is how long the process has been running, as measured on the node.
+	Age time.Duration
+}
+
+// NodeProcesses maps a process key to the linuxptp process running under it on one node. The key is the executable
+// name joined with the config index it was started with, for example "ptp4l.0" or "phc2sys.0". Unlike the PID, the key
+// is stable across restarts, which makes it usable for comparing the set of processes before and after a reload.
+type NodeProcesses map[string]RunningProcess
+
+// Keys returns the sorted process keys running on the node.
+func (nodeProcesses NodeProcesses) Keys() []string {
+	return slices.Sorted(maps.Keys(nodeProcesses))
+}
+
+// Baseline is the set of linuxptp processes that were running across the cluster when it was last known to be healthy.
+// It is recorded by [RecordBaseline] in a BeforeEach and consumed by [WaitForProcessesReconciled], usually through
+// profiles.Settle, in the matching AfterEach.
+type Baseline struct {
+	// RecordedAt is when the baseline was recorded, used to decide which PtpConfigs were written during the spec.
+	RecordedAt time.Time
+	// Nodes maps each node name to the linuxptp processes that were running on it.
+	Nodes map[string]NodeProcesses
+}
 
 // validatePtpProcess rejects values that are not known process constants before they are used in shell commands.
 func validatePtpProcess(process PtpProcess) error {
@@ -305,6 +347,82 @@ func WaitForProcessRunning(
 	return nil
 }
 
+// RecordBaseline records the linuxptp processes running on every node that runs a PTP daemon, together with the time
+// of the recording.
+//
+// It must be called once the cluster is known to be healthy, which in practice means after the BeforeEach lock check.
+// A baseline recorded while the daemon is midway through a reload holds only the processes that happen to be up at
+// that moment, and would then be an unreachable target for [WaitForProcessesReconciled].
+func RecordBaseline(client *clients.Settings) (*Baseline, error) {
+	nodes, err := ptpdaemon.ListPtpDaemonNodes(client)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list PTP daemon nodes to record the process baseline: %w", err)
+	}
+
+	baseline := &Baseline{RecordedAt: time.Now(), Nodes: make(map[string]NodeProcesses, len(nodes))}
+
+	for _, node := range nodes {
+		nodeName := node.Definition.Name
+
+		nodeProcesses, err := recordNodeProcesses(client, nodeName)
+		if err != nil {
+			return nil, err
+		}
+
+		baseline.Nodes[nodeName] = nodeProcesses
+	}
+
+	return baseline, nil
+}
+
+// WaitForProcessesReconciled waits until every provided node is running exactly the processes recorded in the
+// baseline and all of them were started after the given time. It polls every 10 seconds until the timeout.
+//
+// Both conditions are needed. Requiring the processes to be newer than the write proves the daemon has acted on it,
+// which neither the process status metric nor the clock state metric can show while a reload is still queued.
+// Requiring the key set to match proves the reconciliation finished: the daemon stops every process before starting
+// any, and it staggers the restarts by several seconds, so a check that only looked at the processes currently up
+// would pass during that window while most of them were still missing.
+func WaitForProcessesReconciled(
+	client *clients.Settings,
+	nodeNames []string,
+	baseline *Baseline,
+	since time.Time,
+	timeout time.Duration) error {
+	if baseline == nil {
+		return fmt.Errorf("cannot wait for processes to reconcile without a baseline recorded by RecordBaseline")
+	}
+
+	if len(nodeNames) == 0 {
+		return nil
+	}
+
+	var lastErr error
+
+	err := wait.PollUntilContextTimeout(
+		context.TODO(), 10*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+			lastErr = checkProcessesReconciled(client, nodeNames, baseline, since)
+			if lastErr != nil {
+				klog.V(tsparams.LogLevel).Infof("Daemon has not reconciled its processes yet: %v", lastErr)
+
+				return false, nil
+			}
+
+			return true, nil
+		})
+	if err != nil {
+		// The error from the last check says which node and process blocked reconciliation, which is far more
+		// useful than the bare timeout, so prefer it when there is one.
+		if lastErr != nil {
+			return fmt.Errorf("failed to wait for the daemon to reconcile its processes after %s: %w", timeout, lastErr)
+		}
+
+		return fmt.Errorf("failed to wait for the daemon to reconcile its processes after %s: %w", timeout, err)
+	}
+
+	return nil
+}
+
 // getRelatedIndices returns the ptp4l config index numbers associated with relatedProcess on a node.
 // For phc2sys, HA profiles reference related ptp4l instances via -z /var/run/ptp4l.<n>.socket on the cmdline; those
 // socket indices are preferred. Same-index /var/run/phc2sys.*.config fallback is used only when the cmdline was
@@ -427,4 +545,118 @@ func getRelatedIndicesFromConfig(
 	}
 
 	return indices, nil
+}
+
+// checkProcessesReconciled performs a single reconciliation check across the provided nodes. It returns nil when
+// every node is running the baseline process set and every process started after the given time.
+func checkProcessesReconciled(
+	client *clients.Settings, nodeNames []string, baseline *Baseline, since time.Time) error {
+	// Elapsed is recomputed on every check so that it is compared against a process age read at roughly the same
+	// moment. A process is newer than the write when it has been running for less time than has passed since.
+	elapsed := time.Since(since)
+
+	for _, nodeName := range nodeNames {
+		expected, ok := baseline.Nodes[nodeName]
+		if !ok {
+			return fmt.Errorf("no baseline processes recorded for node %s", nodeName)
+		}
+
+		actual, err := recordNodeProcesses(client, nodeName)
+		if err != nil {
+			return err
+		}
+
+		if !slices.Equal(expected.Keys(), actual.Keys()) {
+			return fmt.Errorf("node %s is running processes %v but expected %v",
+				nodeName, actual.Keys(), expected.Keys())
+		}
+
+		for key, process := range actual {
+			if process.Age >= elapsed {
+				return fmt.Errorf(
+					"node %s process %s (pid %s) has been running for %s, which is longer than the %s since "+
+						"the PtpConfig was written, so the daemon has not restarted it yet",
+					nodeName, key, process.PID, process.Age, elapsed)
+			}
+		}
+	}
+
+	return nil
+}
+
+// recordNodeProcesses records the linuxptp processes running on a single node.
+func recordNodeProcesses(client *clients.Settings, nodeName string) (NodeProcesses, error) {
+	output, err := ptpdaemon.ExecuteCommandInPtpDaemonPod(client, nodeName, listProcessesCommand,
+		ptpdaemon.WithRetries(3),
+		ptpdaemon.WithRetryOnError(true),
+		ptpdaemon.WithRetryOnEmptyOutput(true),
+		ptpdaemon.WithRetryDelay(3*time.Second))
+	if err != nil {
+		return nil, fmt.Errorf("failed to list processes on node %s: %w", nodeName, err)
+	}
+
+	nodeProcesses := make(NodeProcesses)
+
+	for line := range strings.SplitSeq(output, "\n") {
+		key, process, ok := parseProcessLine(line)
+		if !ok {
+			continue
+		}
+
+		nodeProcesses[key] = process
+	}
+
+	return nodeProcesses, nil
+}
+
+// parseProcessLine parses one line of [listProcessesCommand] output into a [NodeProcesses] entry. It returns false
+// when the line is malformed or is not one of the [daemonManagedProcesses].
+func parseProcessLine(line string) (string, RunningProcess, bool) {
+	fields := strings.Fields(line)
+
+	// A usable line is the PID, the age, and at least the executable.
+	if len(fields) < 3 {
+		return "", RunningProcess{}, false
+	}
+
+	pid, ageSeconds, args := fields[0], fields[1], fields[2:]
+
+	seconds, err := strconv.Atoi(ageSeconds)
+	if err != nil {
+		return "", RunningProcess{}, false
+	}
+
+	process, ok := matchDaemonManagedProcess(args)
+	if !ok {
+		return "", RunningProcess{}, false
+	}
+
+	key := string(process)
+
+	// The daemon runs one ptp4l per profile, so the executable name alone is not unique. The config index it was
+	// started with is, and unlike the PID it survives a restart.
+	if matches := ptpProcessRegex.FindStringSubmatch(strings.Join(args, " ")); matches != nil {
+		key = fmt.Sprintf("%s.%s", process, matches[2])
+	}
+
+	return key, RunningProcess{PID: pid, Age: time.Duration(seconds) * time.Second}, true
+}
+
+// matchDaemonManagedProcess returns the daemon-managed process the command line belongs to. The executable is located
+// by scanning the arguments rather than taking the first one, because the daemon launches these processes through
+// chrt.
+func matchDaemonManagedProcess(args []string) (PtpProcess, bool) {
+	for _, arg := range args {
+		// Only the executable itself is considered, so that a process referencing another process's config or
+		// socket path is not mistaken for it.
+		base := arg[strings.LastIndex(arg, "/")+1:]
+
+		for _, process := range daemonManagedProcesses {
+			if base == string(process) {
+				return process, true
+			}
+		}
+	}
+
+	return "", false
 }
