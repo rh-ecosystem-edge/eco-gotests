@@ -38,7 +38,7 @@ func ExecuteQuery[V constraints.Integer](
 
 	klog.V(tsparams.LogLevel).Infof("Executing query: %s", queryString)
 
-	result, warnings, err := client.Query(ctx, queryString, queryTime)
+	result, warnings, _, err := client.Query(ctx, queryString, queryTime)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +78,7 @@ func ExecuteQueryRange[V constraints.Integer](
 
 	klog.V(tsparams.LogLevel).Infof("Executing query range: %s", queryString)
 
-	result, warnings, err := client.QueryRange(ctx, queryString, metricQuery.Range())
+	result, warnings, _, err := client.QueryRange(ctx, queryString, metricQuery.Range())
 	if err != nil {
 		return nil, err
 	}

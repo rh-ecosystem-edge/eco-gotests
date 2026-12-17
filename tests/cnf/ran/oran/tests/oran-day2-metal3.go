@@ -311,8 +311,10 @@ func verifyFirmwareUpdate(prBuilder *oran.ProvisioningRequestBuilder, componentT
 
 		var expectedFirmware hardwaremanagementv1alpha1.Firmware
 		if componentType == "bmc" {
+			//nolint:staticcheck // This day-2 scenario uses an inline firmware profile.
 			expectedFirmware = hwProfileBuilder.Object.Spec.BmcFirmware
 		} else {
+			//nolint:staticcheck // This day-2 scenario uses an inline firmware profile.
 			expectedFirmware = hwProfileBuilder.Object.Spec.BiosFirmware
 		}
 

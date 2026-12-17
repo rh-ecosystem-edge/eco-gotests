@@ -1,0 +1,653 @@
+package tests
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	hardwaremanagementv1alpha1 "github.com/openshift-kni/oran-o2ims/api/hardwaremanagement/v1alpha1"
+	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/namespace"
+	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/oran"
+	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/reportxml"
+	. "github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/internal/raninittools"
+	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/oran/internal/tsparams"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/rand"
+	"k8s.io/client-go/util/retry"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+const firmwareReconcileTimeout = 2 * time.Minute
+
+// Pre-provision lets these cases run independently of whether provisioning succeeds.
+var _ = Describe("ORAN Firmware Catalog", Label(tsparams.LabelPreProvision, tsparams.LabelFirmwareCatalog), func() {
+	BeforeEach(func(ctx SpecContext) {
+		By("checking whether the hub supports HardwareProfile firmware image references")
+
+		crd := &unstructured.Unstructured{}
+		crd.SetGroupVersionKind(schema.GroupVersionKind{
+			Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition",
+		})
+		crdName := "hardwareprofiles." + hardwaremanagementv1alpha1.GroupVersion.Group
+
+		err := HubAPIClient.Get(ctx, client.ObjectKey{Name: crdName}, crd)
+		if apierrors.IsNotFound(err) {
+			Skip("Firmware catalog references require the HardwareProfile CRD")
+		}
+
+		Expect(err).ToNot(HaveOccurred(), "Failed to get CRD %s", crdName)
+
+		versions, _, err := unstructured.NestedSlice(crd.Object, "spec", "versions")
+		Expect(err).ToNot(HaveOccurred(), "Failed to read versions from CRD %s", crdName)
+		Expect(versions).ToNot(BeEmpty(), "Expected at least one version in CRD %s", crdName)
+
+		for _, item := range versions {
+			version, isObject := item.(map[string]any)
+			Expect(isObject).To(BeTrue(), "Expected a version object in CRD %s", crdName)
+
+			if version["name"] == hardwaremanagementv1alpha1.GroupVersion.Version && version["served"] == true {
+				_, supported, err := unstructured.NestedFieldNoCopy(
+					version, "schema", "openAPIV3Schema", "properties", "spec", "properties", "firmwareImages")
+				Expect(err).ToNot(HaveOccurred(), "Failed to read the firmwareImages schema from CRD %s", crdName)
+
+				if supported {
+					return
+				}
+			}
+		}
+
+		Skip("Firmware catalog references require spec.firmwareImages in the HardwareProfile CRD (O-Cloud Manager 5.1)")
+	})
+
+	It("Reject in-place modification of firmware catalog entry fields", reportxml.ID("89908"), func() {
+		image := newFirmwareTestImage(tsparams.FirmwareBIOSEntry, hardwaremanagementv1alpha1.ComponentBIOS)
+		addFirmwareTestImages(image)
+		waitForFirmwareCatalogValidation(image)
+
+		By("recording the test image's name, component, URL, version, and vendor")
+
+		original, found := requireFirmwareCatalog().GetImage(image.Name)
+		Expect(found).To(BeTrue(), "Expected to find test image %s", image.Name)
+
+		By("attempting to change only the test image URL")
+
+		_, err := updateFirmwareCatalog(func(catalog *oran.FirmwareCatalogBuilder) bool {
+			for index, entry := range catalog.Definition.Spec.Images {
+				if entry.Name == original.Name {
+					catalog.Definition.Spec.Images[index].URL = tsparams.FirmwareURLBase + "new-url.bin"
+
+					return true
+				}
+			}
+
+			Fail(fmt.Sprintf("Test image %s disappeared before the URL change", original.Name))
+
+			return false
+		})
+		Expect(err).To(MatchError(And(
+			ContainSubstring(tsparams.FirmwareEntriesImmutable), ContainSubstring(tsparams.FirmwareURLImmutable),
+		)), "Expected the webhook to reject changing the URL of %s", original.Name)
+	})
+
+	It("Allow updating firmware catalog entry description", reportxml.ID("89909"), func() {
+		image := newFirmwareTestImage(tsparams.FirmwareBIOSEntry, hardwaremanagementv1alpha1.ComponentBIOS)
+		addFirmwareTestImages(image)
+
+		By("recording the test image fields and its current description")
+
+		original, found := requireFirmwareCatalog().GetImage(image.Name)
+		Expect(found).To(BeTrue(), "Expected to find test image %s", image.Name)
+
+		DeferCleanup(func() {
+			_, err := updateFirmwareCatalog(func(catalog *oran.FirmwareCatalogBuilder) bool {
+				current, found := catalog.GetImage(original.Name)
+				if !found || current.Description == original.Description {
+					return false
+				}
+
+				catalog.WithImageDescription(original.Name, original.Description)
+
+				return true
+			})
+			Expect(err).ToNot(HaveOccurred(), "Failed to restore the description of %s", original.Name)
+		})
+
+		By("updating only the test image description")
+
+		_, err := updateFirmwareCatalog(func(catalog *oran.FirmwareCatalogBuilder) bool {
+			catalog.WithImageDescription(original.Name, tsparams.FirmwareDescription)
+
+			return true
+		})
+		Expect(err).ToNot(HaveOccurred(), "Failed to update the description of %s", original.Name)
+
+		By("retrieving the catalog and comparing the test image with the recorded fields")
+
+		expected := original
+		expected.Description = tsparams.FirmwareDescription
+		actual, found := requireFirmwareCatalog().GetImage(original.Name)
+		Expect(found).To(BeTrue(), "Expected to find the updated image %s", original.Name)
+		Expect(actual).To(Equal(expected), "Expected only the description of %s to change", original.Name)
+	})
+
+	It("Allow adding new entries to the firmware catalog", reportxml.ID("89910"), func() {
+		addFirmwareTestImages(newFirmwareTestImage(tsparams.FirmwareBIOSEntry, hardwaremanagementv1alpha1.ComponentBIOS))
+		newImage := newFirmwareTestImage(tsparams.FirmwareBIOSEntry, hardwaremanagementv1alpha1.ComponentBIOS)
+
+		By("recording the existing images and appending a unique BIOS image")
+
+		before, updated, err := appendFirmwareTestImages(newImage)
+		Expect(err).ToNot(HaveOccurred(), "Failed to append new BIOS image %s", newImage.Name)
+		Expect(updated.Definition.Spec.Images).To(Equal(append(before, newImage)),
+			"Expected the catalog to contain its original images and the new BIOS image %s", newImage.Name)
+
+		By("waiting for the controller to validate the new image at the current generation")
+		waitForFirmwareCatalogValidation(newImage)
+	})
+
+	It("Reject firmware catalog entry with malformed URL", reportxml.ID("89911"), func() {
+		validImage := newFirmwareTestImage(tsparams.FirmwareBIOSEntry, hardwaremanagementv1alpha1.ComponentBIOS)
+		addFirmwareTestImages(validImage)
+		waitForFirmwareCatalogValidation(validImage)
+
+		By("attempting to append a unique BIOS image with a malformed URL")
+
+		image := newFirmwareTestImage(tsparams.FirmwareInvalidEntry, hardwaremanagementv1alpha1.ComponentBIOS)
+		image.URL = "not-a-valid-url"
+		before, _, err := appendFirmwareTestImages(image)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "Expected CRD schema validation to reject %s, got %v", image.Name, err)
+		Expect(err).To(MatchError(Or(
+			ContainSubstring(tsparams.FirmwareURLValidation),
+			And(ContainSubstring(".url"), ContainSubstring("should match")),
+		)), "Expected the validation error to identify the malformed URL of %s", image.Name)
+
+		By("retrieving the catalog to confirm the malformed image is absent")
+		Expect(requireFirmwareCatalog().Definition.Spec.Images).To(Equal(before),
+			"Expected the catalog images to match the pre-update images after rejecting %s", image.Name)
+	})
+
+	It("Reject removal of firmware catalog entry referenced by a HardwareProfile", reportxml.ID("89912"), func() {
+		image := newFirmwareTestImage(tsparams.FirmwareBIOSEntry, hardwaremanagementv1alpha1.ComponentBIOS)
+		addFirmwareTestImages(image)
+		profile := newFirmwareTestProfile(firmwareTestName(tsparams.FirmwareTestProfile), tsparams.O2IMSNamespace, image.Name)
+		Expect(createFirmwareTestProfile(profile)).To(Succeed(), "Failed to create profile referencing %s", image.Name)
+
+		By("recording the firmware image referenced by the test HardwareProfile")
+
+		references := profile.Definition.Spec.FirmwareImages
+		Expect(references).To(Equal([]string{image.Name}), "Expected the test profile to reference %s", image.Name)
+
+		By("attempting to remove the referenced image from the catalog")
+
+		_, err := updateFirmwareCatalog(func(catalog *oran.FirmwareCatalogBuilder) bool {
+			catalog.WithoutImage(references[0])
+
+			return true
+		})
+		Expect(err).To(MatchError(And(ContainSubstring(tsparams.FirmwareEntryReferenced), ContainSubstring(image.Name))),
+			"Expected the webhook to reject removal of the referenced image %s", image.Name)
+
+		By("retrieving the catalog to verify the referenced image still has its original fields")
+
+		actual, found := requireFirmwareCatalog().GetImage(image.Name)
+		Expect(found).To(BeTrue(), "Expected the referenced image %s to remain present", image.Name)
+		Expect(actual).To(Equal(image), "Expected the referenced image %s to retain its original fields", image.Name)
+	})
+
+	It("Reject HardwareProfile referencing non-existent firmware catalog entry", reportxml.ID("89913"), func() {
+		addFirmwareTestImages(newFirmwareTestImage(tsparams.FirmwareBIOSEntry, hardwaremanagementv1alpha1.ComponentBIOS))
+
+		missingImage := firmwareTestName(tsparams.FirmwareMissingEntry)
+		_, found := requireFirmwareCatalog().GetImage(missingImage)
+		Expect(found).To(BeFalse(), "Expected firmware image %s to be absent before creating the profile", missingImage)
+
+		By("attempting to create a HardwareProfile that references the missing image")
+
+		profile := newFirmwareTestProfile(
+			firmwareTestName(tsparams.FirmwareTestProfile), tsparams.O2IMSNamespace, missingImage)
+		err := createFirmwareTestProfile(profile)
+		Expect(err).To(MatchError(And(ContainSubstring(tsparams.FirmwareEntryNotFound), ContainSubstring(missingImage))),
+			"Expected the webhook to reject a reference to the missing image %s", missingImage)
+	})
+
+	It("Reject HardwareProfile referencing more than one bios or bmc firmware image", reportxml.ID("89914"), func() {
+		biosFirst := newFirmwareTestImage(tsparams.FirmwareBIOSEntry, hardwaremanagementv1alpha1.ComponentBIOS)
+		biosSecond := newFirmwareTestImage(tsparams.FirmwareBIOSEntry, hardwaremanagementv1alpha1.ComponentBIOS)
+		bmcFirst := newFirmwareTestImage(tsparams.FirmwareBMCEntry, hardwaremanagementv1alpha1.ComponentBMC)
+		bmcSecond := newFirmwareTestImage(tsparams.FirmwareBMCEntry, hardwaremanagementv1alpha1.ComponentBMC)
+		addFirmwareTestImages(biosFirst, biosSecond, bmcFirst, bmcSecond)
+
+		for _, pair := range [][2]hardwaremanagementv1alpha1.FirmwareImage{{biosFirst, biosSecond}, {bmcFirst, bmcSecond}} {
+			component := pair[0].Component
+
+			By(fmt.Sprintf("attempting to create a HardwareProfile referencing two distinct %s images", component))
+
+			profile := newFirmwareTestProfile(firmwareTestName(tsparams.FirmwareTestProfile), tsparams.O2IMSNamespace,
+				pair[0].Name, pair[1].Name)
+			err := createFirmwareTestProfile(profile)
+			Expect(err).To(MatchError(And(
+				ContainSubstring(tsparams.FirmwareComponentLimit), ContainSubstring(fmt.Sprintf("component %q", component)),
+			)), "Expected the webhook to reject two images for component %s", component)
+		}
+	})
+
+	// No Polarion ID yet: Reject HardwareProfile combining firmwareImages with deprecated inline firmware fields
+	It("Reject HardwareProfile combining firmwareImages with deprecated inline firmware fields", func() {
+		image := newFirmwareTestImage(tsparams.FirmwareBIOSEntry, hardwaremanagementv1alpha1.ComponentBIOS)
+		addFirmwareTestImages(image)
+		inline := hardwaremanagementv1alpha1.Firmware{Version: image.Version, URL: image.URL}
+
+		bios := newFirmwareTestProfile(firmwareTestName(tsparams.FirmwareTestProfile), tsparams.O2IMSNamespace, image.Name).
+			WithBiosFirmware(inline)
+		bmc := newFirmwareTestProfile(firmwareTestName(tsparams.FirmwareTestProfile), tsparams.O2IMSNamespace, image.Name).
+			WithBmcFirmware(inline)
+		nic := newFirmwareTestProfile(firmwareTestName(tsparams.FirmwareTestProfile), tsparams.O2IMSNamespace, image.Name).
+			WithNicFirmware([]hardwaremanagementv1alpha1.Nic{{Version: inline.Version, URL: inline.URL}})
+
+		for _, attempt := range []struct {
+			field   string
+			profile *oran.HardwareProfileBuilder
+		}{{"biosFirmware", bios}, {"bmcFirmware", bmc}, {"nicFirmware", nic}} {
+			By(fmt.Sprintf("attempting to create a HardwareProfile with firmwareImages and %s", attempt.field))
+
+			err := createFirmwareTestProfile(attempt.profile)
+			Expect(err).To(MatchError(ContainSubstring(tsparams.FirmwareInlineConflict)),
+				"Expected the webhook to reject combining firmwareImages with %s", attempt.field)
+		}
+	})
+
+	// No Polarion ID yet: Reject firmwareImages HardwareProfile in a namespace without a FirmwareCatalog
+	It("Reject firmwareImages HardwareProfile in a namespace without a FirmwareCatalog", func(ctx SpecContext) {
+		image := newFirmwareTestImage(tsparams.FirmwareBIOSEntry, hardwaremanagementv1alpha1.ComponentBIOS)
+		addFirmwareTestImages(image)
+
+		By("creating a test namespace with no FirmwareCatalog")
+
+		namespaceName := firmwareTestName(tsparams.FirmwareTestNamespace)
+		testNamespace := namespace.NewBuilder(HubAPIClient, namespaceName).Definition
+		Expect(HubAPIClient.Create(ctx, testNamespace)).To(Succeed(), "Failed to create test namespace %s", namespaceName)
+		DeferCleanup(deleteFirmwareTestObject, testNamespace, testNamespace.DeepCopy())
+
+		catalogs, err := oran.ListFirmwareCatalogs(HubAPIClient, client.InNamespace(namespaceName))
+		Expect(err).ToNot(HaveOccurred(), "Failed to list FirmwareCatalogs in %s", namespaceName)
+		Expect(catalogs).To(BeEmpty(), "Expected no FirmwareCatalog in %s", namespaceName)
+
+		name := firmwareTestName(tsparams.FirmwareTestProfile)
+
+		By("attempting to create the HardwareProfile in the namespace without a catalog")
+
+		profile := newFirmwareTestProfile(name, namespaceName, image.Name)
+		err = createFirmwareTestProfile(profile)
+		Expect(err).To(MatchError(ContainSubstring(tsparams.FirmwareOperatorNamespaceRequired)),
+			"Expected the webhook to reject firmwareImages in namespace %s", namespaceName)
+
+		By("listing HardwareProfiles to confirm the rejected profile is absent")
+		expectFirmwareTestProfileAbsent(name, namespaceName)
+
+		By("creating the same HardwareProfile in the operator namespace")
+
+		profile = newFirmwareTestProfile(name, tsparams.O2IMSNamespace, image.Name)
+		Expect(createFirmwareTestProfile(profile)).To(Succeed(),
+			"Expected the same HardwareProfile to be accepted in %s", tsparams.O2IMSNamespace)
+
+		By("deleting the accepted profile and confirming it is gone")
+		deleteFirmwareTestObject(profile.Definition, &hardwaremanagementv1alpha1.HardwareProfile{})
+	})
+
+	// No Polarion ID yet: Reject HardwareProfile with duplicate firmwareImages entries
+	It("Reject HardwareProfile with duplicate firmwareImages entries", func() {
+		image := newFirmwareTestImage(tsparams.FirmwareNICEntry, hardwaremanagementv1alpha1.ComponentNIC)
+		addFirmwareTestImages(image)
+
+		By("attempting to create a HardwareProfile referencing the same NIC image twice")
+
+		name := firmwareTestName(tsparams.FirmwareTestProfile)
+		profile := newFirmwareTestProfile(name, tsparams.O2IMSNamespace, image.Name, image.Name)
+		err := createFirmwareTestProfile(profile)
+		Expect(err).To(MatchError(And(ContainSubstring(tsparams.FirmwareDuplicateEntry), ContainSubstring(image.Name))),
+			"Expected the webhook to reject duplicate references to %s", image.Name)
+
+		By("listing HardwareProfiles to confirm the rejected profile is absent")
+		expectFirmwareTestProfileAbsent(name, tsparams.O2IMSNamespace)
+	})
+
+	// No Polarion ID yet: Reject deletion of the whole FirmwareCatalog while an entry is referenced
+	It("Reject deletion of the whole FirmwareCatalog while an entry is referenced", Serial, func(ctx SpecContext) {
+		image := newFirmwareTestImage(tsparams.FirmwareBIOSEntry, hardwaremanagementv1alpha1.ComponentBIOS)
+		otherImage := newFirmwareTestImage(tsparams.FirmwareNICEntry, hardwaremanagementv1alpha1.ComponentNIC)
+		addFirmwareTestImages(image, otherImage)
+		profile := newFirmwareTestProfile(firmwareTestName(tsparams.FirmwareTestProfile), tsparams.O2IMSNamespace, image.Name)
+		Expect(createFirmwareTestProfile(profile)).To(Succeed(), "Failed to create profile referencing %s", image.Name)
+		waitForFirmwareCatalogValidation(image, otherImage)
+
+		var (
+			original       *hardwaremanagementv1alpha1.FirmwareCatalog
+			manifest       *unstructured.Unstructured
+			recoverCatalog bool
+		)
+
+		// Cleanup runs before the test profile and images are removed.
+		DeferCleanup(func() {
+			if recoverCatalog {
+				restoreFirmwareCatalog(original, manifest)
+			}
+		})
+
+		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			catalog := requireFirmwareCatalog()
+			snapshot := catalog.Definition.DeepCopy()
+			Expect(snapshot.DeletionTimestamp.IsZero()).To(BeTrue(), "Expected the original catalog to be active")
+			Expect(snapshot.Spec.Images).To(ContainElements(image, otherImage),
+				"Expected the backup to include both test images")
+
+			By("backing up the catalog in memory and validating the stripped copy with server-side dry-run")
+
+			restoreManifest := firmwareCatalogRestoreManifest(catalog)
+			Expect(applyFirmwareCatalogBackup(ctx, restoreManifest.DeepCopy(), client.DryRunAll)).To(Succeed(),
+				"Expected server-side dry-run to accept the firmware catalog backup")
+
+			By("attempting to delete the backed-up catalog while the test profile references it")
+
+			original, manifest = snapshot, restoreManifest
+
+			err := HubAPIClient.Delete(ctx, original, client.Preconditions{
+				UID: &original.UID, ResourceVersion: &original.ResourceVersion,
+			})
+			// Recover after accepted or inconclusive requests. A conflict or admission rejection leaves the catalog intact.
+			recoverCatalog = err == nil || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) ||
+				apierrors.ReasonForError(err) == metav1.StatusReasonUnknown
+
+			return err
+		})
+		Expect(err).To(MatchError(And(ContainSubstring(tsparams.FirmwareEntryReferenced), ContainSubstring(image.Name))),
+			"Expected the webhook to reject deleting the catalog while %s is referenced", image.Name)
+
+		By("retrieving the catalog and comparing its UID and images with the backup")
+
+		current := requireFirmwareCatalog().Definition
+		Expect(current.UID).To(Equal(original.UID), "Expected the original catalog to remain present")
+		Expect(current.DeletionTimestamp.IsZero()).To(BeTrue(), "Expected the original catalog to remain active")
+		Expect(current.Spec.Images).To(Equal(original.Spec.Images), "Expected the catalog images to match the backup")
+	})
+})
+
+// pullFirmwareCatalog reads the operator's singleton catalog from the hub.
+func pullFirmwareCatalog() (*oran.FirmwareCatalogBuilder, error) {
+	return oran.PullFirmwareCatalog(HubAPIClient, hardwaremanagementv1alpha1.FirmwareCatalogName, tsparams.O2IMSNamespace)
+}
+
+// firmwareTestName generates a unique name for a resource or catalog image owned by the test.
+func firmwareTestName(prefix string) string {
+	return prefix + "-" + rand.String(10)
+}
+
+// newFirmwareTestImage builds an image with a unique name and a schema-valid URL.
+func newFirmwareTestImage(prefix, component string) hardwaremanagementv1alpha1.FirmwareImage {
+	name := firmwareTestName(prefix)
+
+	return hardwaremanagementv1alpha1.FirmwareImage{
+		Name: name, Component: component, URL: tsparams.FirmwareURLBase + name + ".bin",
+		Version: tsparams.FirmwareVersion, Vendor: "test-vendor",
+	}
+}
+
+// requireFirmwareCatalog gets the singleton catalog from the hub.
+func requireFirmwareCatalog() *oran.FirmwareCatalogBuilder {
+	catalog, err := pullFirmwareCatalog()
+	Expect(err).ToNot(HaveOccurred(), "Failed to get FirmwareCatalog %s/%s",
+		tsparams.O2IMSNamespace, hardwaremanagementv1alpha1.FirmwareCatalogName)
+
+	return catalog
+}
+
+// updateFirmwareCatalog retries updates against a fresh catalog when the resource version changes.
+func updateFirmwareCatalog(change func(*oran.FirmwareCatalogBuilder) bool) (*oran.FirmwareCatalogBuilder, error) {
+	var catalog *oran.FirmwareCatalogBuilder
+
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var err error
+
+		catalog, err = pullFirmwareCatalog()
+		if err != nil || !change(catalog) {
+			return err
+		}
+
+		_, err = catalog.Update()
+
+		return err
+	})
+
+	return catalog, err
+}
+
+// addFirmwareTestImages adds the catalog entries needed by a test and schedules their removal.
+func addFirmwareTestImages(images ...hardwaremanagementv1alpha1.FirmwareImage) {
+	By("adding dedicated test images to the firmware catalog")
+
+	_, _, err := appendFirmwareTestImages(images...)
+	Expect(err).ToNot(HaveOccurred(), "Failed to add test images %+v to the firmware catalog", images)
+}
+
+// appendFirmwareTestImages records the previous spec for verification and cleans up any images the API accepts.
+func appendFirmwareTestImages(images ...hardwaremanagementv1alpha1.FirmwareImage) (
+	[]hardwaremanagementv1alpha1.FirmwareImage, *oran.FirmwareCatalogBuilder, error) {
+	var before []hardwaremanagementv1alpha1.FirmwareImage
+
+	updated, err := updateFirmwareCatalog(func(catalog *oran.FirmwareCatalogBuilder) bool {
+		before = slices.Clone(catalog.Definition.Spec.Images)
+
+		for _, image := range images {
+			_, found := catalog.GetImage(image.Name)
+			Expect(found).To(BeFalse(), "Expected test image name %s to be unused", image.Name)
+			catalog.WithImage(image)
+		}
+
+		return true
+	})
+	if err == nil {
+		DeferCleanup(removeFirmwareTestImages, images)
+	}
+
+	return before, updated, err
+}
+
+// removeFirmwareTestImages removes only the images added by the test from the latest catalog spec.
+func removeFirmwareTestImages(images []hardwaremanagementv1alpha1.FirmwareImage) {
+	By("removing the images added by the test")
+
+	_, err := updateFirmwareCatalog(func(catalog *oran.FirmwareCatalogBuilder) bool {
+		changed := false
+
+		for _, image := range images {
+			if _, found := catalog.GetImage(image.Name); found {
+				catalog.WithoutImage(image.Name)
+
+				changed = true
+			}
+		}
+
+		return changed
+	})
+	Expect(err).ToNot(HaveOccurred(), "Failed to remove test images from the firmware catalog")
+
+	catalog := requireFirmwareCatalog()
+	for _, image := range images {
+		_, found := catalog.GetImage(image.Name)
+		Expect(found).To(BeFalse(), "Expected test image %s to be absent after cleanup", image.Name)
+	}
+}
+
+// waitForFirmwareCatalogValidation waits for the catalog controller to observe the current generation and images.
+func waitForFirmwareCatalogValidation(images ...hardwaremanagementv1alpha1.FirmwareImage) {
+	Eventually(func(check Gomega) {
+		catalog, err := pullFirmwareCatalog()
+		check.Expect(err).ToNot(HaveOccurred(), "Failed to retrieve the catalog while waiting for validation")
+
+		status := catalog.Definition.Status
+		check.Expect(status.ObservedGeneration).To(Equal(catalog.Definition.Generation),
+			"Expected the catalog status to observe the current generation")
+
+		condition := meta.FindStatusCondition(status.Conditions, string(hardwaremanagementv1alpha1.Validation))
+		check.Expect(condition).ToNot(BeNil(), "Expected the catalog to report a Validation condition")
+		check.Expect(condition.Status).To(Equal(metav1.ConditionTrue), "Expected the catalog Validation condition to be True")
+		check.Expect(condition.ObservedGeneration).To(Equal(catalog.Definition.Generation),
+			"Expected the Validation condition to observe the current generation")
+
+		for _, image := range images {
+			imageStatus, found := catalog.GetImageStatus(image.Name)
+			check.Expect(found).To(BeTrue(), "Expected the catalog to report validation status for %s", image.Name)
+			check.Expect(imageStatus.Valid).To(BeTrue(), "Expected image %s to be valid", image.Name)
+			check.Expect(imageStatus.Reason).To(Equal(tsparams.FirmwareValidReason),
+				"Expected a Valid reason for %s", image.Name)
+		}
+	}, firmwareReconcileTimeout, time.Second).
+		Should(Succeed(), "Expected the firmware catalog controller to finish validation")
+}
+
+// newFirmwareTestProfile builds a HardwareProfile with the required BIOS section and requested image references.
+func newFirmwareTestProfile(name, namespaceName string, images ...string) *oran.HardwareProfileBuilder {
+	return oran.NewHardwareProfileBuilder(HubAPIClient, name, namespaceName).
+		WithBiosAttributes(nil).WithFirmwareImages(images)
+}
+
+// createFirmwareTestProfile registers cleanup for any profile accepted by the API.
+func createFirmwareTestProfile(profile *oran.HardwareProfileBuilder) error {
+	// Use strict creation so an existing object can never be mistaken for one owned by this test.
+	err := HubAPIClient.Create(context.Background(), profile.Definition)
+	if err == nil {
+		DeferCleanup(deleteFirmwareTestObject, profile.Definition, &hardwaremanagementv1alpha1.HardwareProfile{})
+	}
+
+	return err
+}
+
+// deleteFirmwareTestObject deletes only the created UID and waits for it to disappear.
+func deleteFirmwareTestObject(object, current client.Object) {
+	ctx := context.Background()
+	key := client.ObjectKeyFromObject(object)
+	uid := object.GetUID()
+	Expect(uid).ToNot(BeEmpty(), "Expected a server-assigned UID for test object %s", key)
+	Expect(client.IgnoreNotFound(HubAPIClient.Delete(ctx, object, client.Preconditions{UID: &uid}))).To(Succeed(),
+		"Failed to delete test object %s with UID %s", key, uid)
+
+	Eventually(func() error {
+		err := HubAPIClient.Get(ctx, key, current)
+		if err != nil {
+			return client.IgnoreNotFound(err)
+		}
+
+		if current.GetUID() != uid {
+			return nil
+		}
+
+		return fmt.Errorf("test object %s with UID %s still exists", key, uid)
+	}, firmwareReconcileTimeout, time.Second).Should(Succeed(), "Expected test object %s with UID %s to be gone", key, uid)
+}
+
+// expectFirmwareTestProfileAbsent lists HardwareProfiles to verify the rejected name is absent.
+func expectFirmwareTestProfileAbsent(name, namespaceName string) {
+	profiles, err := oran.ListHardwareProfiles(HubAPIClient, client.InNamespace(namespaceName),
+		client.MatchingFields{"metadata.name": name})
+	Expect(err).ToNot(HaveOccurred(), "Failed to list HardwareProfiles in %s", namespaceName)
+	Expect(profiles).To(BeEmpty(), "Expected HardwareProfile %s/%s to be absent", namespaceName, name)
+}
+
+// firmwareCatalogRestoreManifest strips server-managed fields from a copy of the catalog for dry-run and recreation.
+func firmwareCatalogRestoreManifest(catalog *oran.FirmwareCatalogBuilder) *unstructured.Unstructured {
+	copyObject, err := runtime.DefaultUnstructuredConverter.ToUnstructured(catalog.Definition)
+	Expect(err).ToNot(HaveOccurred(), "Failed to copy the original firmware catalog")
+
+	delete(copyObject, "status")
+
+	for _, field := range []string{"resourceVersion", "uid", "creationTimestamp", "generation", "managedFields"} {
+		unstructured.RemoveNestedField(copyObject, "metadata", field)
+	}
+
+	manifest := &unstructured.Unstructured{Object: copyObject}
+	manifest.SetGroupVersionKind(catalog.GetGVK())
+
+	return manifest
+}
+
+// applyFirmwareCatalogBackup applies a backup, using dry-run when checking it before deletion.
+func applyFirmwareCatalogBackup(
+	ctx context.Context, manifest *unstructured.Unstructured, options ...client.PatchOption,
+) error {
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		return fmt.Errorf("serialize firmware catalog backup: %w", err)
+	}
+
+	return HubAPIClient.Patch(ctx, manifest, client.RawPatch(types.ApplyPatchType, data),
+		append(options, client.FieldOwner(tsparams.LabelFirmwareCatalog))...)
+}
+
+// restoreFirmwareCatalog recovers the backup after an unexpected deletion, including when the operator recreated it.
+func restoreFirmwareCatalog(original *hardwaremanagementv1alpha1.FirmwareCatalog, manifest *unstructured.Unstructured) {
+	ctx := context.Background()
+
+	var recovered bool
+
+	Eventually(func() error {
+		current, err := oran.PullFirmwareCatalog(HubAPIClient, original.Name, original.Namespace)
+		if apierrors.IsNotFound(err) {
+			recovered = true
+
+			return HubAPIClient.Create(ctx, manifest.DeepCopy())
+		}
+
+		if err != nil {
+			return err
+		}
+
+		if !current.Definition.DeletionTimestamp.IsZero() {
+			return fmt.Errorf("firmware catalog %s/%s is still terminating", original.Namespace, original.Name)
+		}
+
+		if current.Definition.UID == original.UID {
+			return nil
+		}
+
+		recovered = true
+
+		if len(current.Definition.Spec.Images) == 0 {
+			// The operator recreated an empty catalog. Apply the full backup against the version just read.
+			replacement := manifest.DeepCopy()
+			replacement.SetResourceVersion(current.Definition.ResourceVersion)
+
+			return applyFirmwareCatalogBackup(ctx, replacement)
+		}
+
+		changed := false
+
+		for _, image := range original.Spec.Images {
+			if _, found := current.GetImage(image.Name); !found {
+				current.WithImage(image)
+
+				changed = true
+			}
+		}
+
+		if !changed {
+			return nil
+		}
+
+		_, err = current.Update()
+
+		return err
+	}, firmwareReconcileTimeout, time.Second).Should(Succeed(), "Failed to recover the firmware catalog from its backup")
+
+	if recovered {
+		waitForFirmwareCatalogValidation(original.Spec.Images...)
+	}
+}

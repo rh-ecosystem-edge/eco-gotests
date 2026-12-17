@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -64,7 +65,7 @@ var _ = Describe("ORAN Pre-provision Tests", Label(tsparams.LabelPreProvision), 
 			By("verifying the ClusterTemplate omits both hardware-provisioning paths")
 			Expect(clusterTemplate.Definition.Spec.TemplateDefaults.HwMgmtDefaults.NodeGroupData).To(BeEmpty(),
 				"ClusterTemplate should not define hwMgmtDefaults.nodeGroupData")
-			Expect(provisioningv1alpha1.SchemaDefinesHwMgmtParameters(clusterTemplate.Definition)).To(BeFalse(),
+			Expect(schemaDefinesHwMgmtParameters(clusterTemplate.Definition.Spec.TemplateParameterSchema.Raw)).To(BeFalse(),
 				"ClusterTemplate should not expose hwMgmtParameters in templateParameterSchema")
 
 			By("waiting for ClusterTemplate validation to fail because hardware provisioning cannot be defined")
@@ -152,3 +153,18 @@ var _ = Describe("ORAN Pre-provision Tests", Label(tsparams.LabelPreProvision), 
 		})
 	})
 })
+
+// schemaDefinesHwMgmtParameters reports whether the template schema exposes hwMgmtParameters.
+func schemaDefinesHwMgmtParameters(rawSchema []byte) bool {
+	var templateSchema struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+
+	if err := json.Unmarshal(rawSchema, &templateSchema); err != nil {
+		return false
+	}
+
+	_, defined := templateSchema.Properties["hwMgmtParameters"]
+
+	return defined
+}
