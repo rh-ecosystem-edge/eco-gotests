@@ -634,6 +634,10 @@ type CoreConfig struct {
 	//nolint:lll,nolintlint
 	DiskPartitioningLabel string `yaml:"rdscore_disk_partitioning_label" envconfig:"ECO_RDSCORE_DISK_PARTITIONING_LABEL"`
 
+	// KcatConsumerImage is the container image for the log-continuity in-cluster Kafka consumer.
+	//nolint:lll,nolintlint
+	KcatConsumerImage string `yaml:"rdscore_kcat_consumer_image" envconfig:"ECO_RDSCORE_KCAT_CONSUMER_IMAGE"`
+
 	WorkerLabelListOption           metav1.ListOptions
 	DiskPartitioningLabelListOption metav1.ListOptions
 }

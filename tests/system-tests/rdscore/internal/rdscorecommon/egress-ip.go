@@ -867,11 +867,6 @@ func verifyEgressIPFailOver(isIPv6 bool) {
 func EnsureInNodeReadiness(ctx SpecContext) {
 	klog.V(rdscoreparams.RDSCoreLogLevel).Infof("\t*** Ensure nodes are uncordoned and Ready ***")
 
-	if len(RDSCoreConfig.NodesCredentialsMap) == 0 {
-		klog.V(rdscoreparams.RDSCoreLogLevel).Infof("BMC Details not specified")
-		Skip("BMC Details not specified. Skipping...")
-	}
-
 	By("Getting list of all nodes")
 
 	allNodes, err := nodes.List(APIClient, metav1.ListOptions{})

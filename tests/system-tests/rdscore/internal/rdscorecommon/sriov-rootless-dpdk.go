@@ -155,6 +155,14 @@ func createRootlessDPDKServerDeployment(
 func CleanupRootlessDPDKServerDeployment(ctx SpecContext) {
 	By("Ensuring rootless DPDK server deployment was deleted")
 
+	// When the rootless DPDK namespace is not configured (non-DPDK runs), no
+	// DPDK deployment exists and there is nothing to clean up.
+	if deploymentNamespace == "" {
+		By("Rootless DPDK namespace is not configured, skipping the cleanup")
+
+		return
+	}
+
 	// Use Eventually to handle transient errors during cleanup (etcd timeouts, connection issues)
 	// Retries every 5 seconds for up to 5 minutes with fresh timeout starting from cleanup phase
 	Eventually(func() error {
