@@ -16,8 +16,8 @@ import (
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/util/wait"
-	"k8s.io/client-go/util/retry"
 	"k8s.io/klog/v2"
+	runtimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
@@ -213,49 +213,24 @@ func resumeConfigDaemon(apiClient *clients.Settings) error {
 }
 
 // updateConfigDaemonSelector writes configDaemonNodeSelector. An empty selector clears the field.
-// WithConfigDaemonNodeSelector rejects an empty selector, so that restore sets the field on the pulled object.
+// It sends a merge patch with only the selector. A typed Update would drop the spec fields that are false or 0, such as
+// enableInjector, enableOperatorWebhook and logLevel, because the SriovOperatorConfig type omits them when empty.
 func updateConfigDaemonSelector(apiClient *clients.Settings, selector map[string]string) error {
-	if len(selector) == 0 {
-		return clearConfigDaemonSelector(apiClient)
+	config, err := sriov.PullOperatorConfig(apiClient, sriovOperatorNamespace)
+	if err != nil {
+		return fmt.Errorf("failed to get SriovOperatorConfig %s: %w", sriovOperatorConfigName, err)
 	}
 
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		config, err := sriov.PullOperatorConfig(apiClient, sriovOperatorNamespace)
-		if err != nil {
-			return err
-		}
+	if config.Definition == nil {
+		return fmt.Errorf("failed to get SriovOperatorConfig %s", sriovOperatorConfigName)
+	}
 
-		_, err = config.WithConfigDaemonNodeSelector(selector).Update()
+	original := config.Definition.DeepCopy()
+	config.Definition.Spec.ConfigDaemonNodeSelector = selector
 
-		return err
-	})
+	err = apiClient.Patch(context.Background(), config.Definition, runtimeclient.MergeFrom(original))
 	if err != nil {
 		return fmt.Errorf("failed to update configDaemonNodeSelector on %s: %w", sriovOperatorConfigName, err)
-	}
-
-	return nil
-}
-
-// clearConfigDaemonSelector removes configDaemonNodeSelector. WithConfigDaemonNodeSelector rejects an empty map, so
-// the field is cleared on the pulled definition before Update.
-func clearConfigDaemonSelector(apiClient *clients.Settings) error {
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		config, err := sriov.PullOperatorConfig(apiClient, sriovOperatorNamespace)
-		if err != nil {
-			return err
-		}
-
-		if config.Definition == nil {
-			return fmt.Errorf("failed to get SriovOperatorConfig %s", sriovOperatorConfigName)
-		}
-
-		config.Definition.Spec.ConfigDaemonNodeSelector = nil
-		_, err = config.Update()
-
-		return err
-	})
-	if err != nil {
-		return fmt.Errorf("failed to clear configDaemonNodeSelector on %s: %w", sriovOperatorConfigName, err)
 	}
 
 	return nil
