@@ -205,8 +205,6 @@ const (
 
 	// FirmwareEntriesImmutable is the webhook error substring for immutable entries.
 	FirmwareEntriesImmutable = "entries are immutable"
-	// FirmwareURLImmutable is the webhook error substring for an immutable entry URL.
-	FirmwareURLImmutable = "url is immutable"
 	// FirmwareURLValidation is the CRD validation error substring for a malformed URL.
 	FirmwareURLValidation = "url must be a valid HTTP or HTTPS URL with a hostname"
 	// FirmwareEntryNotFound is the webhook error substring for a missing reference.
