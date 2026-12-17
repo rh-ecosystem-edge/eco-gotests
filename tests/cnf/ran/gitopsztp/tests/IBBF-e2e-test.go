@@ -26,11 +26,11 @@ import (
 var _ = Describe(
 	"Performing Image-Based Break/Fix Flow",
 	Ordered, Label(tsparams.LabelIBBFe2e), func() {
-		var (
-			spokeNamespace = RANConfig.Spoke1Name
-		)
+		var spokeNamespace string
 
 		BeforeAll(func() {
+			spokeNamespace = RANConfig.Spoke1Name
+
 			By("Checking BMC configuration is provided for original-node power-off")
 
 			Expect(BMCClient).ToNot(BeNil(),

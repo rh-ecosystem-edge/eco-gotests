@@ -372,12 +372,12 @@ var _ = Describe("PTP Interfaces", Label(tsparams.LabelInterfaces), func() {
 			activeProfiles, err := profiles.GetHAProfiles(context.TODO(), prometheusAPI, nodeName,
 				metrics.HAProfileStatusActive)
 			Expect(err).ToNot(HaveOccurred(), "Failed to get active HA profiles")
-			Expect(len(activeProfiles)).To(Equal(1), "Expected exactly one active HA profile")
+			Expect(activeProfiles).To(HaveLen(1), "Expected exactly one active HA profile")
 
 			inactiveProfiles, err := profiles.GetHAProfiles(context.TODO(), prometheusAPI, nodeName,
 				metrics.HAProfileStatusInactive)
 			Expect(err).ToNot(HaveOccurred(), "Failed to get inactive HA profiles")
-			Expect(len(inactiveProfiles)).To(BeNumerically(">=", 1), "Expected at least one inactive HA profile")
+			Expect(inactiveProfiles).ToNot(BeEmpty(), "Expected at least one inactive HA profile")
 
 			activeProfile := activeProfiles[0]
 
@@ -540,18 +540,18 @@ var _ = Describe("PTP Interfaces", Label(tsparams.LabelInterfaces), func() {
 
 			activeProfiles, err := profiles.GetHAProfiles(context.TODO(), prometheusAPI, nodeName, metrics.HAProfileStatusActive)
 			Expect(err).ToNot(HaveOccurred(), "Failed to get active HA profiles")
-			Expect(len(activeProfiles)).To(Equal(1), "Expected exactly one active HA profile")
+			Expect(activeProfiles).To(HaveLen(1), "Expected exactly one active HA profile")
 
 			activeProfileInfo := nodeInfo.GetProfileByDaemonName(activeProfiles[0])
 			Expect(activeProfileInfo).ToNot(BeNil(), "Failed to find active profile in node info")
 
 			activeClientInterfaces := activeProfileInfo.GetInterfacesByClockType(profiles.ClockTypeClient)
-			Expect(len(activeClientInterfaces)).To(Equal(1), "Expected exactly one client interface for HA profile")
+			Expect(activeClientInterfaces).To(HaveLen(1), "Expected exactly one client interface for HA profile")
 
 			inactiveProfiles, err := profiles.GetHAProfiles(context.TODO(),
 				prometheusAPI, nodeName, metrics.HAProfileStatusInactive)
 			Expect(err).ToNot(HaveOccurred(), "Failed to get inactive HA profiles")
-			Expect(len(inactiveProfiles)).To(BeNumerically(">=", 1), "Expected at least one inactive HA profile")
+			Expect(inactiveProfiles).ToNot(BeEmpty(), "Expected at least one inactive HA profile")
 
 			haInterfaces := make([]iface.Iface, 0, len(activeProfiles)+len(inactiveProfiles))
 			haInterfaces = append(haInterfaces, activeClientInterfaces[0].Iface)
@@ -561,7 +561,7 @@ var _ = Describe("PTP Interfaces", Label(tsparams.LabelInterfaces), func() {
 				Expect(inactiveProfileInfo).ToNot(BeNil(), "Failed to find inactive profile in node info")
 
 				inactiveClientInterfaces := inactiveProfileInfo.GetInterfacesByClockType(profiles.ClockTypeClient)
-				Expect(len(inactiveClientInterfaces)).To(Equal(1), "Expected exactly one client interface for HA profile")
+				Expect(inactiveClientInterfaces).To(HaveLen(1), "Expected exactly one client interface for HA profile")
 				haInterfaces = append(haInterfaces, inactiveClientInterfaces[0].Iface)
 			}
 
@@ -720,7 +720,7 @@ var _ = Describe("PTP Interfaces", Label(tsparams.LabelInterfaces), func() {
 					activeProfiles, err := profiles.GetHAProfiles(context.TODO(),
 						prometheusAPI, nodeName, metrics.HAProfileStatusActive)
 					Expect(err).ToNot(HaveOccurred(), "Failed to get active HA profiles")
-					Expect(len(activeProfiles)).To(Equal(1), "Expected exactly one active HA profile")
+					Expect(activeProfiles).To(HaveLen(1), "Expected exactly one active HA profile")
 
 					activeProfileName := activeProfiles[0]
 					totalHAProfiles++
@@ -736,7 +736,7 @@ var _ = Describe("PTP Interfaces", Label(tsparams.LabelInterfaces), func() {
 					inactiveProfiles, err := profiles.GetHAProfiles(context.TODO(),
 						prometheusAPI, nodeName, metrics.HAProfileStatusInactive)
 					Expect(err).ToNot(HaveOccurred(), "Failed to get inactive HA profiles")
-					Expect(len(inactiveProfiles)).To(BeNumerically(">=", 1), "Expected at least one inactive HA profile")
+					Expect(inactiveProfiles).ToNot(BeEmpty(), "Expected at least one inactive HA profile")
 					totalHAProfiles += len(inactiveProfiles)
 
 					DeferCleanup(func() {
@@ -900,8 +900,7 @@ func getHAProfileClientInterface(nodeInfo *profiles.NodeInfo, profileName string
 	Expect(profileInfo).ToNot(BeNil(), "Failed to find profile %s in node info", profileName)
 
 	clientInterfaces := profileInfo.GetInterfacesByClockType(profiles.ClockTypeClient)
-	Expect(len(clientInterfaces)).To(Equal(1),
-		"Expected exactly one client interface for HA profile %s", profileName)
+	Expect(clientInterfaces).To(HaveLen(1), "Expected exactly one client interface for HA profile %s", profileName)
 
 	return clientInterfaces[0].Iface
 }

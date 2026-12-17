@@ -27,19 +27,20 @@ import (
 // This test must be ordered so that we only need to reboot the node once. It may continue on failure since the test
 // cases are not necessarily dependent on each other.
 var _ = Describe("PTP Node Reboot", Ordered, ContinueOnFailure, Label(tsparams.LabelNodeReboot), func() {
-	var testCriticalNs = []string{
-		ranparam.OpenshiftAPINamespace,
-		ranparam.OpenshiftIngressNamespace,
-		ranparam.PtpOperatorNamespace,
-		ranparam.OpenshiftMonitoringNamespace,
-	}
-
 	var (
-		nodeName   string
-		rebootTime time.Time
+		nodeName       string
+		rebootTime     time.Time
+		testCriticalNs []string
 	)
 
 	BeforeAll(func() {
+		testCriticalNs = []string{
+			ranparam.OpenshiftAPINamespace,
+			ranparam.OpenshiftIngressNamespace,
+			ranparam.PtpOperatorNamespace,
+			ranparam.OpenshiftMonitoringNamespace,
+		}
+
 		By("checking if the cluster is SNO")
 
 		isSNO, err := rancluster.IsSNO(RANConfig.Spoke1APIClient)

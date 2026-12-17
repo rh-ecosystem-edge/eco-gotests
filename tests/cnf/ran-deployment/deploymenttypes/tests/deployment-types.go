@@ -132,8 +132,8 @@ var _ = Describe("Cluster Deployment Types Tests", Ordered, Label(tsparams.Label
 	})
 
 	It(fmt.Sprintf("checks if deployment is %s", tsparams.MultiCluster), reportxml.ID("80498"), func() {
-		Expect(isMultiCluster == tsparams.SingleCluster || isMultiCluster == tsparams.MultiCluster).To(BeTrueBecause(
-			"Deployment must either be single cluster or multi cluster"))
+		Expect(isMultiCluster).To(BeElementOf(tsparams.SingleCluster, tsparams.MultiCluster),
+			"Deployment must either be single cluster or multi cluster")
 
 		if isMultiCluster == tsparams.SingleCluster {
 			Skip(fmt.Sprintf("Not %s deployment", tsparams.MultiCluster))

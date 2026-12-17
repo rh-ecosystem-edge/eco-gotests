@@ -222,5 +222,6 @@ func assertBackupStatus(spokeName, expected string) {
 			cguBuilder.Object.Status.Backup.Status[spokeName])
 
 		return cguBuilder.Object.Status.Backup.Status[spokeName]
-	}, 10*time.Minute, 10*time.Second).Should(Equal(expected))
+	}, 10*time.Minute, 10*time.Second).Should(Equal(expected), "Backup status for spoke %s should be %s",
+		spokeName, expected)
 }

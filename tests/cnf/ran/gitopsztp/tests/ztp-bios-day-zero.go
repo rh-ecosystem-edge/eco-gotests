@@ -96,7 +96,7 @@ var _ = Describe("ZTP BIOS Configuration Tests", Label(tsparams.LabelBiosDayZero
 			}
 		}
 
-		Expect(allSettingsMatch).To(BeTrueBecause("One or more requested settings does not match current settings"))
+		Expect(allSettingsMatch).To(BeTrue(), "One or more requested settings does not match current settings")
 	})
 })
 
