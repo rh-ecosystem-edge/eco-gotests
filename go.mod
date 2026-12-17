@@ -284,7 +284,7 @@ replace (
 	github.com/openshift/installer => github.com/openshift/installer v1.5.0-rc-2 // release-5.0
 	github.com/portworx/sched-ops => github.com/portworx/sched-ops v1.20.4-rc1
 	// CNF-23054: firmware catalog builders, drop when the eco-goinfra PR lands.
-	github.com/rh-ecosystem-edge/eco-goinfra => github.com/klaskosk/eco-goinfra v0.0.0-20261217225740-dd9a23d2bd58
+	github.com/rh-ecosystem-edge/eco-goinfra => github.com/klaskosk/eco-goinfra v0.0.0-20261217230428-47a95009088d
 	k8s.io/client-go => k8s.io/client-go v0.37.2
 	// The cluster-node-tuning-operator release-5.0 uses version k8s.io/kube-openapi v0.35.1, which does not exist.
 	k8s.io/kube-openapi => k8s.io/kube-openapi v0.0.0-20260721132016-d427ff9ee9ad

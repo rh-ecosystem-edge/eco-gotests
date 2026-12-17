@@ -16,7 +16,6 @@ import (
 	. "github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/internal/raninittools"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/oran/internal/tsparams"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -82,17 +81,9 @@ var _ = Describe("ORAN Firmware Catalog", Label(tsparams.LabelPreProvision, tspa
 		By("attempting to change only the test image URL")
 
 		_, err := updateFirmwareCatalog(func(catalog *oran.FirmwareCatalogBuilder) bool {
-			for index, entry := range catalog.Definition.Spec.Images {
-				if entry.Name == original.Name {
-					catalog.Definition.Spec.Images[index].URL = tsparams.FirmwareURLBase + "new-url.bin"
+			catalog.WithImageURL(original.Name, tsparams.FirmwareURLBase+"new-url.bin")
 
-					return true
-				}
-			}
-
-			Fail(fmt.Sprintf("Test image %s disappeared before the URL change", original.Name))
-
-			return false
+			return true
 		})
 		Expect(err).To(MatchError(And(
 			ContainSubstring(tsparams.FirmwareEntriesImmutable), ContainSubstring(tsparams.FirmwareURLImmutable),
@@ -422,12 +413,19 @@ func updateFirmwareCatalog(change func(*oran.FirmwareCatalogBuilder) bool) (*ora
 			return err
 		}
 
-		_, err = catalog.Update()
-
-		return err
+		return writeFirmwareCatalog(context.Background(), catalog)
 	})
 
 	return catalog, err
+}
+
+// writeFirmwareCatalog keeps the edited definition's resource version so concurrent edits produce a conflict.
+func writeFirmwareCatalog(ctx context.Context, catalog *oran.FirmwareCatalogBuilder) error {
+	if err := catalog.GetError(); err != nil {
+		return err
+	}
+
+	return HubAPIClient.Update(ctx, catalog.Definition)
 }
 
 // addFirmwareTestImages adds the catalog entries needed by a test and schedules their removal.
@@ -493,15 +491,18 @@ func waitForFirmwareCatalogValidation(images ...hardwaremanagementv1alpha1.Firmw
 		catalog, err := pullFirmwareCatalog()
 		check.Expect(err).ToNot(HaveOccurred(), "Failed to retrieve the catalog while waiting for validation")
 
-		status := catalog.Definition.Status
-		check.Expect(status.ObservedGeneration).To(Equal(catalog.Definition.Generation),
-			"Expected the catalog status to observe the current generation")
+		generation := catalog.Definition.Generation
+		_, err = catalog.WaitForCondition(metav1.Condition{
+			Type:               string(hardwaremanagementv1alpha1.Validation),
+			Status:             metav1.ConditionTrue,
+			ObservedGeneration: generation,
+		}, 5*time.Second)
+		check.Expect(err).ToNot(HaveOccurred(), "Expected the Validation condition to be True at generation %d", generation)
 
-		condition := meta.FindStatusCondition(status.Conditions, string(hardwaremanagementv1alpha1.Validation))
-		check.Expect(condition).ToNot(BeNil(), "Expected the catalog to report a Validation condition")
-		check.Expect(condition.Status).To(Equal(metav1.ConditionTrue), "Expected the catalog Validation condition to be True")
-		check.Expect(condition.ObservedGeneration).To(Equal(catalog.Definition.Generation),
+		check.Expect(catalog.Object.Generation).To(Equal(generation),
 			"Expected the Validation condition to observe the current generation")
+		check.Expect(catalog.Object.Status.ObservedGeneration).To(Equal(generation),
+			"Expected the catalog status to observe the current generation")
 
 		for _, image := range images {
 			imageStatus, found := catalog.GetImageStatus(image.Name)
@@ -642,9 +643,7 @@ func restoreFirmwareCatalog(original *hardwaremanagementv1alpha1.FirmwareCatalog
 			return nil
 		}
 
-		_, err = current.Update()
-
-		return err
+		return writeFirmwareCatalog(ctx, current)
 	}, firmwareReconcileTimeout, time.Second).Should(Succeed(), "Failed to recover the firmware catalog from its backup")
 
 	if recovered {

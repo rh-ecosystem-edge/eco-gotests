@@ -40,7 +40,7 @@ func (builder *HardwareProfileBuilder) GetGVK() schema.GroupVersionKind {
 	return hardwaremanagementv1alpha1.GroupVersion.WithKind("HardwareProfile")
 }
 
-// NewHardwareProfileBuilder creates a HardwareProfileBuilder with an empty BIOS section.
+// NewHardwareProfileBuilder returns a builder for constructing a HardwareProfile.
 func NewHardwareProfileBuilder(apiClient *clients.Settings, name, nsname string) *HardwareProfileBuilder {
 	return common.NewNamespacedBuilder[hardwaremanagementv1alpha1.HardwareProfile, HardwareProfileBuilder](
 		apiClient, hardwaremanagementv1alpha1.AddToScheme, name, nsname)

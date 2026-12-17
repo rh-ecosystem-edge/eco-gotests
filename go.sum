@@ -421,8 +421,8 @@ github.com/kevinburke/ssh_config v1.6.0/go.mod h1:q2RIzfka+BXARoNexmF9gkxEX7Dmvb
 github.com/kisielk/errcheck v1.2.0/go.mod h1:/BMXB+zMLi60iA8Vv6Ksmxu/1UDYcXs4uQLJ+jE2L00=
 github.com/kisielk/errcheck v1.5.0/go.mod h1:pFxgyoBC7bSaBwPgfKdkLd5X25qrDl4LWUI2bnpBCr8=
 github.com/kisielk/gotool v1.0.0/go.mod h1:XhKaO+MFFWcvkIS/tQcRk01m1F5IRFswLeQ+oQHNcck=
-github.com/klaskosk/eco-goinfra v0.0.0-20261217225740-dd9a23d2bd58 h1:k7AVoOG1G7gF19ODa0xo1N24CXIwUjRUhh1uIy7tXQs=
-github.com/klaskosk/eco-goinfra v0.0.0-20261217225740-dd9a23d2bd58/go.mod h1:zjvVvi1cnHi1fl7OTYgY5jgfqqCTFuTycklGy/8Uam0=
+github.com/klaskosk/eco-goinfra v0.0.0-20261217230428-47a95009088d h1:EVhAYJOK3LoaiSs9hOmUgVKjzQ39HXG10FSGKTPy7gw=
+github.com/klaskosk/eco-goinfra v0.0.0-20261217230428-47a95009088d/go.mod h1:zjvVvi1cnHi1fl7OTYgY5jgfqqCTFuTycklGy/8Uam0=
 github.com/klauspost/compress v1.20.3 h1:zWNoFqq/lSuYQRim3dUXlXeA0IqwuZGicdG5ZTfY5j4=
 github.com/klauspost/compress v1.20.3/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/kr/pretty v0.1.0/go.mod h1:dAy3ld7l9f0ibDNOQOHHMYYIIbhfbHSm3C4ZsoJORNo=
