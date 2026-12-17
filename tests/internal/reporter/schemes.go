@@ -14,6 +14,7 @@ import (
 	argocdv1alpha1 "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/argocd/argocdtypes/v1alpha1"
 	hiveextv1beta1 "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/assisted/api/hiveextension/v1beta1"
 	cguv1alpha1 "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/cgu/clustergroupupgrades/v1alpha1"
+	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/ocm/clusterv1"
 	siteconfigv1alpha1 "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/siteconfig/v1alpha1"
 
 	ibguv1alpha1 "github.com/openshift-kni/cluster-group-upgrades-operator/pkg/api/imagebasedgroupupgrades/v1alpha1"
@@ -65,6 +66,7 @@ var reporterSchemes = []clients.SchemeAttacher{
 	argocdoperator.AddToScheme,
 	argocdv1alpha1.AddToScheme,
 	cguv1alpha1.AddToScheme,
+	clusterv1.Install,
 	ibguv1alpha1.AddToScheme,
 	olmv1alpha1.AddToScheme,
 	policiesv1beta1.AddToScheme,
