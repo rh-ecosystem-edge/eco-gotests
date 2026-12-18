@@ -126,7 +126,7 @@ func QueryPrometheusRenewalMetric(promAPI promv1.API, certName string) (float64,
 
 	query := fmt.Sprintf(`certmanager_certificate_renewal_timestamp_seconds{name="%s"} - time()`, certName)
 
-	result, _, err := promAPI.Query(context.TODO(), query, time.Now())
+	result, _, _, err := promAPI.Query(context.TODO(), query, time.Now())
 	if err != nil {
 		return 0, fmt.Errorf("failed to query Prometheus renewal metric: %w", err)
 	}

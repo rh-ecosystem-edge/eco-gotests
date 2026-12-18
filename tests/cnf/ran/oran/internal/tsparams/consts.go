@@ -17,6 +17,8 @@ const (
 	LabelMetal3Day2 = "metal3-day2"
 	// LabelTemplateInventory is the label applied to just the template inventory test cases.
 	LabelTemplateInventory = "template-inventory"
+	// LabelFirmwareCatalog is the label applied to just the firmware catalog test cases.
+	LabelFirmwareCatalog = "firmware-catalog"
 	// LabelAlarms is the label applied to just the alarms test cases.
 	LabelAlarms = "alarms"
 	// LabelInventory is the label applied to just the inventory API test cases.
@@ -175,6 +177,50 @@ const (
 	InventoryAPIVersion = "2.0.0"
 	// InventoryAPIURIPrefix is the expected uriPrefix in inventory API version responses.
 	InventoryAPIURIPrefix = "/O2ims_infrastructureInventory/v2"
+)
+
+const (
+	// FirmwareBIOSEntry is the name prefix for test BIOS images.
+	FirmwareBIOSEntry = "test-bios-entry"
+	// FirmwareBMCEntry is the name prefix for test BMC images.
+	FirmwareBMCEntry = "test-bmc-entry"
+	// FirmwareNICEntry is the name prefix for test NIC images.
+	FirmwareNICEntry = "test-nic-entry"
+	// FirmwareInvalidEntry is the name prefix for the malformed URL test image.
+	FirmwareInvalidEntry = "test-invalid-entry"
+	// FirmwareMissingEntry is the name prefix for a deliberately absent image.
+	FirmwareMissingEntry = "nonexistent-firmware-entry"
+	// FirmwareTestProfile is the name prefix for test HardwareProfiles.
+	FirmwareTestProfile = "firmware-test-profile"
+	// FirmwareTestNamespace is the name prefix for a namespace without a FirmwareCatalog.
+	FirmwareTestNamespace = "firmware-test-ns"
+	// FirmwareDescription is the new description in the mutable description test.
+	FirmwareDescription = "Updated description for testing"
+	// FirmwareURLBase is the HTTPS base URL for test image entries.
+	FirmwareURLBase = "https://example.com/firmware/"
+	// FirmwareVersion is the version used for test firmware images.
+	FirmwareVersion = "1.0.0"
+	// FirmwareValidReason is the status reason for an admitted image.
+	FirmwareValidReason = "Valid"
+
+	// FirmwareEntriesImmutable is the webhook error substring for immutable entries.
+	FirmwareEntriesImmutable = "entries are immutable"
+	// FirmwareURLValidation is the CRD validation error substring for a malformed URL.
+	FirmwareURLValidation = "url must be a valid HTTP or HTTPS URL with a hostname"
+	// FirmwareEntryNotFound is the webhook error substring for a missing reference.
+	FirmwareEntryNotFound = "not found in FirmwareCatalog"
+	// FirmwareDuplicateEntry is the webhook error substring for a repeated reference.
+	FirmwareDuplicateEntry = "duplicate entry"
+	// FirmwareComponentLimit is the webhook error substring for the BIOS and BMC limits.
+	FirmwareComponentLimit = "at most one firmwareImages entry"
+	// FirmwareInlineConflict is the webhook error substring for combining firmware approaches.
+	FirmwareInlineConflict = "mutually exclusive with the deprecated"
+	// FirmwareOperatorNamespaceRequired is the webhook error substring for a missing namespace catalog.
+	FirmwareOperatorNamespaceRequired = "HardwareProfiles using firmwareImages must be created in the operator namespace"
+	// FirmwareEntryReferenced is the webhook error substring for deleting referenced images or their catalog.
+	FirmwareEntryReferenced = "still referenced by HardwareProfiles"
+	// FirmwareCatalogReverted describes a test image disappearing from the shared catalog.
+	FirmwareCatalogReverted = "the catalog was reverted by an external controller"
 )
 
 // LogLevel is the glog verbosity level to use for logs in this suite or its helpers.

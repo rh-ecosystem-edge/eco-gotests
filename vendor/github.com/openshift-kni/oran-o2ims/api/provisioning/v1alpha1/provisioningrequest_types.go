@@ -64,6 +64,9 @@ type ClusterDetails struct {
 	// ClusterUpgradeStatus holds the state of a cluster upgrade in progress.
 	ClusterUpgradeStatus *ClusterUpgradeStatus `json:"clusterUpgradeStatus,omitempty"`
 
+	// SeedGenerationStatus holds the state and results of a one-shot seed generation.
+	SeedGenerationStatus *SeedGenerationStatus `json:"seedGenerationStatus,omitempty"`
+
 	// FulfilledNodeCount records the number of nodes at the time the PR last
 	// reached Fulfilled. Used to detect scale-out operations on subsequent
 	// reconciles — if the rendered ClusterInstance has more nodes than this
@@ -76,6 +79,20 @@ type ClusterUpgradeStatus struct {
 	// StartedAt indicates when the cluster upgrade started.
 	StartedAt *metav1.Time `json:"startedAt,omitempty"`
 
+	// ClusterVersionCompletedAt indicates when the target ClusterVersion update
+	// completed. Depending on the worker pool strategy, the overall upgrade may
+	// continue with worker MachineConfigPool rollout after this time.
+	ClusterVersionCompletedAt *metav1.Time `json:"clusterVersionCompletedAt,omitempty"`
+
+	// AccumulatedSuspendedDuration is the total time spent waiting for Custom
+	// worker pool stage authorization during completed suspension intervals.
+	AccumulatedSuspendedDuration *metav1.Duration `json:"accumulatedSuspendedDuration,omitempty"`
+
+	// TimeoutSuspendedAt indicates when the current wait for Custom worker pool
+	// stage authorization began. Time after this timestamp is excluded from the
+	// cluster upgrade timeout until authorization resumes.
+	TimeoutSuspendedAt *metav1.Time `json:"timeoutSuspendedAt,omitempty"`
+
 	// StartVersion is the current cluster version before the upgrade began.
 	StartVersion string `json:"startVersion,omitempty"`
 
@@ -83,6 +100,159 @@ type ClusterUpgradeStatus struct {
 	// EUS-to-EUS upgrades, either from user configuration or
 	// auto-selected from the Cincinnati update graph.
 	IntermediateVersion string `json:"intermediateVersion,omitempty"`
+
+	// WorkerPoolUpgrade is the resolved worker MachineConfigPool rollout
+	// configuration prepared from the current upgrade parameters.
+	WorkerPoolUpgrade *WorkerPoolUpgradeStatus `json:"workerPoolUpgrade,omitempty"`
+}
+
+// SeedGenerationStatus records progress and artifacts of one seed run.
+type SeedGenerationStatus struct {
+	// StartedAt is persisted when the seed run begins.
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+
+	// TimeoutSeconds is the resolved overall timeout fixed at the start of this run.
+	// It remains available after ACM detachment, when template input is no longer read.
+	// +kubebuilder:validation:Minimum=1
+	TimeoutSeconds int64 `json:"timeoutSeconds,omitempty"`
+
+	// DetachmentStarted is persisted before removing any ACM agent resources.
+	DetachmentStarted bool `json:"detachmentStarted,omitempty"`
+
+	// ClusterID pins the spoke identity verified before detachment.
+	ClusterID string `json:"clusterID,omitempty"`
+
+	// ManagedClusterUID pins the hub resource verified before detachment.
+	ManagedClusterUID string `json:"managedClusterUID,omitempty"`
+
+	// KlusterletUID identifies AppliedManifestWorks belonging to the detached agent.
+	KlusterletUID string `json:"klusterletUID,omitempty"`
+
+	// AgentDetachmentCompleted records that ACM agents and residual resources
+	// have been removed, before the SeedGenerator is submitted.
+	AgentDetachmentCompleted bool `json:"agentDetachmentCompleted,omitempty"`
+
+	// DetachedCleanupCompleted is persisted before removing the input snapshot.
+	DetachedCleanupCompleted bool `json:"detachedCleanupCompleted,omitempty"`
+
+	// SeedGeneratorSubmitted is persisted before attempting to create the CR.
+	// A missing SeedGenerator after this point can mean LCA temporarily removed
+	// it while building the image, so reconciliation must not recreate it blindly.
+	SeedGeneratorSubmitted bool `json:"seedGeneratorSubmitted,omitempty"`
+
+	// SeedGeneratorFinished records an observed terminal LCA condition before
+	// cleanup deletes the CR. Absence alone does not prove LCA has stopped.
+	SeedGeneratorFinished bool `json:"seedGeneratorFinished,omitempty"`
+
+	// ReleaseImageDigest pins the release used to extract openshift-install.
+	ReleaseImageDigest string `json:"releaseImageDigest,omitempty"`
+
+	// SeedImage is the configured seed image reference after LCA reports that
+	// image generation and push have completed successfully.
+	SeedImage string `json:"seedImage,omitempty"`
+
+	// ISOJobSubmitted is persisted before creating the one-shot live ISO Job.
+	// A submitted Job that disappears is never recreated because it may already
+	// have uploaded an artifact.
+	// A crash after persisting this intent but before Job creation succeeds also
+	// fails the run after the adoption window if no Job appears.
+	ISOJobSubmitted bool `json:"isoJobSubmitted,omitempty"`
+
+	// ISOJobSubmittedAt records when the controller persisted the ISO Job intent.
+	ISOJobSubmittedAt *metav1.Time `json:"isoJobSubmittedAt,omitempty"`
+
+	// ISOJobSpecHash fingerprints the controller-managed Job template settings.
+	// It is versioned and persisted with submission intent so operator updates
+	// validate the original Job independently of the current embedded script.
+	// +kubebuilder:validation:Pattern=`^v[1-9][0-9]*:sha256:[a-f0-9]{64}$`
+	// +kubebuilder:validation:MaxLength=96
+	ISOJobSpecHash string `json:"isoJobSpecHash,omitempty"`
+
+	// ISOJobUID pins the Job adopted by this seed generation run.
+	ISOJobUID string `json:"isoJobUID,omitempty"`
+
+	// ISOUploadCleanupDeadline bounds retries while removing an interrupted
+	// remote upload before the frozen credentials are discarded.
+	ISOUploadCleanupDeadline *metav1.Time `json:"isoUploadCleanupDeadline,omitempty"`
+
+	// ISOUploadCleanupCompleted records remote cleanup or expiry of its bounded
+	// retry budget. On expiry the condition directs the user to manual cleanup.
+	ISOUploadCleanupCompleted bool `json:"isoUploadCleanupCompleted,omitempty"`
+
+	// ISOURL is the verified HTTPS URL of the generated live ISO.
+	ISOURL string `json:"isoURL,omitempty"`
+
+	// ISODigest is the SHA-256 digest of the generated live ISO.
+	ISODigest string `json:"isoDigest,omitempty"`
+
+	// ISOFailureDiagnosticsRef points to the redacted ISO build log retained after a failed Job.
+	ISOFailureDiagnosticsRef *ConfigMapKeyRef `json:"isoFailureDiagnosticsRef,omitempty"`
+
+	// ISOFailureDiagnosticsExpiresAt bounds retention of redacted ISO build diagnostics.
+	ISOFailureDiagnosticsExpiresAt *metav1.Time `json:"isoFailureDiagnosticsExpiresAt,omitempty"`
+
+	// ISOServerCACertRef identifies the durable HTTPS server CA bundle.
+	ISOServerCACertRef *ConfigMapKeyRef `json:"isoServerCACertRef,omitempty"`
+
+	// InputSnapshotResourceUIDs pins the per-run immutable ConfigMaps and Secrets.
+	InputSnapshotResourceUIDs map[string]string `json:"inputSnapshotResourceUIDs,omitempty"`
+}
+
+// ConfigMapKeyRef identifies one key in a namespaced ConfigMap.
+type ConfigMapKeyRef struct {
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+	Key       string `json:"key"`
+}
+
+// WorkerPoolUpgradeStatus holds the worker MachineConfigPool rollout status
+// for a cluster upgrade.
+type WorkerPoolUpgradeStatus struct {
+	// Strategy is the resolved rollout strategy.
+	Strategy string `json:"strategy,omitempty"`
+
+	// PoolsWithControlPlane lists worker MCPs that upgrade alongside the control plane.
+	PoolsWithControlPlane []string `json:"poolsWithControlPlane,omitempty"`
+
+	// Stages is the immutable ordered worker MCP rollout plan for a Custom strategy.
+	Stages []WorkerPoolUpgradeStage `json:"stages,omitempty"`
+
+	// UpgradeThrough is the last Custom stage currently authorized to run. An
+	// empty value stops the rollout after the control plane.
+	UpgradeThrough string `json:"upgradeThrough,omitempty"`
+
+	// PauseStateManaged indicates that the controller has started managing worker
+	// MCP pause state for the current ClusterVersion upgrade step.
+	PauseStateManaged bool `json:"pauseStateManaged,omitempty"`
+}
+
+// WorkerPoolUpgradeStageState describes the observed rollout state of a Custom stage.
+// +kubebuilder:validation:Enum=AwaitingAuthorization;Pending;InProgress;Completed
+type WorkerPoolUpgradeStageState string
+
+const (
+	WorkerPoolUpgradeStageStateAwaitingAuthorization WorkerPoolUpgradeStageState = "AwaitingAuthorization"
+	WorkerPoolUpgradeStageStatePending               WorkerPoolUpgradeStageState = "Pending"
+	WorkerPoolUpgradeStageStateInProgress            WorkerPoolUpgradeStageState = "InProgress"
+	WorkerPoolUpgradeStageStateCompleted             WorkerPoolUpgradeStageState = "Completed"
+)
+
+// WorkerPoolUpgradeStage is one named wave in a Custom worker pool rollout.
+type WorkerPoolUpgradeStage struct {
+	// Name uniquely identifies the stage and may be selected in upgradeThrough.
+	Name string `json:"name"`
+
+	// Pools lists worker MachineConfigPools that are unpaused together.
+	Pools []string `json:"pools"`
+
+	// State is the observed rollout state of the stage.
+	State WorkerPoolUpgradeStageState `json:"state,omitempty"`
+
+	// StartedAt indicates when the controller first started this stage.
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+
+	// CompletedAt indicates when every pool in this stage reported Updated.
+	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
 }
 
 // ResourceProvisioningPhase defines the provisioning phase of an individual infrastructure resource.

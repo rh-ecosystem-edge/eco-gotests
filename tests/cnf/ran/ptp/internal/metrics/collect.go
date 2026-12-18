@@ -36,7 +36,7 @@ func Collect(
 	q := "{__name__=~\"openshift_ptp_.*\"}"
 	klog.V(ranparam.LogLevel).Infof("Query the metrics API: %s, %v", q, timeRange)
 
-	res, warns, err := client.QueryRange(context.TODO(), q, timeRange)
+	res, warns, _, err := client.QueryRange(context.TODO(), q, timeRange)
 	if err != nil {
 		klog.V(ranparam.LogLevel).Infof("Failed to query the metrics API: %v", err)
 
