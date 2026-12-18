@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -74,8 +75,7 @@ var _ = Describe("ORAN Firmware Catalog", Label(tsparams.LabelPreProvision, tspa
 
 		By("recording the test image's name, component, URL, version, and vendor")
 
-		original, found := requireFirmwareCatalog().GetImage(image.Name)
-		Expect(found).To(BeTrue(), "Expected to find test image %s", image.Name)
+		original := requireFirmwareTestImage(requireFirmwareCatalog(), image.Name)
 
 		for _, attempt := range []struct {
 			field string
@@ -88,8 +88,10 @@ var _ = Describe("ORAN Firmware Catalog", Label(tsparams.LabelPreProvision, tspa
 			{"vendor", original.Vendor + "-updated", (*oran.FirmwareCatalogBuilder).WithImageVendor},
 		} {
 			By(fmt.Sprintf("attempting to change only the test image %s", attempt.field))
+			restoreFirmwareTestImages(image)
 
 			_, err := updateFirmwareCatalog(func(catalog *oran.FirmwareCatalogBuilder) bool {
+				requireFirmwareTestImage(catalog, original.Name)
 				attempt.set(catalog, original.Name, attempt.value)
 				Expect(catalog.GetError()).ToNot(HaveOccurred(),
 					"Failed to prepare the %s change for test image %s", attempt.field, original.Name)
@@ -108,8 +110,8 @@ var _ = Describe("ORAN Firmware Catalog", Label(tsparams.LabelPreProvision, tspa
 
 		By("recording the test image fields and its current description")
 
-		original, found := requireFirmwareCatalog().GetImage(image.Name)
-		Expect(found).To(BeTrue(), "Expected to find test image %s", image.Name)
+		restoreFirmwareTestImages(image)
+		original := requireFirmwareTestImage(requireFirmwareCatalog(), image.Name)
 
 		DeferCleanup(func() {
 			_, err := updateFirmwareCatalog(func(catalog *oran.FirmwareCatalogBuilder) bool {
@@ -126,8 +128,10 @@ var _ = Describe("ORAN Firmware Catalog", Label(tsparams.LabelPreProvision, tspa
 		})
 
 		By("updating only the test image description")
+		restoreFirmwareTestImages(image)
 
 		_, err := updateFirmwareCatalog(func(catalog *oran.FirmwareCatalogBuilder) bool {
+			requireFirmwareTestImage(catalog, original.Name)
 			catalog.WithImageDescription(original.Name, tsparams.FirmwareDescription)
 
 			return true
@@ -138,8 +142,7 @@ var _ = Describe("ORAN Firmware Catalog", Label(tsparams.LabelPreProvision, tspa
 
 		expected := original
 		expected.Description = tsparams.FirmwareDescription
-		actual, found := requireFirmwareCatalog().GetImage(original.Name)
-		Expect(found).To(BeTrue(), "Expected to find the updated image %s", original.Name)
+		actual := requireFirmwareTestImage(requireFirmwareCatalog(), original.Name)
 		Expect(actual).To(Equal(expected), "Expected only the description of %s to change", original.Name)
 	})
 
@@ -184,7 +187,7 @@ var _ = Describe("ORAN Firmware Catalog", Label(tsparams.LabelPreProvision, tspa
 		image := newFirmwareTestImage(tsparams.FirmwareBIOSEntry, hardwaremanagementv1alpha1.ComponentBIOS)
 		addFirmwareTestImages(image)
 		profile := newFirmwareTestProfile(firmwareTestName(tsparams.FirmwareTestProfile), tsparams.O2IMSNamespace, image.Name)
-		Expect(createFirmwareTestProfile(profile)).To(Succeed(), "Failed to create profile referencing %s", image.Name)
+		Expect(createFirmwareTestProfile(profile, image)).To(Succeed(), "Failed to create profile referencing %s", image.Name)
 
 		By("recording the firmware image referenced by the test HardwareProfile")
 
@@ -192,8 +195,10 @@ var _ = Describe("ORAN Firmware Catalog", Label(tsparams.LabelPreProvision, tspa
 		Expect(references).To(Equal([]string{image.Name}), "Expected the test profile to reference %s", image.Name)
 
 		By("attempting to remove the referenced image from the catalog")
+		restoreFirmwareTestImages(image)
 
 		_, err := updateFirmwareCatalog(func(catalog *oran.FirmwareCatalogBuilder) bool {
+			requireFirmwareTestImage(catalog, references[0])
 			catalog.WithoutImage(references[0])
 
 			return true
@@ -203,8 +208,7 @@ var _ = Describe("ORAN Firmware Catalog", Label(tsparams.LabelPreProvision, tspa
 
 		By("retrieving the catalog to verify the referenced image still has its original fields")
 
-		actual, found := requireFirmwareCatalog().GetImage(image.Name)
-		Expect(found).To(BeTrue(), "Expected the referenced image %s to remain present", image.Name)
+		actual := requireFirmwareTestImage(requireFirmwareCatalog(), image.Name)
 		Expect(actual).To(Equal(image), "Expected the referenced image %s to retain its original fields", image.Name)
 	})
 
@@ -238,7 +242,7 @@ var _ = Describe("ORAN Firmware Catalog", Label(tsparams.LabelPreProvision, tspa
 
 			profile := newFirmwareTestProfile(firmwareTestName(tsparams.FirmwareTestProfile), tsparams.O2IMSNamespace,
 				pair[0].Name, pair[1].Name)
-			err := createFirmwareTestProfile(profile)
+			err := createFirmwareTestProfile(profile, pair[:]...)
 			Expect(err).To(MatchError(And(
 				ContainSubstring(tsparams.FirmwareComponentLimit), ContainSubstring(fmt.Sprintf("component %q", component)),
 			)), "Expected the webhook to reject two images for component %s", component)
@@ -264,7 +268,7 @@ var _ = Describe("ORAN Firmware Catalog", Label(tsparams.LabelPreProvision, tspa
 			}{{"biosFirmware", bios}, {"bmcFirmware", bmc}, {"nicFirmware", nic}} {
 				By(fmt.Sprintf("attempting to create a HardwareProfile with firmwareImages and %s", attempt.field))
 
-				err := createFirmwareTestProfile(attempt.profile)
+				err := createFirmwareTestProfile(attempt.profile, image)
 				Expect(err).To(MatchError(ContainSubstring(tsparams.FirmwareInlineConflict)),
 					"Expected the webhook to reject combining firmwareImages with %s", attempt.field)
 			}
@@ -300,7 +304,7 @@ var _ = Describe("ORAN Firmware Catalog", Label(tsparams.LabelPreProvision, tspa
 			By("attempting to create the HardwareProfile in the namespace without a catalog")
 
 			profile := newFirmwareTestProfile(name, namespaceName, image.Name)
-			err = createFirmwareTestProfile(profile)
+			err = createFirmwareTestProfile(profile, image)
 			Expect(err).To(MatchError(ContainSubstring(tsparams.FirmwareOperatorNamespaceRequired)),
 				"Expected the webhook to reject firmwareImages in namespace %s", namespaceName)
 
@@ -310,7 +314,7 @@ var _ = Describe("ORAN Firmware Catalog", Label(tsparams.LabelPreProvision, tspa
 			By("creating the same HardwareProfile in the operator namespace")
 
 			profile = newFirmwareTestProfile(name, tsparams.O2IMSNamespace, image.Name)
-			Expect(createFirmwareTestProfile(profile)).To(Succeed(),
+			Expect(createFirmwareTestProfile(profile, image)).To(Succeed(),
 				"Expected the same HardwareProfile to be accepted in %s", tsparams.O2IMSNamespace)
 
 			By("deleting the accepted profile and confirming it is gone")
@@ -325,7 +329,7 @@ var _ = Describe("ORAN Firmware Catalog", Label(tsparams.LabelPreProvision, tspa
 
 		name := firmwareTestName(tsparams.FirmwareTestProfile)
 		profile := newFirmwareTestProfile(name, tsparams.O2IMSNamespace, image.Name, image.Name)
-		err := createFirmwareTestProfile(profile)
+		err := createFirmwareTestProfile(profile, image)
 		Expect(err).To(MatchError(And(ContainSubstring(tsparams.FirmwareDuplicateEntry), ContainSubstring(image.Name))),
 			"Expected the webhook to reject duplicate references to %s", image.Name)
 
@@ -340,7 +344,8 @@ var _ = Describe("ORAN Firmware Catalog", Label(tsparams.LabelPreProvision, tspa
 			addFirmwareTestImages(image, otherImage)
 			profile := newFirmwareTestProfile(
 				firmwareTestName(tsparams.FirmwareTestProfile), tsparams.O2IMSNamespace, image.Name)
-			Expect(createFirmwareTestProfile(profile)).To(Succeed(), "Failed to create profile referencing %s", image.Name)
+			Expect(createFirmwareTestProfile(profile, image)).To(Succeed(),
+				"Failed to create profile referencing %s", image.Name)
 			waitForFirmwareCatalogValidation(image, otherImage)
 
 			var (
@@ -434,6 +439,16 @@ func requireFirmwareCatalog() *oran.FirmwareCatalogBuilder {
 	return catalog
 }
 
+// requireFirmwareTestImage reports an external revert if a test image has disappeared.
+func requireFirmwareTestImage(
+	catalog *oran.FirmwareCatalogBuilder, name string,
+) hardwaremanagementv1alpha1.FirmwareImage {
+	image, found := catalog.GetImage(name)
+	Expect(found).To(BeTrue(), "%s: test image %s is missing", tsparams.FirmwareCatalogReverted, name)
+
+	return image
+}
+
 // updateFirmwareCatalog retries updates against a fresh catalog when the resource version changes.
 func updateFirmwareCatalog(change func(*oran.FirmwareCatalogBuilder) bool) (*oran.FirmwareCatalogBuilder, error) {
 	var catalog *oran.FirmwareCatalogBuilder
@@ -498,6 +513,37 @@ func appendFirmwareTestImages(images ...hardwaremanagementv1alpha1.FirmwareImage
 	return before, updated, err
 }
 
+// restoreFirmwareTestImages re-adds test images that an external controller removed from the catalog.
+// ArgoCD self-heal can revert test additions on hubs where Git manages the catalog.
+func restoreFirmwareTestImages(images ...hardwaremanagementv1alpha1.FirmwareImage) bool {
+	if len(images) == 0 {
+		return false
+	}
+
+	var restored []string
+
+	_, err := updateFirmwareCatalog(func(catalog *oran.FirmwareCatalogBuilder) bool {
+		restored = restored[:0]
+
+		for _, image := range images {
+			if _, found := catalog.GetImage(image.Name); !found {
+				catalog.WithImage(image)
+
+				restored = append(restored, image.Name)
+			}
+		}
+
+		return len(restored) > 0
+	})
+	Expect(err).ToNot(HaveOccurred(), "Failed to restore missing test firmware images %v", restored)
+
+	if len(restored) > 0 {
+		By(fmt.Sprintf("re-added test firmware images %v after an external catalog revert", restored))
+	}
+
+	return len(restored) > 0
+}
+
 // removeFirmwareTestImages removes only the images added by the test from the latest catalog spec.
 func removeFirmwareTestImages(images []hardwaremanagementv1alpha1.FirmwareImage) {
 	By("removing the images added by the test")
@@ -524,11 +570,28 @@ func removeFirmwareTestImages(images []hardwaremanagementv1alpha1.FirmwareImage)
 	}
 }
 
-// waitForFirmwareCatalogValidation waits for the catalog controller to observe the current generation and images.
+// waitForFirmwareCatalogValidation waits for validation of test images and allows one restoration if they disappear.
 func waitForFirmwareCatalogValidation(images ...hardwaremanagementv1alpha1.FirmwareImage) {
+	waitForFirmwareCatalogImageStatus(images, images)
+}
+
+// waitForFirmwareCatalogImageStatus checks validation status and restores only the supplied test-owned images.
+func waitForFirmwareCatalogImageStatus(images, testImages []hardwaremanagementv1alpha1.FirmwareImage) {
+	var restored bool
+
 	Eventually(func(check Gomega) {
+		if !restored {
+			restored = restoreFirmwareTestImages(testImages...)
+		}
+
 		catalog, err := pullFirmwareCatalog()
 		check.Expect(err).ToNot(HaveOccurred(), "Failed to retrieve the catalog while waiting for validation")
+
+		for _, image := range testImages {
+			if _, found := catalog.GetImage(image.Name); !found && restored {
+				StopTrying(fmt.Sprintf("%s again: test image %s is missing", tsparams.FirmwareCatalogReverted, image.Name)).Now()
+			}
+		}
 
 		generation := catalog.Definition.Generation
 		_, err = catalog.WaitForCondition(metav1.Condition{
@@ -558,8 +621,12 @@ func newFirmwareTestProfile(name, namespaceName string, images ...string) *oran.
 		WithBiosAttributes(nil).WithFirmwareImages(images)
 }
 
-// createFirmwareTestProfile registers cleanup before sending the create request.
-func createFirmwareTestProfile(profile *oran.HardwareProfileBuilder) error {
+// createFirmwareTestProfile registers cleanup and retries once if admission reports a missing test-owned image.
+func createFirmwareTestProfile(
+	profile *oran.HardwareProfileBuilder, images ...hardwaremanagementv1alpha1.FirmwareImage,
+) error {
+	ctx := context.Background()
+
 	var err error
 
 	DeferCleanup(func() {
@@ -569,9 +636,29 @@ func createFirmwareTestProfile(profile *oran.HardwareProfileBuilder) error {
 	})
 
 	// Use strict creation so an existing object can never be mistaken for one owned by this test.
-	err = HubAPIClient.Create(context.Background(), profile.Definition)
+	err = HubAPIClient.Create(ctx, profile.Definition)
+	if !firmwareProfileHasMissingTestImage(err, images) {
+		return err
+	}
+
+	restoreFirmwareTestImages(images...)
+
+	By("retrying the HardwareProfile create after admission reported a missing test image")
+
+	err = HubAPIClient.Create(ctx, profile.Definition)
+	Expect(firmwareProfileHasMissingTestImage(err, images)).To(BeFalse(),
+		"%s again during HardwareProfile creation: %v", tsparams.FirmwareCatalogReverted, err)
 
 	return err
+}
+
+// firmwareProfileHasMissingTestImage reports whether admission rejected a reference to one of the test-owned images.
+func firmwareProfileHasMissingTestImage(err error, images []hardwaremanagementv1alpha1.FirmwareImage) bool {
+	return err != nil && slices.ContainsFunc(images, func(image hardwaremanagementv1alpha1.FirmwareImage) bool {
+		message := fmt.Sprintf("firmwareImages entry %q %s", image.Name, tsparams.FirmwareEntryNotFound)
+
+		return strings.Contains(err.Error(), message)
+	})
 }
 
 // deleteFirmwareTestObject deletes the test's uniquely named object, guarding its UID when known.
@@ -703,6 +790,6 @@ func restoreFirmwareCatalog(original, backup *hardwaremanagementv1alpha1.Firmwar
 	}, firmwareReconcileTimeout, time.Second).Should(Succeed(), "Failed to recover the firmware catalog from its backup")
 
 	if recovered {
-		waitForFirmwareCatalogValidation(original.Spec.Images...)
+		waitForFirmwareCatalogImageStatus(original.Spec.Images, nil)
 	}
 }

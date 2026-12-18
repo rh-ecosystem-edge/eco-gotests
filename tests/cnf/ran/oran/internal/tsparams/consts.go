@@ -219,6 +219,8 @@ const (
 	FirmwareOperatorNamespaceRequired = "HardwareProfiles using firmwareImages must be created in the operator namespace"
 	// FirmwareEntryReferenced is the webhook error substring for deleting referenced images or their catalog.
 	FirmwareEntryReferenced = "still referenced by HardwareProfiles"
+	// FirmwareCatalogReverted describes a test image disappearing from the shared catalog.
+	FirmwareCatalogReverted = "the catalog was reverted by an external controller"
 )
 
 // LogLevel is the glog verbosity level to use for logs in this suite or its helpers.
