@@ -29,22 +29,22 @@ func WriteJSON(in *PubSub, writer io.Writer) error {
 	defer jsoniter.ConfigFastest.ReturnStream(stream)
 	stream.WriteObjectStart()
 
-	stream.WriteObjectField("ResourceAddress")
+	stream.WriteObjectField(in.GetResourceName())
 	stream.WriteString(in.GetResource())
 
 	stream.WriteMore()
-	stream.WriteObjectField("EndpointUri")
+	stream.WriteObjectField(in.GetEndpointURIName())
 	stream.WriteString(in.GetEndpointURI())
 
 	if in.GetID() != "" {
 		stream.WriteMore()
-		stream.WriteObjectField("SubscriptionId")
+		stream.WriteObjectField(in.GetIDName())
 		stream.WriteString(in.GetID())
 	}
 
 	if in.GetURILocation() != "" {
 		stream.WriteMore()
-		stream.WriteObjectField("UriLocation")
+		stream.WriteObjectField(in.GetURILocationName())
 		stream.WriteString(in.GetURILocation())
 	}
 
