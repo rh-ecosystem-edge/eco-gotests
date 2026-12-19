@@ -82,6 +82,8 @@ linters:
             - open-cluster-management.io/multicloud-operators-subscription/pkg/apis
             - open-cluster-management.io/api
             - sigs.k8s.io/controller-runtime
+            - sigs.k8s.io/kustomize/api/krusty
+            - sigs.k8s.io/kustomize/kyaml/filesys
             - $gostd
             - github.com/stretchr/testify
             - github.com/stmcginnis/gofish
@@ -154,6 +156,7 @@ linters:
         - github.com/rh-ecosystem-edge/eco-gotests/tests/rhwa/internal/rhwainittools
         - github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore/internal/rdscoreinittools
         - github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore-hub/internal/rdscorehubinittools
+        - github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore/internal/ztpfw/ztpfwinittools
         - github.com/rh-ecosystem-edge/eco-gotests/tests/lca/imagebasedupgrade/mgmt/internal/mgmtinittools
         - github.com/rh-ecosystem-edge/eco-gotests/tests/accel/internal/accelinittools
         - github.com/rh-ecosystem-edge/eco-gotests/tests/lca/imagebasedinstall/mgmt/internal/mgmtinittools
@@ -205,6 +208,9 @@ linters:
       - linters:
           - gochecknoinits
         path: tests/system-tests/rdscore-hub/internal/rdscorehubinittools
+      - linters:
+          - gochecknoinits
+        path: tests/system-tests/rdscore/internal/ztpfw/ztpfwinittools
       - linters:
           - gochecknoinits
         path: tests/system-tests/internal/systemtestsinittools
