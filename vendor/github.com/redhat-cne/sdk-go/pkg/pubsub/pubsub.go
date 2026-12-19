@@ -57,6 +57,7 @@ func (ps *PubSub) String() string {
 	return b.String()
 }
 
+// GetIDName returns the ID field name for the API version.
 func (ps *PubSub) GetIDName() string {
 	if common.IsV1Api(ps.Version) {
 		return "id"
@@ -64,6 +65,7 @@ func (ps *PubSub) GetIDName() string {
 	return "SubscriptionId"
 }
 
+// GetEndpointURIName returns the endpoint URI field name for the API version.
 func (ps *PubSub) GetEndpointURIName() string {
 	if common.IsV1Api(ps.Version) {
 		return "endpointUri"
@@ -71,6 +73,7 @@ func (ps *PubSub) GetEndpointURIName() string {
 	return "EndpointUri"
 }
 
+// GetURILocationName returns the URI location field name for the API version.
 func (ps *PubSub) GetURILocationName() string {
 	if common.IsV1Api(ps.Version) {
 		return "uriLocation"
@@ -78,6 +81,7 @@ func (ps *PubSub) GetURILocationName() string {
 	return "UriLocation"
 }
 
+// GetResourceName returns the resource field name for the API version.
 func (ps *PubSub) GetResourceName() string {
 	if common.IsV1Api(ps.Version) {
 		return "resource"

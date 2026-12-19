@@ -16,7 +16,7 @@ package pubsub
 
 var _ Reader = (*PubSub)(nil)
 
-// GetResource implements EventReader.Version
+// GetVersion implements Reader.GetVersion.
 func (ps *PubSub) GetVersion() string {
 	return ps.Version
 }
