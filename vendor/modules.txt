@@ -1038,8 +1038,9 @@ github.com/r3labs/diff/v3
 # github.com/red-hat-storage/odf-operator v0.0.0-20260930105922-effed015aa23
 ## explicit; go 1.24.13
 github.com/red-hat-storage/odf-operator/api/v1alpha1
-# github.com/redhat-cne/sdk-go v1.23.6
-## explicit; go 1.23
+# github.com/redhat-cne/sdk-go v1.22.4
+## explicit; go 1.22
+github.com/redhat-cne/sdk-go/pkg/common
 github.com/redhat-cne/sdk-go/pkg/event
 github.com/redhat-cne/sdk-go/pkg/event/ptp
 github.com/redhat-cne/sdk-go/pkg/event/redfish

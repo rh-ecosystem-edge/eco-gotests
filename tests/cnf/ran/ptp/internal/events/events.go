@@ -39,8 +39,7 @@ type waitForEventOptions struct {
 // WaitForEvent function. The options are applied in the order they are provided.
 type WaitForEventOption func(*waitForEventOptions)
 
-// WithContainer is an option for the WaitForEvent function that specifies the container to check for events. If not
-// specified, the default container is used.
+// WithContainer overrides the cloud-event-consumer container that WaitForEvent checks for events by default.
 func WithContainer(container string) WaitForEventOption {
 	return func(options *waitForEventOptions) {
 		options.container = container
@@ -66,7 +65,7 @@ func WaitForEvent(
 	timeout time.Duration,
 	filter EventFilter,
 	options ...WaitForEventOption) error {
-	combinedOptions := waitForEventOptions{}
+	combinedOptions := waitForEventOptions{container: "cloud-event-consumer"}
 	for _, option := range options {
 		option(&combinedOptions)
 	}

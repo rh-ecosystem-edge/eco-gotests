@@ -17,6 +17,7 @@ package pubsub
 import (
 	"strings"
 
+	"github.com/redhat-cne/sdk-go/pkg/common"
 	"github.com/redhat-cne/sdk-go/pkg/types"
 )
 
@@ -32,6 +33,7 @@ import (
 //
 // PubSub request model
 type PubSub struct {
+	Version string `json:"version" omit:"1.0"`
 	// ID of the pub/sub; is updated on successful creation of publisher/subscription.
 	ID string `json:"SubscriptionId" omit:"empty"`
 	// EndPointURI - A URI describing the event action link.
@@ -53,4 +55,36 @@ func (ps *PubSub) String() string {
 	b.WriteString("  SubscriptionId: " + ps.GetID() + "\n")
 	b.WriteString("  Resource: " + ps.GetResource() + "\n")
 	return b.String()
+}
+
+// GetIDName returns the ID field name for the API version.
+func (ps *PubSub) GetIDName() string {
+	if common.IsV1Api(ps.Version) {
+		return "id"
+	}
+	return "SubscriptionId"
+}
+
+// GetEndpointURIName returns the endpoint URI field name for the API version.
+func (ps *PubSub) GetEndpointURIName() string {
+	if common.IsV1Api(ps.Version) {
+		return "endpointUri"
+	}
+	return "EndpointUri"
+}
+
+// GetURILocationName returns the URI location field name for the API version.
+func (ps *PubSub) GetURILocationName() string {
+	if common.IsV1Api(ps.Version) {
+		return "uriLocation"
+	}
+	return "UriLocation"
+}
+
+// GetResourceName returns the resource field name for the API version.
+func (ps *PubSub) GetResourceName() string {
+	if common.IsV1Api(ps.Version) {
+		return "resource"
+	}
+	return "ResourceAddress"
 }
