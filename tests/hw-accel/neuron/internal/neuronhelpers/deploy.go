@@ -35,6 +35,8 @@ func SetOperatorsDeployedByTest(deployed bool) {
 const (
 	// OperatorReadinessCheckTimeout is the timeout for checking if an operator is ready.
 	OperatorReadinessCheckTimeout = 30 * time.Second
+	// NeuronOperatorServiceAccount is the service account created by the Neuron operator OLM bundle.
+	NeuronOperatorServiceAccount = "awslabs-gpu-operator-controller-manager"
 )
 
 const (
@@ -245,6 +247,16 @@ func deployNeuronOperator(apiClient *clients.Settings, options *NeuronInstallCon
 func DeployAllOperators(apiClient *clients.Settings, neuronOptions *NeuronInstallConfigOptions) error {
 	klog.V(params.NeuronLogLevel).Info("Checking if operators are already deployed")
 
+	// KMM >= 2.8.1 enforces a ValidatingAdmissionPolicy ("kmm-resource-access",
+	// CVE-2026-155139) that denies Module/BootModuleConfig writes unless the
+	// writer holds the manage-kmm-modules verb on the target namespace. The
+	// Neuron operator creates its Module in the operator namespace, so ensure
+	// the grant exists regardless of who installed the operators.
+	if err := deploy.EnsureKMMModuleAccessGrant(
+		apiClient, params.NeuronNamespace, NeuronOperatorServiceAccount); err != nil {
+		return fmt.Errorf("failed to ensure KMM module access grant: %w", err)
+	}
+
 	if AreAllOperatorsReady(apiClient, neuronOptions) {
 		klog.V(params.NeuronLogLevel).Info("All operators already ready - skipping deployment")
 
@@ -363,6 +375,14 @@ func UninstallAllOperators(apiClient *clients.Settings) error {
 
 	if err := nfdUninstaller.Uninstall(); err != nil {
 		klog.V(params.NeuronLogLevel).Infof("NFD operator uninstall error: %v", err)
+		errors = append(errors, err)
+	}
+
+	// Delete the KMM module access grant created by DeployAllOperators
+	klog.V(params.NeuronLogLevel).Info("Deleting KMM module access grant")
+
+	if err := deploy.DeleteKMMModuleAccessGrant(apiClient, params.NeuronNamespace); err != nil {
+		klog.V(params.NeuronLogLevel).Infof("KMM module access grant deletion error: %v", err)
 		errors = append(errors, err)
 	}
 
