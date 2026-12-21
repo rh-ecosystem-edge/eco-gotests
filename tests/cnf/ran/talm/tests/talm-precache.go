@@ -299,7 +299,7 @@ var _ = Describe("TALM precache", Label(tsparams.LabelPreCacheTestCases), func()
 					}
 				}
 
-				Expect(targetPrecacheImage).ToNot(BeEmpty())
+				Expect(targetPrecacheImage).ToNot(BeEmpty(), "Failed to find the PTP container image")
 
 				By("deleting PTP image used by spoke 1")
 
@@ -439,11 +439,11 @@ var _ = Describe("TALM precache", Label(tsparams.LabelPreCacheTestCases), func()
 	})
 
 	When("there are multiple spokes and one turns off", Ordered, ContinueOnFailure, func() {
-		var (
-			talmCompleteLabel = "talmcomplete"
-		)
+		var talmCompleteLabel string
 
 		BeforeAll(func() {
+			talmCompleteLabel = "talmcomplete"
+
 			clusters := []*clients.Settings{HubAPIClient, Spoke1APIClient, Spoke2APIClient}
 			for index, cluster := range clusters {
 				if cluster == nil {
@@ -637,7 +637,8 @@ func assertPrecacheStatus(spokeName, expected string) {
 			cguBuilder.Object.Name, spokeName, cguBuilder.Object.Status.Precaching.Status[spokeName])
 
 		return cguBuilder.Object.Status.Precaching.Status[spokeName]
-	}, 30*time.Minute, 15*time.Second).Should(Equal(expected))
+	}, 30*time.Minute, 15*time.Second).Should(Equal(expected), "Precache status for spoke %s should be %s",
+		spokeName, expected)
 }
 
 // checkPrecachePodLog checks that the pre cache pod has a log that says the pre cache is done.

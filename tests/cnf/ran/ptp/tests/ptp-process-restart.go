@@ -693,7 +693,7 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 				RANConfig.Spoke1APIClient, nodeInfo.Name, processes.Ts2phc, true)
 			Expect(err).ToNot(HaveOccurred(), "Failed to get ptp4l PIDs by related process for node %s", nodeInfo.Name)
 			Expect(oldPtp4lPIDs).ToNot(BeEmpty(), "No ptp4l PIDs found for node %s", nodeInfo.Name)
-			Expect(len(oldPtp4lPIDs)).To(Equal(1), "Expected 1 ptp4l PID related to ts2phc for node %s", nodeInfo.Name)
+			Expect(oldPtp4lPIDs).To(HaveLen(1), "Expected 1 ptp4l PID related to ts2phc for node %s", nodeInfo.Name)
 
 			ptp4lPIDToKill := oldPtp4lPIDs[0]
 
@@ -713,7 +713,7 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 				RANConfig.Spoke1APIClient, nodeInfo.Name, processes.Ts2phc, true)
 			Expect(err).ToNot(HaveOccurred(), "Failed to get ptp4l PIDs by related process for node %s", nodeInfo.Name)
 			Expect(newPtp4lPIDs).ToNot(BeEmpty(), "No ptp4l PIDs found for node %s", nodeInfo.Name)
-			Expect(len(newPtp4lPIDs)).To(Equal(1), "Expected 1 ptp4l PID related to ts2phc for node %s", nodeInfo.Name)
+			Expect(newPtp4lPIDs).To(HaveLen(1), "Expected 1 ptp4l PID related to ts2phc for node %s", nodeInfo.Name)
 			Expect(newPtp4lPIDs).NotTo(Equal(oldPtp4lPIDs), "ptp4l PID did not change: "+oldPtp4lPIDs[0])
 		}
 

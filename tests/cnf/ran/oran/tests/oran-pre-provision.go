@@ -105,7 +105,7 @@ var _ = Describe("ORAN Pre-provision Tests", Label(tsparams.LabelPreProvision), 
 			currentPR, err := oran.PullPR(o2imsAPIClient, tsparams.TestPRName)
 			Expect(err).ToNot(HaveOccurred(), "Failed to get ProvisioningRequest status")
 			Expect(currentPR.Definition.Status.ProvisioningStatus.ProvisioningPhase).
-				To(Equal(provisioningv1alpha1.StateFailed))
+				To(Equal(provisioningv1alpha1.StateFailed), "Provisioning phase should be Failed")
 			Expect(currentPR.Definition.Status.ProvisioningStatus.ProvisioningDetails).
 				To(ContainSubstring(tsparams.PRNoHardwareMatchDetailsSubstring),
 					"Expected provisioning details to report no matching free hardware")
@@ -131,7 +131,7 @@ var _ = Describe("ORAN Pre-provision Tests", Label(tsparams.LabelPreProvision), 
 			currentPR, err := oran.PullPR(o2imsAPIClient, tsparams.TestPRName)
 			Expect(err).ToNot(HaveOccurred(), "Failed to get ProvisioningRequest status")
 			Expect(currentPR.Definition.Status.ProvisioningStatus.ProvisioningPhase).
-				To(Equal(provisioningv1alpha1.StateFailed))
+				To(Equal(provisioningv1alpha1.StateFailed), "Provisioning phase should be Failed")
 			Expect(currentPR.Definition.Status.ProvisioningStatus.ProvisioningDetails).
 				To(ContainSubstring(tsparams.PRMissingBootInterfaceDetailsSubstring),
 					"Expected provisioning details to report a missing boot interface MAC assignment")
