@@ -247,7 +247,7 @@ func deployNeuronOperator(apiClient *clients.Settings, options *NeuronInstallCon
 func DeployAllOperators(apiClient *clients.Settings, neuronOptions *NeuronInstallConfigOptions) error {
 	klog.V(params.NeuronLogLevel).Info("Checking if operators are already deployed")
 
-	// KMM >= 2.8.1 enforces a ValidatingAdmissionPolicy ("kmm-resource-access",
+	// KMM v2.5.5/v2.7.3/v2.8.1+ (CVE-2026-155139) enforces a ValidatingAdmissionPolicy ("kmm-resource-access",
 	// CVE-2026-155139) that denies Module/BootModuleConfig writes unless the
 	// writer holds the manage-kmm-modules verb on the target namespace. The
 	// Neuron operator creates its Module in the operator namespace, so ensure

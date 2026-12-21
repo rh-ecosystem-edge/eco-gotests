@@ -9,7 +9,7 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// KMM >= 2.8.1 ships a cluster-scoped ValidatingAdmissionPolicy
+// KMM v2.5.5/v2.7.3/v2.8.1+ (CVE-2026-155139) ships a cluster-scoped ValidatingAdmissionPolicy
 // ("kmm-resource-access", CVE-2026-155139) that denies create/update of
 // Module and BootModuleConfig resources unless the requester holds the
 // matching custom verb on the target Namespace object:
@@ -40,7 +40,7 @@ func KMMModuleAccessGrantName(namespace string) string {
 // EnsureKMMModuleAccessGrant ensures the given service account holds the
 // manage-kmm-modules verb on the given namespace object. This is required
 // for operators (e.g. AWS Neuron Operator) that create KMM Modules via OLM
-// on KMM >= 2.8.1. The operation is idempotent: existing ClusterRole and
+// on KMM v2.5.5/v2.7.3/v2.8.1+ (CVE-2026-155139). The operation is idempotent: existing ClusterRole and
 // ClusterRoleBinding are left untouched.
 func EnsureKMMModuleAccessGrant(apiClient *clients.Settings, namespace, serviceAccount string) error {
 	name := KMMModuleAccessGrantName(namespace)
