@@ -17,6 +17,7 @@ import (
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/internal/ranparam"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/internal/version"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/consumer"
+	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/daemonlogs"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/events"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/gnss"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/iface"
@@ -169,6 +170,7 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 
 			By("updating the holdover timeout for all profiles on the node")
 
+			holdoverSetTime := time.Now()
 			oldHoldovers, err := profiles.SetHoldOverTimeouts(RANConfig.Spoke1APIClient, nodeInfo.Profiles, 180)
 			Expect(err).ToNot(HaveOccurred(), "Failed to set holdover timeout for profiles on node %s", nodeInfo.Name)
 
@@ -189,6 +191,22 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 			err = profiles.WaitForHoldOverTimeouts(
 				prometheusAPI, nodeInfo.Name, nodeInfo.Profiles, 180, 5*time.Minute)
 			Expect(err).ToNot(HaveOccurred(), "Failed to wait for holdover timeout to be set to 180 after 5 minutes")
+
+			// The threshold metric can update before the daemon reloads the profile, and the reload flaps the
+			// clock state through FREERUN. Killing ptp4l during that flap means no new FREERUN event is published
+			// after the kill, so wait for the reload and for the clocks to lock first.
+			By("waiting for profile load on node " + nodeInfo.Name)
+
+			err = daemonlogs.WaitForProfileLoad(RANConfig.Spoke1APIClient, nodeInfo.Name,
+				daemonlogs.WithStartTime(holdoverSetTime),
+				daemonlogs.WithTimeout(5*time.Minute),
+				daemonlogs.WithPTPVersion(RANConfig.Spoke1OperatorVersions[ranparam.PTP]))
+			Expect(err).ToNot(HaveOccurred(), "Failed to wait for profile load on node %s", nodeInfo.Name)
+
+			By("ensuring clocks are locked after the holdover timeout update")
+
+			err = metrics.EnsureClocksAreLocked(prometheusAPI)
+			Expect(err).ToNot(HaveOccurred(), "Failed to assert clock state is locked after holdover update")
 
 			By("getting the event pod for the node")
 
@@ -251,6 +269,7 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 
 			By("resetting the holdover timeout for all profiles on the node")
 
+			holdoverResetTime := time.Now()
 			err = profiles.ResetHoldOverTimeouts(RANConfig.Spoke1APIClient, oldHoldovers)
 			Expect(err).ToNot(HaveOccurred(), "Failed to reset holdover timeout for profiles on node %s", nodeInfo.Name)
 
@@ -258,6 +277,19 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 
 			err = profiles.WaitForOldHoldOverTimeouts(prometheusAPI, nodeInfo.Name, oldHoldovers, 5*time.Minute)
 			Expect(err).ToNot(HaveOccurred(), "Failed to wait for old holdover timeout to be set after 5 minutes")
+
+			By("waiting for profile load after resetting the holdover timeout on node " + nodeInfo.Name)
+
+			err = daemonlogs.WaitForProfileLoad(RANConfig.Spoke1APIClient, nodeInfo.Name,
+				daemonlogs.WithStartTime(holdoverResetTime),
+				daemonlogs.WithTimeout(5*time.Minute),
+				daemonlogs.WithPTPVersion(RANConfig.Spoke1OperatorVersions[ranparam.PTP]))
+			Expect(err).ToNot(HaveOccurred(), "Failed to wait for profile load on node %s", nodeInfo.Name)
+
+			By("ensuring clocks are locked after the holdover timeout reset")
+
+			err = metrics.EnsureClocksAreLocked(prometheusAPI)
+			Expect(err).ToNot(HaveOccurred(), "Failed to assert clock state is locked after holdover reset")
 		}
 
 		if !testRanAtLeastOnce {
@@ -283,6 +315,7 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 
 			By("updating the holdover timeout for all profiles on the node")
 
+			holdoverSetTime := time.Now()
 			oldHoldovers, err := profiles.SetHoldOverTimeouts(RANConfig.Spoke1APIClient, nodeInfo.Profiles, 180)
 			Expect(err).ToNot(HaveOccurred(), "Failed to set holdover timeout for profiles on node %s", nodeInfo.Name)
 
@@ -303,6 +336,22 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 			err = profiles.WaitForHoldOverTimeouts(
 				prometheusAPI, nodeInfo.Name, nodeInfo.Profiles, 180, 5*time.Minute)
 			Expect(err).ToNot(HaveOccurred(), "Failed to wait for holdover timeout to be set to 180 after 5 minutes")
+
+			// The threshold metric can update before the daemon reloads the profile, and the reload flaps the
+			// clock state through FREERUN. Killing ptp4l during that flap means no new FREERUN event is published
+			// after the kill, so wait for the reload and for the clocks to lock first.
+			By("waiting for profile load on node " + nodeInfo.Name)
+
+			err = daemonlogs.WaitForProfileLoad(RANConfig.Spoke1APIClient, nodeInfo.Name,
+				daemonlogs.WithStartTime(holdoverSetTime),
+				daemonlogs.WithTimeout(5*time.Minute),
+				daemonlogs.WithPTPVersion(RANConfig.Spoke1OperatorVersions[ranparam.PTP]))
+			Expect(err).ToNot(HaveOccurred(), "Failed to wait for profile load on node %s", nodeInfo.Name)
+
+			By("ensuring clocks are locked after the holdover timeout update")
+
+			err = metrics.EnsureClocksAreLocked(prometheusAPI)
+			Expect(err).ToNot(HaveOccurred(), "Failed to assert clock state is locked after holdover update")
 
 			By("getting the event pod for the node")
 
@@ -401,6 +450,7 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 
 			By("resetting the holdover timeout for all profiles on the node")
 
+			holdoverResetTime := time.Now()
 			err = profiles.ResetHoldOverTimeouts(RANConfig.Spoke1APIClient, oldHoldovers)
 			Expect(err).ToNot(HaveOccurred(), "Failed to reset holdover timeout for profiles on node %s", nodeInfo.Name)
 
@@ -408,6 +458,19 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 
 			err = profiles.WaitForOldHoldOverTimeouts(prometheusAPI, nodeInfo.Name, oldHoldovers, 5*time.Minute)
 			Expect(err).ToNot(HaveOccurred(), "Failed to wait for holdover timeout to be reset to original values")
+
+			By("waiting for profile load after resetting the holdover timeout on node " + nodeInfo.Name)
+
+			err = daemonlogs.WaitForProfileLoad(RANConfig.Spoke1APIClient, nodeInfo.Name,
+				daemonlogs.WithStartTime(holdoverResetTime),
+				daemonlogs.WithTimeout(5*time.Minute),
+				daemonlogs.WithPTPVersion(RANConfig.Spoke1OperatorVersions[ranparam.PTP]))
+			Expect(err).ToNot(HaveOccurred(), "Failed to wait for profile load on node %s", nodeInfo.Name)
+
+			By("ensuring clocks are locked after the holdover timeout reset")
+
+			err = metrics.EnsureClocksAreLocked(prometheusAPI)
+			Expect(err).ToNot(HaveOccurred(), "Failed to assert clock state is locked after holdover reset")
 		}
 
 		if !testRanAtLeastOnce {
