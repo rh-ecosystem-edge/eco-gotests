@@ -23,6 +23,7 @@ import (
 
 const (
 	defaultScaleTimeout       = 90 * time.Minute
+	scaleAgentRemovalTimeout  = 2 * time.Minute
 	scalePRPollInterval       = 10 * time.Second
 	scaleSpokePollInterval    = 15 * time.Second
 	masterRoleLabel           = "node-role.kubernetes.io/master"
@@ -67,6 +68,11 @@ func verifyScaleWorkers(ctx SpecContext, workersToRemove int) {
 	inventory, err := readScaleInventory(baseline, originalHostnames)
 	Expect(err).NotTo(HaveOccurred(), "cannot establish baseline allocation ownership")
 
+	Expect(baseline.Status.Extensions.ClusterDetails).NotTo(BeNil(), "missing cluster identity")
+	installations, err := captureScaleInstallations(ctx, HubAPIClient, inventory, selectedWorkers,
+		baseline.Status.Extensions.ClusterDetails.Name)
+	Expect(err).NotTo(HaveOccurred(), "cannot establish installation Agent ownership")
+
 	drain := prepareScaleDrain(ctx, selectedWorkers, inventory)
 
 	By(fmt.Sprintf("Scaling in worker nodes %v", selectedWorkers))
@@ -85,11 +91,20 @@ func verifyScaleWorkers(ctx SpecContext, workersToRemove int) {
 	DeferCleanup(func(cleanupCtx SpecContext) {
 		By("Restoring the original request only if this test still owns the change")
 
+		// Do not let a stale completed Agent cause adoption of a cleaned disk during restoration.
+		// A failed scale-in assertion remains failed even when this recovery succeeds.
+		if len(installations) > 0 {
+			By("Checking installation Agent cleanup before restoring the original request")
+			Eventually(func() error {
+				return installations.retireReleased(cleanupCtx, HubAPIClient, ScaleSpokeAPIClient, scaled)
+			}).WithContext(cleanupCtx).WithTimeout(timeout).WithPolling(scaleSpokePollInterval).Should(Succeed())
+		}
+
 		restored := restoreScaleProvisioningRequest(cleanupCtx, baseline, scaled, timeout)
 		expectScalePRHostnames(restored, originalHostnames)
 		waitForScaleSpokeNodes(cleanupCtx, originalHostnames, nil, timeout)
 		inventory.verify(cleanupCtx, restored.Object, originalHostnames, selectedSet, spokeNodes, true, timeout)
-	}, NodeTimeout(3*timeout+time.Minute))
+	}, NodeTimeout(4*timeout+time.Minute))
 
 	if len(drain) > 0 {
 		drain.observe(ctx, timeout)
@@ -100,6 +115,15 @@ func verifyScaleWorkers(ctx SpecContext, workersToRemove int) {
 	expectScalePRHostnames(updatedPR, retainedHostnames)
 	waitForScaleSpokeNodes(ctx, retainedHostnames, selectedWorkers, timeout)
 	inventory.verify(ctx, updatedPR.Object, retainedHostnames, selectedSet, spokeNodes, false, timeout)
+
+	if len(installations) > 0 {
+		By("Checking that released workers no longer have installation Agents")
+		Eventually(func() error {
+			return installations.removed(ctx, HubAPIClient)
+		}).WithContext(ctx).WithTimeout(min(timeout, scaleAgentRemovalTimeout)).WithPolling(scaleSpokePollInterval).
+			Should(Succeed(),
+				"stale installation Agent after scale-in; recovery must not turn this failure into a pass")
+	}
 }
 
 func validateScaleConfiguration() {

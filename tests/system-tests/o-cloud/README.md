@@ -69,11 +69,24 @@ The scale tests discover worker-only nodes from the configured PR and spoke. The
 
 When a drain namespace is set, CI must place running, evictable probe pods on each target and own their cleanup. The test observes the cordon and disappearance of original pod UIDs before allocation release. Missing that interval fails the observation. Without probes, the report explicitly records that eviction ordering was unverified.
 
-The test waits for available, offline, unclaimed hardware before normal scale-out. Replacement workers must have fresh node and allocation UIDs in the same groups. Retained nodes and allocations must keep their identities. The update uses the original resource version. Cleanup refuses to overwrite a concurrent edit or replacement. If that guard trips, inspect the live request before restoring capacity manually.
+The test waits for available, offline, unclaimed hardware before normal scale-out. For Assisted installations,
+it captures the selected hosts' Agent and InfraEnv identities before changing the request. After hardware release,
+the controller has up to two minutes to remove the old Agents. A surviving Agent fails the test because it can
+cause the installer to adopt a cleaned disk as an already installed host.
+
+Before restoring the request, cleanup may delete only a captured Agent whose worker is absent and whose original
+hardware is still available, offline and unclaimed. It checks request ownership, the hardware UID and boot MAC,
+the InfraEnv UID and cluster reference, and the Agent's UID, labels, owner and boot interface. Normal deletion
+uses UID and resource-version preconditions and waits for controller finalization. Identity drift or an unknown
+Agent blocks restoration and requires inspection. A recovery does not clear an earlier failure. The hub account
+therefore needs get/list access to Agents and InfraEnvs and delete access to Agents. No hardware spec, status or
+finalizer is edited by this recovery.
+
+Replacement workers must have fresh node and allocation UIDs in the same groups. Retained nodes and allocations must keep their identities. The update uses the original resource version. Cleanup refuses to overwrite a concurrent edit or replacement. If that guard trips, inspect the live request before restoring capacity manually.
 
 Role detection uses the existing `ECO_KUBERNETES_ROLE_PREFIX`, `ECO_WORKER_LABEL`, and `ECO_CONTROL_PLANE_LABEL` settings documented in the [general configuration](../../README.md). Standard master/control-plane labels remain protected when custom labels are configured.
 
-Each scale update must reach an observed generation and a Fulfilled status updated after the operation began, using the same timestamp allowance as the MNO upgrade tests. Restoration cleanup has a separate deadline of three times `ECO_OCLOUD_SCALE_TIMEOUT` plus one minute, covering the controller, node readiness and hardware checks when cleanup starts after a suite timeout or interruption.
+Each scale update must reach an observed generation and a Fulfilled status updated after the operation began, using the same timestamp allowance as the MNO upgrade tests. Restoration cleanup has a separate deadline of four times `ECO_OCLOUD_SCALE_TIMEOUT` plus one minute, covering Agent cleanup, the controller, node readiness and hardware checks when cleanup starts after a suite timeout or interruption.
 
 ```bash
 export KUBECONFIG=/path/to/hub-kubeconfig
