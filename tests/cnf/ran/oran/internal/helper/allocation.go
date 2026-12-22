@@ -3,6 +3,7 @@ package helper
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	hardwaremanagementv1alpha1 "github.com/openshift-kni/oran-o2ims/api/hardwaremanagement/v1alpha1"
 	provisioningv1alpha1 "github.com/openshift-kni/oran-o2ims/api/provisioning/v1alpha1"
@@ -212,7 +213,19 @@ func verifyBMHAllocatedNodeLabel(allocatedNode *oran.AllocatedNodeBuilder) error
 }
 
 func templateForRequest(prBuilder *oran.ProvisioningRequestBuilder) (*oran.ClusterTemplateBuilder, error) {
-	clusterTemplateNamespace, clusterTemplateBaseName, err := SplitClusterTemplateName(prBuilder.Object.Spec.TemplateName)
+	spec := prBuilder.Object.Spec
+	// Some hubs return a bare template name on an already provisioned request.
+	// Keep validation strict for qualified names and for new YAML input.
+	if spec.TemplateName != "" && !strings.Contains(spec.TemplateName, "~") {
+		templates, err := oran.ListClusterTemplates(HubAPIClient)
+		if err != nil {
+			return nil, fmt.Errorf("list templates for unqualified request: %w", err)
+		}
+
+		return uniqueLiveTemplate(templates, spec.TemplateName, spec.TemplateVersion)
+	}
+
+	clusterTemplateNamespace, clusterTemplateBaseName, err := SplitClusterTemplateName(spec.TemplateName)
 	if err != nil {
 		return nil, err
 	}
@@ -225,6 +238,30 @@ func templateForRequest(prBuilder *oran.ProvisioningRequestBuilder) (*oran.Clust
 	}
 
 	return clusterTemplate, nil
+}
+
+func uniqueLiveTemplate(templates []*oran.ClusterTemplateBuilder,
+	name, version string) (*oran.ClusterTemplateBuilder, error) {
+	var match *oran.ClusterTemplateBuilder
+
+	for _, candidate := range templates {
+		object := candidate.Object
+		if object.Name != name+"."+version || object.Spec.Name != name || object.Spec.Version != version {
+			continue
+		}
+
+		if match != nil {
+			return nil, fmt.Errorf("ambiguous ClusterTemplate %s.%s across namespaces", name, version)
+		}
+
+		match = candidate
+	}
+
+	if match == nil || match.Object.DeletionTimestamp != nil {
+		return nil, fmt.Errorf("no active ClusterTemplate for %s.%s", name, version)
+	}
+
+	return match, nil
 }
 
 func expectedHwProfilesByGroup(clusterTemplate *oran.ClusterTemplateBuilder) (map[string]string, error) {

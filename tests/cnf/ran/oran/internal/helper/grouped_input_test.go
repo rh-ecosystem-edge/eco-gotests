@@ -8,10 +8,12 @@ import (
 	"testing"
 
 	hardware "github.com/openshift-kni/oran-o2ims/api/hardwaremanagement/v1alpha1"
+	provisioning "github.com/openshift-kni/oran-o2ims/api/provisioning/v1alpha1"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/oran"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestGroupedHostMapping(t *testing.T) {
@@ -112,4 +114,32 @@ func inputAllocation(host, group, mac string) *oran.AllocatedNodeBuilder {
 			Interfaces: []*hardware.Interface{{Label: "boot-interface", MACAddress: mac}},
 		},
 	}}
+}
+
+func TestUniqueLiveTemplate(t *testing.T) {
+	t.Parallel()
+
+	template := func(namespace, version string) *oran.ClusterTemplateBuilder {
+		return &oran.ClusterTemplateBuilder{Object: &provisioning.ClusterTemplate{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "edge." + version},
+			Spec:       provisioning.ClusterTemplateSpec{Name: "edge", Version: version},
+		}}
+	}
+
+	current := template("a", "v2")
+	candidates := []*oran.ClusterTemplateBuilder{template("a", "v1"), current}
+	selected, err := uniqueLiveTemplate(candidates, "edge", "v2")
+	require.NoError(t, err)
+	assert.Same(t, current, selected)
+
+	_, err = uniqueLiveTemplate(candidates, "edge", "v3")
+	require.ErrorContains(t, err, "no active")
+
+	_, err = uniqueLiveTemplate(append(candidates, template("b", "v2")), "edge", "v2")
+	require.ErrorContains(t, err, "ambiguous")
+
+	now := metav1.Now()
+	current.Object.DeletionTimestamp = &now
+	_, err = uniqueLiveTemplate(candidates, "edge", "v2")
+	require.ErrorContains(t, err, "no active")
 }

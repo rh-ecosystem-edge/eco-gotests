@@ -143,6 +143,10 @@ These inputs are specific to the O-RAN test suite.
 
 #### Grouped per-node input in provisioning case 77394
 
+Site YAML still requires `namespace~name`. If the hub returns a bare name on a live request, the
+test needs permission to list ClusterTemplates and requires a unique match by name and version
+across namespaces.
+
 Use the existing provisioning input variables above for MNO or a supported SNO fixture. For grouped input,
 supply named groups with installer roles and labeled interfaces in the ClusterInstance defaults. Each
 allocated node must expose its boot interface under the label `boot-interface`. The hub account needs
