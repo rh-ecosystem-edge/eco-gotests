@@ -46,7 +46,16 @@ func VerifyAllocatedHardwareForPR(prBuilder *oran.ProvisioningRequestBuilder) er
 		}
 	}
 
-	expectedProfiles, profileErr := expectedHwProfilesByGroup(prBuilder)
+	template, err := templateForRequest(prBuilder)
+	if err != nil {
+		return errors.Join(err, joinErrors(accumulatedErrors))
+	}
+
+	if err := verifyGroupedInput(prBuilder, template, allocatedByID); err != nil {
+		accumulatedErrors = append(accumulatedErrors, err)
+	}
+
+	expectedProfiles, profileErr := expectedHwProfilesByGroup(template)
 	if profileErr != nil && !errors.Is(profileErr, errSkipHwProfileVerification) {
 		accumulatedErrors = append(accumulatedErrors, profileErr)
 	}
@@ -202,9 +211,7 @@ func verifyBMHAllocatedNodeLabel(allocatedNode *oran.AllocatedNodeBuilder) error
 	return nil
 }
 
-// expectedHwProfilesByGroup returns a map of nodeGroupData name (and role) to HardwareProfile name from the PR's
-// ClusterTemplate.
-func expectedHwProfilesByGroup(prBuilder *oran.ProvisioningRequestBuilder) (map[string]string, error) {
+func templateForRequest(prBuilder *oran.ProvisioningRequestBuilder) (*oran.ClusterTemplateBuilder, error) {
 	clusterTemplateNamespace, clusterTemplateBaseName, err := SplitClusterTemplateName(prBuilder.Object.Spec.TemplateName)
 	if err != nil {
 		return nil, err
@@ -217,6 +224,11 @@ func expectedHwProfilesByGroup(prBuilder *oran.ProvisioningRequestBuilder) (map[
 		return nil, fmt.Errorf("pull ClusterTemplate %s/%s: %w", clusterTemplateNamespace, clusterTemplateName, err)
 	}
 
+	return clusterTemplate, nil
+}
+
+func expectedHwProfilesByGroup(clusterTemplate *oran.ClusterTemplateBuilder) (map[string]string, error) {
+	clusterTemplateName := clusterTemplate.Object.Name
 	nodeGroupData := clusterTemplate.Object.Spec.TemplateDefaults.HwMgmtDefaults.NodeGroupData
 	if len(nodeGroupData) == 0 {
 		klog.V(tsparams.LogLevel).Infof(
@@ -252,18 +264,12 @@ func expectedHwProfilesByGroup(prBuilder *oran.ProvisioningRequestBuilder) (map[
 
 // NodeGroupRolesByName maps ClusterTemplate nodeGroupData names to roles for AllocatedNode GroupName resolution.
 func NodeGroupRolesByName(prBuilder *oran.ProvisioningRequestBuilder) (map[string]string, error) {
-	clusterTemplateNamespace, clusterTemplateBaseName, err := SplitClusterTemplateName(prBuilder.Object.Spec.TemplateName)
+	clusterTemplate, err := templateForRequest(prBuilder)
 	if err != nil {
 		return nil, err
 	}
 
-	clusterTemplateName := clusterTemplateBaseName + "." + prBuilder.Object.Spec.TemplateVersion
-
-	clusterTemplate, err := oran.PullClusterTemplate(HubAPIClient, clusterTemplateName, clusterTemplateNamespace)
-	if err != nil {
-		return nil, fmt.Errorf("pull ClusterTemplate %s/%s: %w", clusterTemplateNamespace, clusterTemplateName, err)
-	}
-
+	clusterTemplateName := clusterTemplate.Object.Name
 	nodeGroupData := clusterTemplate.Object.Spec.TemplateDefaults.HwMgmtDefaults.NodeGroupData
 	if len(nodeGroupData) == 0 {
 		return nil, fmt.Errorf("ClusterTemplate %s has no hwMgmtDefaults.nodeGroupData", clusterTemplateName)

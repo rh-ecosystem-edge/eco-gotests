@@ -138,7 +138,10 @@ var _ = Describe("ORAN Provision Tests", Label(tsparams.LabelProvision), Ordered
 
 		By("verifying provisioning succeeded")
 
-		err = verifySpokeProvisioning()
+		hostRoles, err := helper.ProvisionedHostRoles(prBuilder)
+		Expect(err).NotTo(HaveOccurred(), "resolve host roles from the active template")
+
+		err = verifySpokeProvisioning(hostRoles)
 		Expect(err).ToNot(HaveOccurred(), "Failed to verify spoke provisioning succeeded")
 	})
 })
@@ -304,7 +307,7 @@ func saveSpoke1Secret(suffix, key, fileName string) error {
 // verifySpokeProvisioning ensures that for a provisioned spoke, the pull-secret and extra-manifests exist, and finally
 // that its policies are compliant, in that order. Errors are accumulated for each validation and returned so that every
 // one of the validations will run and be logged.
-func verifySpokeProvisioning() error {
+func verifySpokeProvisioning(hostRoles map[string]string) error {
 	var accumulatedErrors []error
 
 	By("verifying spoke 1 pull-secret was created")
@@ -360,7 +363,7 @@ func verifySpokeProvisioning() error {
 		accumulatedErrors = append(accumulatedErrors, fmt.Errorf("failed to verify all policies are compliant: %w", err))
 	}
 
-	if err := verifySpokeNodesReady(); err != nil {
+	if err := verifySpokeNodesReady(hostRoles); err != nil {
 		accumulatedErrors = append(accumulatedErrors, err)
 	}
 
@@ -368,7 +371,7 @@ func verifySpokeProvisioning() error {
 }
 
 // verifySpokeNodesReady polls until the provisioned spoke has the expected Ready nodes using Spoke1APIClient.
-func verifySpokeNodesReady() error {
+func verifySpokeNodesReady(hostRoles map[string]string) error {
 	if Spoke1APIClient == nil {
 		return fmt.Errorf("spoke API client is not configured")
 	}
@@ -398,7 +401,7 @@ func verifySpokeNodesReady() error {
 				return false, nil
 			}
 
-			if err := validateSpokeNodeIdentities(nodeList, expectedHostnames); err != nil {
+			if err := validateSpokeNodeIdentities(nodeList, expectedHostnames, hostRoles); err != nil {
 				klog.V(tsparams.LogLevel).Infof("Spoke node identity check: %v", err)
 
 				return false, nil
@@ -430,12 +433,24 @@ func spokeNodeNameMatches(expectedHostname, nodeName string) bool {
 }
 
 // validateSpokeNodeIdentities ensures every expected hostname maps to a cluster node and no unexpected nodes exist.
-func validateSpokeNodeIdentities(nodeList []*nodes.Builder, expectedHostnames []string) error {
+func validateSpokeNodeIdentities(nodeList []*nodes.Builder, expectedHostnames []string,
+	hostRoles map[string]string) error {
 	for _, expectedHostname := range expectedHostnames {
 		found := false
 
 		for _, node := range nodeList {
 			if spokeNodeNameMatches(expectedHostname, node.Object.Name) {
+				if len(hostRoles) > 0 {
+					_, master := node.Object.Labels["node-role.kubernetes.io/master"]
+					_, worker := node.Object.Labels["node-role.kubernetes.io/worker"]
+
+					role := hostRoles[expectedHostname]
+					matchesRole := (role == "master" && master) || (role == "worker" && worker && !master)
+
+					if !matchesRole {
+						return fmt.Errorf("unexpected role for %s, expected %s", expectedHostname, role)
+					}
+				}
 				found = true
 
 				break
@@ -461,6 +476,10 @@ func validateSpokeNodeIdentities(nodeList []*nodes.Builder, expectedHostnames []
 		if !matched {
 			return fmt.Errorf("unexpected spoke node %q found in cluster", node.Object.Name)
 		}
+	}
+
+	if len(hostRoles) > 0 {
+		return nil
 	}
 
 	return verifySpokeNodeRoles(nodeList)
