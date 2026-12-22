@@ -1,6 +1,7 @@
 package helper
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -56,7 +57,7 @@ func VerifyAllocatedHardwareForPR(prBuilder *oran.ProvisioningRequestBuilder) er
 		accumulatedErrors = append(accumulatedErrors, err)
 	}
 
-	expectedProfiles, profileErr := expectedHwProfilesByGroup(template)
+	expectedProfiles, profileErr := expectedHwProfilesByGroup(template, prBuilder.Object.Spec.TemplateParameters.Raw)
 	if profileErr != nil && !errors.Is(profileErr, errSkipHwProfileVerification) {
 		accumulatedErrors = append(accumulatedErrors, profileErr)
 	}
@@ -142,7 +143,7 @@ func verifyAllocatedNodeHardware(
 
 	if !profileFound {
 		accumulatedErrors = append(accumulatedErrors, fmt.Errorf(
-			"AllocatedNode %s group %q has no matching HardwareProfile in ClusterTemplate",
+			"AllocatedNode %s group %q has no matching HardwareProfile in the request or template",
 			resourceID, groupName))
 	} else if allocatedNode.Object.Spec.HwProfile != expectedProfile {
 		accumulatedErrors = append(accumulatedErrors, fmt.Errorf(
@@ -264,7 +265,50 @@ func uniqueLiveTemplate(templates []*oran.ClusterTemplateBuilder,
 	return match, nil
 }
 
-func expectedHwProfilesByGroup(clusterTemplate *oran.ClusterTemplateBuilder) (map[string]string, error) {
+// Named groups can share a role but request different profiles. Keep role aliases for flat input only.
+func expectedHwProfilesByGroup(template *oran.ClusterTemplateBuilder, raw []byte) (map[string]string, error) {
+	var params struct {
+		ClusterInstanceParameters groupedInput
+		HwMgmtParameters          struct {
+			NodeGroupData []struct{ Name, HwProfile string }
+		}
+	}
+
+	if err := json.Unmarshal(raw, &params); err != nil {
+		return nil, fmt.Errorf("decode hardware profiles: %w", err)
+	}
+
+	if params.ClusterInstanceParameters.NodeGroups == nil {
+		return flatHwProfiles(template)
+	}
+
+	profiles := map[string]string{}
+	for _, group := range template.Object.Spec.TemplateDefaults.HwMgmtDefaults.NodeGroupData {
+		profiles[group.Name] = group.HwProfile
+	}
+
+	seen := map[string]bool{}
+	for _, group := range params.HwMgmtParameters.NodeGroupData {
+		if group.Name == "" || seen[group.Name] {
+			return nil, fmt.Errorf("empty or duplicate hardware group %q", group.Name)
+		}
+
+		seen[group.Name] = true
+		if group.HwProfile != "" {
+			profiles[group.Name] = group.HwProfile
+		}
+	}
+
+	for _, group := range params.ClusterInstanceParameters.NodeGroups {
+		if len(group.Nodes) > 0 && profiles[group.Name] == "" {
+			return nil, fmt.Errorf("no hardware profile for requested group %q", group.Name)
+		}
+	}
+
+	return profiles, nil
+}
+
+func flatHwProfiles(clusterTemplate *oran.ClusterTemplateBuilder) (map[string]string, error) {
 	clusterTemplateName := clusterTemplate.Object.Name
 	nodeGroupData := clusterTemplate.Object.Spec.TemplateDefaults.HwMgmtDefaults.NodeGroupData
 	if len(nodeGroupData) == 0 {

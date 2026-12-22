@@ -143,3 +143,34 @@ func TestUniqueLiveTemplate(t *testing.T) {
 	_, err = uniqueLiveTemplate(candidates, "edge", "v2")
 	require.ErrorContains(t, err, "no active")
 }
+
+func TestGroupedProfiles(t *testing.T) {
+	t.Parallel()
+
+	template := &oran.ClusterTemplateBuilder{Object: &provisioning.ClusterTemplate{}}
+	template.Object.Spec.TemplateDefaults.HwMgmtDefaults.NodeGroupData = []hardware.NodeGroupData{
+		{Name: "blue", Role: "worker", HwProfile: "first"},
+		{Name: "green", Role: "worker", HwProfile: "second"},
+		{Name: "master", Role: "master"},
+	}
+
+	const input = `{"clusterInstanceParameters":{"nodeGroups":[
+ {"name":"master","nodes":[{}]},{"name":"blue","nodes":[{}]},{"name":"green","nodes":[{}]}]},
+ "hwMgmtParameters":{"nodeGroupData":`
+
+	profiles, err := expectedHwProfilesByGroup(template, []byte(input+`[
+ {"name":"green","hwProfile":"override"},{"name":"master","hwProfile":"control"}]}}`))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"blue": "first", "green": "override", "master": "control"}, profiles)
+
+	_, err = expectedHwProfilesByGroup(template, []byte(input+`[]}}`))
+	require.ErrorContains(t, err, "master")
+	_, err = expectedHwProfilesByGroup(template, []byte(input+`[{"name":"blue"},{"name":"blue"}]}}`))
+	require.ErrorContains(t, err, "duplicate")
+
+	_, err = expectedHwProfilesByGroup(template, []byte(input))
+	require.ErrorContains(t, err, "decode")
+	profiles, err = expectedHwProfilesByGroup(template, []byte(`{"clusterInstanceParameters":{"nodes":[{}]}}`))
+	require.NoError(t, err)
+	assert.Equal(t, "first", profiles["blue"])
+}

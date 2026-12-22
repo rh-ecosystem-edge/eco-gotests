@@ -145,7 +145,8 @@ These inputs are specific to the O-RAN test suite.
 
 Site YAML still requires `namespace~name`. If the hub returns a bare name on a live request, the
 test needs permission to list ClusterTemplates and requires a unique match by name and version
-across namespaces.
+across namespaces. For each populated group the test checks the requested profile in
+`hwMgmtParameters.nodeGroupData`, falling back to the template default for that group.
 
 Use the existing provisioning input variables above for MNO or a supported SNO fixture. For grouped input,
 supply named groups with installer roles and labeled interfaces in the ClusterInstance defaults. Each
