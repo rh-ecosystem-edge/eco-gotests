@@ -1,9 +1,36 @@
 # O-Cloud
 
+## Multiple MachineConfigPools
+
+Select the `multiple-mcp` label. Configure the hub through `KUBECONFIG` and set the MCP request name
+and spoke kubeconfig below. Start with a fulfilled, observed request. This check expects a `master`
+group and at least two populated worker groups named for their custom pools. It compares group and
+allocation membership, node selectors, rendered configs, node health and pool conditions. The generic
+worker pool may overlap custom pools. Only the named pools participate in the membership comparison.
+
+The default runs once after provisioning (MCP-001). For day-2 checks, start the observer **before**
+CI applies the next change. Wait for the corresponding Ginkgo observation step in verbose output.
+CI owns manifest delivery, hardware reservations, request updates and recovery. The observer is read-only.
+
+| Transition | Expected next generation |
+|---|---|
+| `add-pool` (MCP-002) | Add a populated group with its own pool. Preserve every existing host and group. |
+| `scale` (MCP-003) | Add one worker to each of two existing groups. Wait for the restore step, then remove those workers in a second generation. |
+| `hardware` (MCP-004) | Set a different explicit hardware profile per group in `hwMgmtParameters.nodeGroupData`. Check allocation status, master-first disruption and per-pool availability. |
+| `parallel-upgrade` (MCP-005) | Select an upgrade template and set `ECO_OCLOUD_MNO_UPGRADE_TARGET_VERSION`. Observe worker pauses and overlapping worker updates after master recovery. Check completed ClusterVersion history. |
+
+Each transition checks retained node UIDs and convergence at the first observed fulfillment.
+Sampling every ten seconds can miss short transitions. Missing required observations fails the test.
+Use platform-specific checks separately for physical BIOS settings and workload eviction.
+
 ## Environment Variables
 
 | Variable | Default | Description |
 |----------|---------|-------------|
+| `ECO_OCLOUD_MCP_PR_NAME` | _(empty)_ | Hub ProvisioningRequest for the multiple-pool test |
+| `ECO_OCLOUD_MCP_SPOKE_KUBECONFIG` | _(empty)_ | Kubeconfig for the spoke under test |
+| `ECO_OCLOUD_MCP_TRANSITION` | _(empty)_ | Optional CI-driven transition, described below |
+| `ECO_OCLOUD_MCP_TIMEOUT` | `6h` | Deadline for each request generation after the baseline |
 | `ECO_OCLOUD_IBI_GENERATE_SEED_IMAGE` | `true` | Generate the seed image for Image Based Install |
 | `ECO_OCLOUD_IBI_BASE_IMAGE_PATH` | _(empty)_ | Local path to the IBI base image |
 | `ECO_OCLOUD_IBI_BASE_IMAGE_URL` | _(empty)_ | URL to the IBI base image |

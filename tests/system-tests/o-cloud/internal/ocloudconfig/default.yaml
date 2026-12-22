@@ -1,5 +1,10 @@
 ---
 # System Tests O-Cloud default configurations.
+mcp_pr_name: ""
+mcp_spoke_kubeconfig: ""
+mcp_transition: ""
+mcp_timeout: "6h"
+
 ibi_generate_seed_image: true
 ibi_base_image_path: ""
 ibi_base_image_url: ""
