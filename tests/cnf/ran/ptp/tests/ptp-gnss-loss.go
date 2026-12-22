@@ -625,6 +625,11 @@ func ensureGMHoldoverSettings(
 			RANConfig.Spoke1APIClient, nodeName, profileInfo, restoreTime, timeout,
 			RANConfig.Spoke1OperatorVersions[ranparam.PTP])
 		Expect(restoreErr).ToNot(HaveOccurred(), "Daemon did not reload after holdover restore on node %s", nodeName)
+
+		By("ensuring clocks are locked after restoring holdover settings on node " + nodeName)
+
+		restoreErr = metrics.EnsureClocksAreLocked(prometheusAPI)
+		Expect(restoreErr).ToNot(HaveOccurred(), "Failed to assert clock state is locked after holdover restore")
 	})
 
 	By("setting holdover settings for GNSS loss test on node " + nodeName)
