@@ -151,10 +151,6 @@ func (installations scaleInstallations) removed(ctx context.Context, hub runtime
 func (installations scaleInstallations) retireReleased(ctx context.Context, hub, spoke runtimeclient.Client,
 	expected *provisioning.ProvisioningRequest) error {
 	for host, installation := range installations {
-		if err := installation.checkReleased(ctx, hub, spoke, expected, host); err != nil {
-			return err
-		}
-
 		agents, err := listScaleAgents(ctx, hub, installation.hardware)
 		if err != nil {
 			return err
@@ -183,6 +179,10 @@ func (installations scaleInstallations) retireReleased(ctx context.Context, hub,
 
 		if agent.DeletionTimestamp != nil {
 			continue
+		}
+
+		if err := installation.checkReleased(ctx, hub, spoke, expected, host); err != nil {
+			return err
 		}
 
 		if agent.ResourceVersion == "" {

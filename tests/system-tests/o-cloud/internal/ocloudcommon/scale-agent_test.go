@@ -105,7 +105,12 @@ func TestScaleStaleAgentRecovery(t *testing.T) {
 	require.NoError(t, hub.Get(ctx, runtimeclient.ObjectKeyFromObject(retained), untouched))
 	assert.Equal(t, retained.UID, untouched.UID)
 	require.NoError(t, installations.removed(ctx, hub))
-	// Retrying cleanup after the Agent was removed does not mutate anything else.
+	// Once finalization completes, hardware may advance independently. No Agent is left to delete.
+	server := &metal3.BareMetalHost{}
+	require.NoError(t, hub.Get(ctx, runtimeclient.ObjectKeyFromObject(installations["worker"].hardware), server))
+	server.Spec.Online = true
+	server.Labels[allocationLabel] = "replacement"
+	require.NoError(t, hub.Update(ctx, server))
 	require.NoError(t, installations.retireReleased(ctx, hub, spoke, request))
 
 	liveRequest := &provisioning.ProvisioningRequest{}
