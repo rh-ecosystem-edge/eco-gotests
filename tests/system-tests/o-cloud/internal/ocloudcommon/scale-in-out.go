@@ -91,6 +91,8 @@ func verifyScaleWorkers(ctx SpecContext, workersToRemove int) {
 	DeferCleanup(func(cleanupCtx SpecContext) {
 		By("Restoring the original request only if this test still owns the change")
 
+		waitForScaleRelease(cleanupCtx, scaled, inventory, selectedSet, updatedAfter, timeout)
+
 		// Do not let a stale completed Agent cause adoption of a cleaned disk during restoration.
 		// A failed scale-in assertion remains failed even when this recovery succeeds.
 		if len(installations) > 0 {
@@ -104,7 +106,7 @@ func verifyScaleWorkers(ctx SpecContext, workersToRemove int) {
 		expectScalePRHostnames(restored, originalHostnames)
 		waitForScaleSpokeNodes(cleanupCtx, originalHostnames, nil, timeout)
 		inventory.verify(cleanupCtx, restored.Object, originalHostnames, selectedSet, spokeNodes, true, timeout)
-	}, NodeTimeout(4*timeout+time.Minute))
+	}, NodeTimeout(5*timeout+time.Minute))
 
 	if len(drain) > 0 {
 		drain.observe(ctx, timeout)
@@ -743,4 +745,37 @@ func restoreScaleProvisioningRequest(
 	Expect(checkScaleOwnership(restore, restored.Object)).To(Succeed())
 
 	return restored
+}
+
+// Early observation failures still wait for completed removal before requesting restoration.
+func waitForScaleRelease(ctx SpecContext, expected *provisioningv1alpha1.ProvisioningRequest,
+	inventory scaleInventory, selected map[string]struct{}, updatedAfter time.Time, timeout time.Duration) {
+	By("Waiting for the selected workers and hardware to be fully released before restoration")
+	Eventually(func() error {
+		current, err := oran.PullPR(HubAPIClient, expected.Name)
+		if err != nil {
+			return err
+		}
+
+		if err := checkScaleOwnership(expected, current.Object); err != nil {
+			return StopTrying("request changed").Wrap(err)
+		}
+
+		if !scalePRFulfilledAfter(current.Object, expected.Generation, updatedAfter) {
+			return fmt.Errorf("scale-in is not fulfilled")
+		}
+
+		spoke, err := listScaleSpokeNodes()
+		if err != nil {
+			return err
+		}
+
+		for host := range selected {
+			if _, present := spoke[host]; present {
+				return fmt.Errorf("worker %s is still present", host)
+			}
+		}
+
+		return inventory.verifyRelease(selected)
+	}).WithContext(ctx).WithTimeout(timeout).WithPolling(scaleSpokePollInterval).Should(Succeed())
 }

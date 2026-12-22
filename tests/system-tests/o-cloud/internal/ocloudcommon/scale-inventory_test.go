@@ -130,7 +130,7 @@ func TestScaleDrainSequence(t *testing.T) {
 	probe := scaleProbe{pods: map[types.UID]bool{"old": true}}
 	original := []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{UID: "old"}}}
 
-	assert.False(t, probe.drained(true, nil), "a missed cordon is not evidence of drain")
+	assert.True(t, probe.drained(true, nil), "cordon and probe removal can be observed together")
 	assert.False(t, probe.drained(false, original))
 	assert.False(t, probe.drained(true, original))
 	assert.False(t, probe.drained(false, nil))

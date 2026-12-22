@@ -67,7 +67,7 @@
 
 The scale tests discover worker-only nodes from the configured PR and spoke. The one-worker case requires at least two worker-only nodes; the two-worker case requires at least three. Master/control-plane nodes are never selected, even if they also carry a worker label. Each case reserves a worker per group and skips when the remaining capacity is insufficient. Use a dedicated Metal3 spoke with matching PR and Node hostnames. The test checks the rendered ClusterInstance, NodeAllocationRequest, AllocatedNodes, host map, infrastructure status and backing BareMetalHosts before and after scaling.
 
-When a drain namespace is set, CI must place running, evictable probe pods on each target and own their cleanup. The test observes the cordon and disappearance of original pod UIDs before allocation release. Missing that interval fails the observation. Without probes, the report explicitly records that eviction ordering was unverified.
+When a drain namespace is set, CI must place running, evictable probe pods on each target and own their cleanup. The test opens node and pod watches at their snapshot resource versions before changing the request. It observes each selected worker concurrently and confirms that its original allocation still exists after cordon and probe deletion. Missing that interval fails the observation. Without probes, the report explicitly records that eviction ordering was unverified.
 
 The test waits for available, offline, unclaimed hardware before normal scale-out. For Assisted installations,
 it captures the selected hosts' Agent and InfraEnv identities before changing the request. After hardware release,
@@ -86,7 +86,7 @@ Replacement workers must have fresh node and allocation UIDs in the same groups.
 
 Role detection uses the existing `ECO_KUBERNETES_ROLE_PREFIX`, `ECO_WORKER_LABEL`, and `ECO_CONTROL_PLANE_LABEL` settings documented in the [general configuration](../../README.md). Standard master/control-plane labels remain protected when custom labels are configured.
 
-Each scale update must reach an observed generation and a Fulfilled status updated after the operation began, using the same timestamp allowance as the MNO upgrade tests. Restoration cleanup has a separate deadline of four times `ECO_OCLOUD_SCALE_TIMEOUT` plus one minute, covering Agent cleanup, the controller, node readiness and hardware checks when cleanup starts after a suite timeout or interruption.
+Each scale update must reach an observed generation and a Fulfilled status updated after the operation began, using the same timestamp allowance as the MNO upgrade tests. Restoration cleanup has a separate deadline of five times `ECO_OCLOUD_SCALE_TIMEOUT` plus one minute, covering completion of scale-in, Agent cleanup, the controller, node readiness and hardware checks when cleanup starts after a suite timeout or interruption.
 
 ```bash
 export KUBECONFIG=/path/to/hub-kubeconfig
