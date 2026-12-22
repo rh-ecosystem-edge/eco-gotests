@@ -309,6 +309,14 @@ type CommonContainerSpec struct {
 	// When nil, the default behavior is preserved (no probe for DevicePlugin, hardcoded gRPC probe for DRA).
 	// +optional
 	LivenessProbe *v1.Probe `json:"livenessProbe,omitempty"`
+
+	// SecurityContext overrides the default security context for this container.
+	// When nil, the default privileged security context is applied.
+	// Ensure the specified context grants sufficient permissions for the
+	// container's operation (e.g., device access); an overly restrictive
+	// context will cause the pod to fail at runtime.
+	// +optional
+	SecurityContext *v1.SecurityContext `json:"securityContext,omitempty"`
 }
 
 // DevicePluginContainerSpec is a backward-compatible alias for CommonContainerSpec.
@@ -375,6 +383,15 @@ type DRASpec struct {
 	// DriverName is the DRA driver name registered with kubelet.
 	// +kubebuilder:validation:Required
 	DriverName string `json:"driverName"`
+
+	// HealthCheckPort is the host TCP port for the DRA driver's gRPC health check.
+	// KMM sets HEALTHCHECK_PORT and the default gRPC liveness probe to this value.
+	// When omitted, KMM uses 51515. Set a different port when more than one DRA
+	// driver runs on the same node.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	HealthCheckPort *int32 `json:"healthCheckPort,omitempty"`
 
 	// DeviceClasses lists DeviceClass resources to manage.
 	// +optional

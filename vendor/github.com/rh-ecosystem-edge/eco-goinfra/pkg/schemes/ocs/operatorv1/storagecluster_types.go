@@ -92,6 +92,7 @@ type StorageClusterSpec struct {
 
 	// ProviderAPIServerServiceType Indicates the ServiceType for OCS Provider API Server Service.
 	// The default ServiceType is derived from hostNetwork field.
+	// Deprecated: This field is deprecated and will be removed in a future release.
 	// +kubebuilder:validation:Enum=ClusterIP;NodePort;LoadBalancer
 	ProviderAPIServerServiceType corev1.ServiceType `json:"providerAPIServerServiceType,omitempty"`
 
@@ -100,6 +101,12 @@ type StorageClusterSpec struct {
 	// Defaults to false
 	// +optional
 	EnableCephTools bool `json:"enableCephTools,omitempty"`
+
+	// EnableRookServicesTLS turns on HTTPS for all supported Rook-Ceph service
+	// metrics endpoints (e.g. rook-ceph-mgr) using OpenShift service-serving
+	// certificates. Defaults to false.
+	// +optional
+	EnableRookServicesTLS bool `json:"enableRookServicesTLS,omitempty"`
 
 	// Logging represents loggings settings
 	// +optional
@@ -292,6 +299,14 @@ type ManageCephFilesystems struct {
 	// +kubebuilder:validation:XValidation:message="defaultStorageClassDataPoolName is immutable",rule="self == oldSelf"
 	// +optional
 	DefaultStorageClassDataPoolName string `json:"defaultStorageClassDataPoolName,omitempty"`
+	// CacheMemoryLimitFactor is the factor applied to the MDS memory limit to determine the MDS cache memory limit.
+	// MDS cache memory limit should be set to 50-60% of RAM reserved for the MDS container.
+	// MDS uses approximately 125% of the value of mds_cache_memory_limit in RAM.
+	// This factor is applied when the MDS resources.limits.memory is set.
+	// +kubebuilder:validation:Minimum=0.0
+	// +kubebuilder:validation:Maximum=1.0
+	// +optional
+	CacheMemoryLimitFactor *float64 `json:"cacheMemoryLimitFactor,omitempty"`
 }
 
 // ManageCephObjectStores defines how to reconcile CephObjectStores
@@ -316,6 +331,40 @@ type ManageCephObjectStores struct {
 	MetadataPoolSpec *rookCephv1.PoolSpec `json:"metadataPoolSpec,omitempty"`
 	// DataPoolSpec specifies the pool specification for the default cephObjectStore data pool
 	DataPoolSpec *rookCephv1.PoolSpec `json:"dataPoolSpec,omitempty"`
+
+	// Hosting modifies advanced RGW object store hosting options.
+	// +optional
+	Hosting *CephObjectStoreHostingSpec `json:"hosting,omitempty"`
+}
+
+// ObjectVirtualHostingMode represents a mode for object store virtual hosting.
+type ObjectVirtualHostingMode string
+
+const (
+	// DisabledObjectVirtualHostingMode disables object virtual hosting.
+	DisabledObjectVirtualHostingMode ObjectVirtualHostingMode = "Disabled"
+	// HeadlessServiceObjectVirtualHostingMode uses a headless service architecture to allow for
+	// virtual-host-style S3 access. Additional DNS setup (required) must be configured separately.
+	// This is not guaranteed to support host network environments.
+	HeadlessServiceObjectVirtualHostingMode ObjectVirtualHostingMode = "HeadlessService"
+)
+
+type CephObjectStoreHostingSpec struct {
+	// VirtualHostingMode allows virtual-host-style access to be provided for the object store S3
+	// service.
+	// Options:
+	//  - Disabled : Do not enable virtual-host-style access.
+	//  - HeadlessService : Configure a headless service to support virtual hosting. Additional DNS
+	//    setup (required) must be configured separately.
+	// +kubebuilder:validation:Enum=Disabled;HeadlessService
+	// +required
+	VirtualHostingMode ObjectVirtualHostingMode `json:"virtualHostingMode,omitempty"`
+
+	// RouteWildcardHost specifies the Route.spec.host that should be added to Routes to support
+	// Route wildcarding. Without this option specified, Route wildcarding will be disabled.
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	RouteWildcardHost string `json:"routeWildcardHost,omitempty"`
 }
 
 // ManageCephObjectStoreUsers defines how to reconcile CephObjectStoreUsers
@@ -359,6 +408,7 @@ type ExternalStorageClusterSpec struct {
 
 // StorageDeviceSet defines a set of storage devices.
 // It configures the StorageClassDeviceSets field in Rook-Ceph.
+// +kubebuilder:validation:XValidation:rule="!has(self.storageClassDeviceSetIndices) || size(self.storageClassDeviceSetIndices) == 0 || size(self.storageClassDeviceSetIndices) == self.replica",message="storageClassDeviceSetIndices length must match replica"
 type StorageDeviceSet struct {
 	Name string `json:"name"`
 	// Count is the number of devices in each StorageClassDeviceSet
@@ -370,6 +420,13 @@ type StorageDeviceSet struct {
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	Replica int `json:"replica,omitempty"`
+
+	// StorageClassDeviceSetIndices optionally specifies the suffix indices
+	// used for StorageClassDeviceSet names. When unset, indices default to 0..Replica-1.
+	// Useful when after scale down events, the remaining replicas are not in the simple form (0..Replica-1).
+	// +kubebuilder:validation:MinItems=1
+	// +optional
+	StorageClassDeviceSetIndices []int `json:"storageClassDeviceSetIndices,omitempty"`
 
 	// DeviceType is the value of device type in
 	// this StorageDeviceSet. It can have one of the
@@ -540,6 +597,13 @@ type NVMeOFSpec struct {
 	// +kubebuilder:default=2
 	// +optional
 	GatewayInstances int `json:"gatewayInstances,omitempty"`
+	// InterruptMode runs the gateway's SPDK reactors in interrupt mode (true) or poll mode (false).
+	// Poll mode minimizes latency and maximizes IOPS, but each reactor core runs at 100% CPU
+	// even when idle. Interrupt mode greatly reduces idle CPU at the cost of some latency and
+	// peak throughput.
+	// If not set, defaults to true (interrupt mode).
+	// +optional
+	InterruptMode *bool `json:"interruptMode,omitempty"`
 }
 
 // MonitoringSpec controls the configuration of resources for exposing OCS metrics

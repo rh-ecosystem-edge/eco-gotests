@@ -15,10 +15,10 @@ import (
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/internal/querier"
 	. "github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/internal/raninittools"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/consumer"
-	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/daemonlogs"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/events"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/iface"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/metrics"
+	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/processes"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/profiles"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/tsparams"
 	"k8s.io/klog/v2"
@@ -28,6 +28,7 @@ var _ = Describe("PTP Events and Metrics", Label(tsparams.LabelEventsAndMetrics)
 	var (
 		prometheusAPI   prometheusv1.API
 		savedPtpConfigs []*ptp.PtpConfigBuilder
+		baseline        *processes.Baseline
 	)
 
 	BeforeEach(func() {
@@ -47,32 +48,21 @@ var _ = Describe("PTP Events and Metrics", Label(tsparams.LabelEventsAndMetrics)
 
 		savedPtpConfigs, err = profiles.SavePtpConfigs(RANConfig.Spoke1APIClient)
 		Expect(err).ToNot(HaveOccurred(), "Failed to save PtpConfigs")
-	})
 
-	AfterEach(func() {
-		By("restoring PtpConfigs after testing")
+		By("recording the running PTP processes as the healthy baseline")
 
-		startTime := time.Now()
-		changedProfiles, err := profiles.RestorePtpConfigs(RANConfig.Spoke1APIClient, savedPtpConfigs)
-		Expect(err).ToNot(HaveOccurred(), "Failed to restore PtpConfigs")
+		baseline, err = processes.RecordBaseline(RANConfig.Spoke1APIClient)
+		Expect(err).ToNot(HaveOccurred(), "Failed to record the baseline PTP processes")
 
-		if len(changedProfiles) > 0 {
-			By("waiting for profile load on nodes")
+		// Registered from the BeforeEach so it runs after any DeferCleanup an It registers: Ginkgo runs
+		// cleanup nodes after every AfterEach, in reverse registration order.
+		DeferCleanup(func() {
+			By("restoring PtpConfigs and waiting for the cluster to settle")
 
-			err := daemonlogs.WaitForProfileLoadOnPTPNodes(RANConfig.Spoke1APIClient,
-				daemonlogs.WithStartTime(startTime),
-				daemonlogs.WithTimeout(5*time.Minute))
-			if err != nil {
-				// Timeouts may occur if the profiles changed do not apply to all PTP nodes, so we make
-				// this non-fatal. This only happens in certain scenarios in MNO clusters.
-				klog.V(tsparams.LogLevel).Infof("Failed to wait for profile load on PTP nodes: %v", err)
-			}
-		}
-
-		By("ensuring clocks are locked after testing")
-
-		err = metrics.EnsureClocksAreLocked(prometheusAPI)
-		Expect(err).ToNot(HaveOccurred(), "Failed to assert clock state is locked")
+			err := profiles.RestoreAndSettle(
+				RANConfig.Spoke1APIClient, prometheusAPI, savedPtpConfigs, baseline)
+			Expect(err).ToNot(HaveOccurred(), "Failed to restore PtpConfigs and settle the cluster")
+		})
 	})
 
 	// 82480 - Validating [LOCKED] clock state in PTP metrics
@@ -81,16 +71,6 @@ var _ = Describe("PTP Events and Metrics", Label(tsparams.LabelEventsAndMetrics)
 
 		err := metrics.EnsureClocksAreLocked(prometheusAPI)
 		Expect(err).ToNot(HaveOccurred(), "Failed to assert clock state is locked after 5 minutes")
-	})
-
-	// 66848 - Validate stability of the system before and after system manipulations
-	It("verifies phc2sys and ptp4l processes are UP", reportxml.ID("66848"), func() {
-		By("ensuring all phc2sys and ptp4l processes are in 'UP' state")
-
-		query := metrics.ProcessStatusQuery{Process: metrics.Includes(metrics.ProcessPHC2SYS, metrics.ProcessPTP4L)}
-		err := metrics.AssertQuery(context.TODO(), prometheusAPI, query, metrics.ProcessStatusUp,
-			metrics.AssertWithTimeout(5*time.Minute))
-		Expect(err).ToNot(HaveOccurred(), "Failed to assert process status is 'UP' after 5 minutes")
 	})
 
 	// 49741 - Change Offset Thresholds to min, max

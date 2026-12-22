@@ -10,6 +10,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	prometheusv1 "github.com/prometheus/client_golang/api/prometheus/v1"
+	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/ptp"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/reportxml"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/internal/nicinfo"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/internal/querier"
@@ -17,13 +18,18 @@ import (
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/daemonlogs"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/iface"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/metrics"
+	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/processes"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/profiles"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/stability"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/tsparams"
 )
 
 var _ = Describe("PTP Stability", Label(tsparams.LabelStability), func() {
-	var prometheusAPI prometheusv1.API
+	var (
+		prometheusAPI   prometheusv1.API
+		savedPtpConfigs []*ptp.PtpConfigBuilder
+		baseline        *processes.Baseline
+	)
 
 	BeforeEach(func() {
 		By("creating a Prometheus API client")
@@ -37,13 +43,24 @@ var _ = Describe("PTP Stability", Label(tsparams.LabelStability), func() {
 
 		err = metrics.EnsureClocksAreLocked(prometheusAPI)
 		Expect(err).ToNot(HaveOccurred(), "Failed to assert clock state is locked")
+
+		By("saving PtpConfigs before testing")
+
+		savedPtpConfigs, err = profiles.SavePtpConfigs(RANConfig.Spoke1APIClient)
+		Expect(err).ToNot(HaveOccurred(), "Failed to save PtpConfigs")
+
+		By("recording the running PTP processes as the healthy baseline")
+
+		baseline, err = processes.RecordBaseline(RANConfig.Spoke1APIClient)
+		Expect(err).ToNot(HaveOccurred(), "Failed to record the baseline PTP processes")
 	})
 
 	AfterEach(func() {
-		By("ensuring clocks are locked after testing")
+		By("restoring PtpConfigs and waiting for the cluster to settle")
 
-		err := metrics.EnsureClocksAreLocked(prometheusAPI)
-		Expect(err).ToNot(HaveOccurred(), "Failed to assert clock state is locked")
+		err := profiles.RestoreAndSettle(
+			RANConfig.Spoke1APIClient, prometheusAPI, savedPtpConfigs, baseline)
+		Expect(err).ToNot(HaveOccurred(), "Failed to restore PtpConfigs and settle the cluster")
 	})
 
 	// 38228 - Measure the PTP Slave Clock Stability leveraging the PTP offset communicated in ptp4l logs
@@ -63,6 +80,14 @@ var _ = Describe("PTP Stability", Label(tsparams.LabelStability), func() {
 			}
 
 			testRanAtLeastOnce = true
+
+			// The analysis needs per-sample offset logs. With log reduction enabled the daemon only logs
+			// summaries, which hide servo state changes, so log reduction is turned off for the test and
+			// the original PtpConfigs are restored in AfterEach.
+			By("disabling log reduction on node " + nodeInfo.Name)
+
+			err = setLogReduceValForNode(prometheusAPI, RANConfig.Spoke1APIClient, nodeInfo.Name, "false")
+			Expect(err).ToNot(HaveOccurred(), "Failed to disable log reduction on node %s", nodeInfo.Name)
 
 			By("asserting ptp4l and phc2sys processes are up on node " + nodeInfo.Name)
 			ptp4lProcessStatusQuery := metrics.ProcessStatusQuery{

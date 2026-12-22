@@ -46,8 +46,15 @@ var _ = Describe("BGP Unnumbered", Ordered, Label(tsparams.LabelBGPUnnumbered),
 				Skip("Skipping test on SNO (Single Node OpenShift) cluster - requires 2+ workers")
 			}
 
+			DeferCleanup(func() {
+				By("Remove custom MetalLB test label from nodes")
+				removeNodeLabel(workerNodeList, metalLbTestsLabel)
+			})
+
 			validateEnvVarAndGetNodeList()
 			validateIPFamilySupport(netparam.IPV4Family)
+
+			DeferCleanup(resetOperatorAndTestNS)
 
 			By("Creating a new instance of MetalLB Speakers on workers")
 
@@ -58,6 +65,18 @@ var _ = Describe("BGP Unnumbered", Ordered, Label(tsparams.LabelBGPUnnumbered),
 
 			interfacesUnderTest, err = NetConfig.GetSriovInterfaces(1)
 			Expect(err).ToNot(HaveOccurred(), "Failed to retrieve SR-IOV interfaces for testing")
+
+			ethIntWorker0Policy := nmstate.NewPolicyBuilder(APIClient, nodeNetConfigPolicyName,
+				map[string]string{corev1.LabelHostname: workerNodeList[0].Definition.Name})
+
+			DeferCleanup(func() {
+				By("Removing the BGP Unnumbered NMState policy")
+
+				_, err := ethIntWorker0Policy.Delete()
+				Expect(err).ToNot(HaveOccurred(), "Failed to remove ethernet interface policy")
+				Eventually(ethIntWorker0Policy.Exists, netparam.DefaultTimeout,
+					tsparams.DefaultRetryInterval).Should(BeFalse(), "Ethernet interface policy was not deleted")
+			})
 
 			By(fmt.Sprintf("nmstate policy configuring ethernet interface %s on worker %s",
 				interfacesUnderTest[0], workerNodeList[0].Definition.Name))
@@ -107,33 +126,24 @@ var _ = Describe("BGP Unnumbered", Ordered, Label(tsparams.LabelBGPUnnumbered),
 		})
 
 		AfterAll(func() {
-			By("Remove custom MetalLB test label from nodes")
-			removeNodeLabel(workerNodeList, metalLbTestsLabel)
-
 			// Leave the PF up on the setup node.
 			// Do not use absent — that leaves the PF down after NNCP deletion and breaks later suites.
-			// Capture the error so CleanAllNMStatePolicies still runs if restore fails.
-			var restoreErr error
-
 			if len(interfacesUnderTest) > 0 && len(workerNodeList) > 0 {
 				By(fmt.Sprintf("Restoring ethernet interface %s on worker node %s",
 					interfacesUnderTest[0], workerNodeList[0].Definition.Name))
 				ethIntWorker0Policy := nmstate.NewPolicyBuilder(APIClient, nodeNetConfigPolicyName,
 					map[string]string{corev1.LabelHostname: workerNodeList[0].Definition.Name}).
 					WithInterfaceUp(interfacesUnderTest[0])
-				restoreErr = netnmstate.UpdatePolicyAndWaitUntilItsAvailable(
-					netparam.DefaultTimeout, ethIntWorker0Policy)
+
+				// Recreate the policy so the setup policy's Available condition cannot satisfy the wait.
+				_, err := ethIntWorker0Policy.Delete()
+				Expect(err).ToNot(HaveOccurred(), "Failed to remove setup ethernet interface policy")
+				Eventually(ethIntWorker0Policy.Exists, netparam.DefaultTimeout,
+					tsparams.DefaultRetryInterval).Should(BeFalse(), "Setup ethernet interface policy was not deleted")
+
+				err = netnmstate.CreatePolicyAndWaitUntilItsAvailable(netparam.DefaultTimeout, ethIntWorker0Policy)
+				Expect(err).ToNot(HaveOccurred(), "Failed to restore ethernet interface via NMState policy")
 			}
-
-			By("Removing NMState policies")
-
-			cleanErr := nmstate.CleanAllNMStatePolicies(APIClient)
-
-			Expect(restoreErr).ToNot(HaveOccurred(), "Failed to restore ethernet interface via NMState policy")
-			Expect(cleanErr).ToNot(HaveOccurred(), "Failed to remove all NMState policies")
-
-			By("Clean MetalLB operator and test namespaces")
-			resetOperatorAndTestNS()
 		})
 
 		AfterEach(func() {

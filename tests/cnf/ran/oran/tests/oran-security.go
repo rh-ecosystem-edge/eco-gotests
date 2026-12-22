@@ -36,17 +36,46 @@ var _ = Describe("ORAN Security Tests", Label(tsparams.LabelPreProvision, tspara
 
 	// 89915 - DeploymentManager RBAC gating
 	It("denies o2ims-reader access to deployment managers", reportxml.ID("89915"), func() {
-		if RANConfig.O2IMSOAuthClientID == "" || RANConfig.O2IMSOAuthClientSecret == "" {
-			Skip("OAuth client credentials are required for o2ims-reader RBAC test")
+		var clientBuilder *oranapi.ClientBuilder
+
+		if RANConfig.O2IMSOAuthClientID != "" && RANConfig.O2IMSOAuthClientSecret != "" {
+			By("creating an O2IMS inventory API client with o2ims-reader scopes")
+
+			var err error
+
+			clientBuilder, err = auth.NewClientBuilderForConfigWithScopes(RANConfig, auth.ReaderOAuthScopes)
+			Expect(err).ToNot(HaveOccurred(), "Failed to create o2ims-reader O2IMS client builder")
+		} else {
+			// Without OAuth, O2IMS authorizes Kubernetes tokens through RBAC, so a service account bound only to
+			// the reader ClusterRole exercises the same gate without Keycloak.
+			By("creating a service account bound only to " + tsparams.O2IMSReaderClusterRole)
+
+			token, cleanup, err := helper.CreateO2IMSReaderToken(HubAPIClient, time.Hour)
+			if cleanup != nil {
+				DeferCleanup(func() {
+					Expect(cleanup()).To(Succeed(), "Failed to clean up the o2ims-reader service account")
+				})
+			}
+
+			Expect(err).ToNot(HaveOccurred(), "Failed to create an o2ims-reader token")
+
+			clientBuilder, err = auth.NewClientBuilderForToken(RANConfig, token)
+			Expect(err).ToNot(HaveOccurred(), "Failed to create o2ims-reader O2IMS client builder")
 		}
-
-		By("creating an O2IMS inventory API client with o2ims-reader scopes")
-
-		clientBuilder, err := auth.NewClientBuilderForConfigWithScopes(RANConfig, auth.ReaderOAuthScopes)
-		Expect(err).ToNot(HaveOccurred(), "Failed to create o2ims-reader O2IMS client builder")
 
 		inventoryClient, err := clientBuilder.BuildInventory()
 		Expect(err).ToNot(HaveOccurred(), "Failed to create o2ims-reader inventory API client")
+
+		By("verifying o2ims-reader can list resource pools")
+
+		// A 403 alone would also pass for a client with no access at all, so first prove the reader's grant is
+		// in effect. RBAC for a new binding can take a moment to apply.
+		Eventually(func() error {
+			_, listErr := inventoryClient.ListResourcePools()
+
+			return listErr
+		}).WithTimeout(time.Minute).WithPolling(5*time.Second).Should(Succeed(),
+			"o2ims-reader should be allowed to list resource pools")
 
 		By("listing deployment managers as o2ims-reader")
 

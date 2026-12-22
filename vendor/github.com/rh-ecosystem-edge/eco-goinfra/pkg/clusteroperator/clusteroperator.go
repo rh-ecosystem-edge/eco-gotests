@@ -109,7 +109,7 @@ func (builder *Builder) Exists() bool {
 
 // IsAvailable check if the clusterOperator is available.
 func (builder *Builder) IsAvailable() bool {
-	if !builder.Exists() {
+	if !builder.Exists() || builder.Object == nil {
 		return false
 	}
 
@@ -126,7 +126,7 @@ func (builder *Builder) IsAvailable() bool {
 
 // IsDegraded checks if the clusterOperator is degraded.
 func (builder *Builder) IsDegraded() bool {
-	if !builder.Exists() {
+	if !builder.Exists() || builder.Object == nil {
 		return false
 	}
 
@@ -143,7 +143,7 @@ func (builder *Builder) IsDegraded() bool {
 
 // IsProgressing checks if the clusterOperator is progressing.
 func (builder *Builder) IsProgressing() bool {
-	if !builder.Exists() {
+	if !builder.Exists() || builder.Object == nil {
 		return false
 	}
 

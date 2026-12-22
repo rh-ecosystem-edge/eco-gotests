@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
+	ptpv1 "github.com/k8snetworkplumbingwg/ptp-operator/api/v1"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/ptp"
-	ptpv1 "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/ptp/v1"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/iface"
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 )
@@ -234,6 +234,38 @@ func GetHoldoverPluginSettings(profile *ptpv1.PtpProfile) (*HoldoverPluginSettin
 		LocalMaxHoldoverOffSet: uint(localMaxHoldoverOffset),
 		MaxInSpecOffset:        uint(maxInSpecOffset),
 	}, nil
+}
+
+// LocalHoldoverTimeoutDisabled reports whether an Intel plugin explicitly sets LocalHoldoverTimeout to 0.
+// An omitted setting is not disabled. The first plugin in E810, E825, E830 order that contains the key
+// decides the value.
+func LocalHoldoverTimeoutDisabled(profile *ptpv1.PtpProfile) bool {
+	timeout, specified := specifiedLocalHoldoverTimeout(profile)
+
+	return specified && timeout == 0
+}
+
+// specifiedLocalHoldoverTimeout returns the first explicit LocalHoldoverTimeout among Intel plugins.
+func specifiedLocalHoldoverTimeout(profile *ptpv1.PtpProfile) (uint64, bool) {
+	if profile == nil {
+		return 0, false
+	}
+
+	for _, pluginType := range holdoverPluginTypes {
+		plugin, err := getIntelPlugin(profile, pluginType)
+		if err != nil || plugin.DpllSettings == nil {
+			continue
+		}
+
+		timeout, ok := plugin.DpllSettings["LocalHoldoverTimeout"]
+		if !ok {
+			continue
+		}
+
+		return timeout, true
+	}
+
+	return 0, false
 }
 
 // SetHoldoverPluginSettings patches the holdover plugin settings on the first Intel plugin

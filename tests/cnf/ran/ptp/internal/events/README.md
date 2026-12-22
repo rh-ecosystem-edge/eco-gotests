@@ -31,7 +31,7 @@ The `WaitForEvent` function accepts several optional parameters:
 
 #### `WithContainer(container string)`
 
-Specifies the container name within the pod from which to retrieve logs. If not specified, logs are retrieved from the default container. This is particularly useful when monitoring PTP events from specific containers like `"cloud-event-proxy"`.
+Specifies the container name within the pod from which to retrieve logs. By default, logs are retrieved from `cloud-event-consumer`.
 
 #### `WithoutCurrentState(ignoreCurrentState bool)`
 

@@ -12,6 +12,7 @@ import (
 	_ "github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/network/cni/tests/sysctl"
 	_ "github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/network/cni/tests/tap"
 	_ "github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/network/cni/tests/vrf"
+	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/network/internal/mustgather"
 	. "github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/core/network/internal/netinittools"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/internal/cluster"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/internal/params"
@@ -54,8 +55,10 @@ var _ = AfterSuite(func() {
 })
 
 var _ = JustAfterEach(func() {
-	reporter.ReportIfFailed(
-		CurrentSpecReport(), currentFile, tsparams.ReporterNamespacesToDump, tsparams.ReporterCRDsToDump)
+	mustgather.CollectIfFailed(CurrentSpecReport(), currentFile, "cni", func() {
+		reporter.ReportIfFailed(
+			CurrentSpecReport(), currentFile, tsparams.ReporterNamespacesToDump, tsparams.ReporterCRDsToDump)
+	})
 })
 
 var _ = ReportAfterSuite("", func(report Report) {

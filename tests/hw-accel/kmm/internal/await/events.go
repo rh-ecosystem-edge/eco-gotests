@@ -16,6 +16,14 @@ import (
 
 const moduleEventsPollInterval = 5 * time.Second
 
+// ModuleLifecycleEventsDefaultTimeout is the budget used by callers that do not
+// need a custom one. KMM records ModuleLoaded/ModuleUnloaded on the Node only
+// when the NMC reconciler observes the change, so the events can land many
+// minutes after the module is deleted — observed ~7.5 min on a 5-node OCP
+// cluster while MCO was rebooting the worker nodes. Keep this comfortably
+// larger than the slowest reconcile observed; the poll itself is cheap.
+const ModuleLifecycleEventsDefaultTimeout = 10 * time.Minute
+
 const moduleEventAnnotation = "module"
 
 const aggregatedEventMessagePrefix = "(combined from similar events): "

@@ -20,6 +20,7 @@ import (
 	"sync"
 
 	jsoniter "github.com/json-iterator/go"
+	"github.com/redhat-cne/sdk-go/pkg/common"
 )
 
 var iterPool = sync.Pool{
@@ -54,6 +55,7 @@ func readJSONFromIterator(out *PubSub, iterator *jsoniter.Iterator) error {
 		endpointUri string //nolint:revive
 		uriLocation string
 		resource    string
+		version     string
 	)
 
 	for key := iterator.ReadObject(); key != ""; key = iterator.ReadObject() {
@@ -72,6 +74,16 @@ func readJSONFromIterator(out *PubSub, iterator *jsoniter.Iterator) error {
 			uriLocation = iterator.ReadString()
 		case "ResourceAddress":
 			resource = iterator.ReadString()
+			version = common.RestAPIV2
+		case "id":
+			id = iterator.ReadString()
+		case "endpointUri":
+			endpointUri = iterator.ReadString()
+		case "uriLocation":
+			uriLocation = iterator.ReadString()
+		case "resource":
+			resource = iterator.ReadString()
+			version = common.RestAPIV1
 		default:
 			iterator.Skip()
 		}
@@ -80,9 +92,11 @@ func readJSONFromIterator(out *PubSub, iterator *jsoniter.Iterator) error {
 	if iterator.Error != nil {
 		return iterator.Error
 	}
-	if endpointUri == "" {
-		return fmt.Errorf("mandatory field EndPointURI is not set")
-	}
+	// Skip checking EndPointURI here since it is not used in http transport.
+	// Check EndPointURI in O-RAN REST API handler
+	//if endpointUri == "" {
+	//	return fmt.Errorf("mandatory field EndPointURI is not set")
+	//}
 	if resource == "" {
 		return fmt.Errorf("mandatory field ResourceAddress is not set")
 	}
@@ -90,6 +104,7 @@ func readJSONFromIterator(out *PubSub, iterator *jsoniter.Iterator) error {
 	out.SetEndpointURI(endpointUri) //nolint:errcheck
 	out.SetURILocation(uriLocation) //nolint:errcheck
 	out.SetResource(resource)       //nolint:errcheck
+	out.SetVersion(version)
 
 	return nil
 }

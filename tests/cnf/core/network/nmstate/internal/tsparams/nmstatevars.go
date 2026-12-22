@@ -33,7 +33,9 @@ var (
 	}
 	// ReporterNamespacesToDump tells to the reporter what namespaces to dump.
 	ReporterNamespacesToDump = map[string]string{
-		NetConfig.NMStateOperatorNamespace: NetConfig.NMStateOperatorNamespace,
+		NetConfig.NMStateOperatorNamespace: "nmstate",
+		NetConfig.SriovOperatorNamespace:   "sriov",
+		NetConfig.MCONamespace:             "machine-config",
 		TestNamespaceName:                  "other",
 	}
 )

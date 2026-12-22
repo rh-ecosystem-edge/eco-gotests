@@ -1,7 +1,10 @@
 package cluster
 
 import (
+	"errors"
+	"io"
 	"regexp"
+	"slices"
 
 	configv1 "github.com/openshift/api/config/v1"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/infrastructure"
@@ -22,7 +25,6 @@ import (
 	. "github.com/rh-ecosystem-edge/eco-gotests/tests/internal/inittools"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
-	"k8s.io/utils/ptr"
 )
 
 // IsSNOCluster checks if the cluster is a Single Node OpenShift (SNO) cluster.
@@ -104,7 +106,7 @@ func ExecCmd(apiClient *clients.Settings, nodeSelector string, shellCmd string) 
 
 			klog.V(90).Infof("Exec cmd %v on pod %s", cmdToExec, mcPod.Definition.Name)
 
-			buf, err := mcPod.ExecCommand(cmdToExec)
+			buf, err := mcPod.ExecCommandWithTimeout(cmdToExec, 1*time.Minute)
 			if err != nil {
 				return fmt.Errorf("%w\n%s", err, buf.String())
 			}
@@ -294,7 +296,7 @@ func ExecCommandOnSNOWithRetries(client *clients.Settings, retries uint,
 func WaitForRecover(client *clients.Settings, namespaces []string, timeout time.Duration) error {
 	klog.V(90).Infof("Wait for cluster to recover for namespaces: %v timeout: %v", namespaces, timeout)
 
-	err := waitForReachable(client, timeout)
+	err := WaitForReachable(client, timeout)
 	if err != nil {
 		return err
 	}
@@ -326,6 +328,67 @@ func WaitForRouteAPIAvailable(
 		})
 }
 
+// SoftRebootNodes executes systemctl reboot on provided node names.
+func SoftRebootNodes(apiClient *clients.Settings, nodeNames []string) error {
+	if len(nodeNames) == 0 {
+		return fmt.Errorf("at least one node name is required")
+	}
+
+	rebootCmd := "sudo systemctl reboot"
+
+	klog.V(90).Infof("Rebooting nodes %v", nodeNames)
+
+	nodeList, err := nodes.List(
+		apiClient,
+	)
+	if err != nil {
+		return err
+	}
+
+	var nodeListNames []string
+	for _, node := range nodeList {
+		nodeListNames = append(nodeListNames, node.Object.Name)
+	}
+
+	for _, node := range nodeNames {
+		if !slices.Contains(nodeListNames, node) {
+			return fmt.Errorf("node %s not found in list of nodes names %v", node, nodeListNames)
+		}
+	}
+
+	for _, node := range nodeNames {
+		listOptions := metav1.ListOptions{
+			FieldSelector: fields.SelectorFromSet(fields.Set{"spec.nodeName": node}).String(),
+			LabelSelector: labels.SelectorFromSet(labels.Set{"k8s-app": GeneralConfig.MCOConfigDaemonName}).String(),
+		}
+
+		mcPodList, err := pod.List(apiClient, GeneralConfig.MCONamespace, listOptions)
+		if err != nil {
+			return err
+		}
+
+		for _, mcPod := range mcPodList {
+			err = mcPod.WaitUntilRunning(300 * time.Second)
+			if err != nil {
+				return err
+			}
+
+			cmdToExec := []string{"sh", "-c", fmt.Sprintf("nsenter --mount=/proc/1/ns/mnt -- sh -c '%s'", rebootCmd)}
+
+			klog.V(90).Infof("Exec cmd %v on pod %s", cmdToExec, mcPod.Definition.Name)
+
+			buf, err := mcPod.ExecCommand(cmdToExec)
+			// Allow unexpected EOF, due to reboot SSH conncetions could be distrupted before
+			// the graceful exit of the command causing a 'Unexpected EOF'.
+			if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+				return fmt.Errorf("soft reboot failed: %w\n%s", err, buf.String())
+			}
+		}
+	}
+
+	return nil
+}
+
 // SoftRebootSNO executes systemctl reboot on a node.
 func SoftRebootSNO(apiClient *clients.Settings, retries uint, interval time.Duration) error {
 	klog.V(90).Infof("Rebooting SNO node with %d retries interval %v", retries, interval)
@@ -334,17 +397,25 @@ func SoftRebootSNO(apiClient *clients.Settings, retries uint, interval time.Dura
 
 	_, err := ExecCommandOnSNOWithRetries(apiClient, retries, interval, cmdToExec)
 
+	// Allow unexpected EOF, due to reboot SSH conncetions could be distrupted before
+	// the graceful exit of the command causing a 'Unexpected EOF'.
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil
+	}
+
 	return err
 }
 
-// WaitForUnreachable waits up to timeout for the cluster to become unavailable
-// by attempting to list nodes in the cluster.
+// WaitForUnreachable waits up to timeout for the cluster to become unavailable by attempting to list nodes in the
+// cluster.
 func WaitForUnreachable(client *clients.Settings, timeout time.Duration) error {
 	klog.V(90).Infof("Wait for cluster unreachable with timeout: %v", timeout)
 
+	const intervalSeconds = 3
+
 	return wait.PollUntilContextTimeout(
-		context.TODO(), 3*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
-			_, err := nodes.List(client, metav1.ListOptions{TimeoutSeconds: ptr.To[int64](3)})
+		context.TODO(), intervalSeconds*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+			_, err := nodes.List(client, metav1.ListOptions{TimeoutSeconds: new(int64(intervalSeconds))})
 			if err != nil {
 				return true, nil
 			}
@@ -370,14 +441,15 @@ func WaitForMcpStable(apiClient *clients.Settings, waitingTime, stableDuration t
 	return nil
 }
 
-// waitForReachable waits up to timeout for the cluster to become available by attempting to list nodes in the
-// cluster.
-func waitForReachable(client *clients.Settings, timeout time.Duration) error {
+// WaitForReachable waits up to timeout for the cluster to become available by attempting to list nodes in the cluster.
+func WaitForReachable(client *clients.Settings, timeout time.Duration) error {
 	klog.V(90).Infof("Wait for cluster reachable with timeout: %v", timeout)
 
+	const intervalSeconds = 3
+
 	return wait.PollUntilContextTimeout(
-		context.TODO(), 3*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
-			_, err := nodes.List(client, metav1.ListOptions{TimeoutSeconds: ptr.To[int64](3)})
+		context.TODO(), intervalSeconds*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+			_, err := nodes.List(client, metav1.ListOptions{TimeoutSeconds: new(int64(intervalSeconds))})
 			if err != nil {
 				return false, nil
 			}

@@ -49,7 +49,11 @@ type SriovOcpConfig struct {
 	SwitchPass                  string         `envconfig:"ECO_OCP_SRIOV_SWITCH_PASS"`
 	SwitchIP                    string         `envconfig:"ECO_OCP_SRIOV_SWITCH_IP"`
 	SwitchInterfacesEnv         string         `envconfig:"ECO_OCP_SRIOV_SWITCH_INTERFACES"`
+	SwitchLagNamesEnv           string         `envconfig:"ECO_OCP_SRIOV_SWITCH_LAGS"`
 	VLAN                        string         `envconfig:"ECO_OCP_SRIOV_VLAN"`
+	BMCHostNames                string         `envconfig:"ECO_OCP_SRIOV_BMC_HOST_NAMES"`
+	BMCHostUser                 string         `envconfig:"ECO_OCP_SRIOV_BMC_HOST_USER"`
+	BMCHostPass                 string         `envconfig:"ECO_OCP_SRIOV_BMC_HOST_PASS"`
 }
 
 // NewSriovOcpConfig returns instance of SriovConfig config type.
@@ -260,6 +264,67 @@ func (sriovOcpConfig *SriovOcpConfig) GetSwitchInterfaces() ([]string, error) {
 	}
 
 	return envValue, nil
+}
+
+// GetSwitchLagNames returns ECO_OCP_SRIOV_SWITCH_LAGS as two LAG interface names.
+func (sriovOcpConfig *SriovOcpConfig) GetSwitchLagNames() ([]string, error) {
+	if sriovOcpConfig.SwitchLagNamesEnv == "" {
+		return nil, fmt.Errorf(
+			"no switch LAG names configured, check ECO_OCP_SRIOV_SWITCH_LAGS env var")
+	}
+
+	parts := strings.Split(sriovOcpConfig.SwitchLagNamesEnv, ",")
+
+	envValue := make([]string, 0, len(parts))
+	for _, part := range parts {
+		trimmed := strings.TrimSpace(part)
+		if trimmed != "" {
+			envValue = append(envValue, trimmed)
+		}
+	}
+
+	if len(envValue) != 2 {
+		return nil, fmt.Errorf("the number of the switch lag names is not equal to 2," +
+			" check ECO_OCP_SRIOV_SWITCH_LAGS env var")
+	}
+
+	return envValue, nil
+}
+
+// GetNativeVLANID returns ECO_OCP_SRIOV_VLAN as an integer in the 802.1Q range.
+func (sriovOcpConfig *SriovOcpConfig) GetNativeVLANID() (int, error) {
+	return sriovOcpConfig.GetVLAN()
+}
+
+// GetBMCHostNames returns ECO_OCP_SRIOV_BMC_HOST_NAMES as a list of BMC addresses.
+// CreateBMCClient uses only the first entry.
+func (sriovOcpConfig *SriovOcpConfig) GetBMCHostNames() ([]string, error) {
+	envValue := strings.Split(sriovOcpConfig.BMCHostNames, ",")
+
+	if len(envValue) == 0 || envValue[0] == "" {
+		return nil, fmt.Errorf("the number of BMC host names is less than 1," +
+			" check ECO_OCP_SRIOV_BMC_HOST_NAMES env var")
+	}
+
+	return envValue, nil
+}
+
+// GetBMCHostUser returns ECO_OCP_SRIOV_BMC_HOST_USER.
+func (sriovOcpConfig *SriovOcpConfig) GetBMCHostUser() (string, error) {
+	if sriovOcpConfig.BMCHostUser == "" {
+		return "", fmt.Errorf("the user name for a BMC is empty, check ECO_OCP_SRIOV_BMC_HOST_USER env var")
+	}
+
+	return sriovOcpConfig.BMCHostUser, nil
+}
+
+// GetBMCHostPass returns ECO_OCP_SRIOV_BMC_HOST_PASS.
+func (sriovOcpConfig *SriovOcpConfig) GetBMCHostPass() (string, error) {
+	if sriovOcpConfig.BMCHostPass == "" {
+		return "", fmt.Errorf("the password for a BMC is empty, check ECO_OCP_SRIOV_BMC_HOST_PASS env var")
+	}
+
+	return sriovOcpConfig.BMCHostPass, nil
 }
 
 func readFile(sriovOcpConfig *SriovOcpConfig, cfgFile string) error {

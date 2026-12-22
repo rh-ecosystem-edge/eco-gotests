@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
+	ptpv1 "github.com/k8snetworkplumbingwg/ptp-operator/api/v1"
 	prometheusv1 "github.com/prometheus/client_golang/api/prometheus/v1"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clients"
-	ptpv1 "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/ptp/v1"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/daemonlogs"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/metrics"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/tsparams"
@@ -265,10 +265,11 @@ func ApplyHoldoverSettings(
 }
 
 // WaitForHoldoverSettingsApplied waits for the daemon to acknowledge a holdover settings change.
-// HardwareConfig changes emit "Successfully applied profile"; PtpConfig changes emit "load profiles".
+// HardwareConfig changes emit "Successfully applied profile"; PtpConfig changes emit "All profiles applied" (4.22+)
+// or "load profiles" (pre-4.22).
 func WaitForHoldoverSettingsApplied(
 	client *clients.Settings, nodeName string, profileInfo *ProfileInfo,
-	since time.Time, timeout time.Duration) error {
+	since time.Time, timeout time.Duration, ptpVersion string) error {
 	if profileInfo.HardwareConfig != nil {
 		return daemonlogs.WaitForHardwareConfigLoad(client, nodeName,
 			daemonlogs.WithStartTime(since),
@@ -277,5 +278,6 @@ func WaitForHoldoverSettingsApplied(
 
 	return daemonlogs.WaitForProfileLoad(client, nodeName,
 		daemonlogs.WithStartTime(since),
-		daemonlogs.WithTimeout(timeout))
+		daemonlogs.WithTimeout(timeout),
+		daemonlogs.WithPTPVersion(ptpVersion))
 }

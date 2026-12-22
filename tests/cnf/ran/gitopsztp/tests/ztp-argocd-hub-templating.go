@@ -67,12 +67,7 @@ var _ = Describe("ZTP Argo CD Hub Templating Tests", Label(tsparams.LabelArgoCdH
 		By("resetting the policies app back to the original settings")
 
 		policiesApp.Definition.Spec.Source.Path = originalPoliciesGitPath
-		policiesApp, err := policiesApp.Update(true)
-		Expect(err).ToNot(HaveOccurred(), "Failed to update the policies app back to the original settings")
-
-		By("waiting for the policies app to sync")
-
-		err = policiesApp.WaitForSourceUpdate(true, tsparams.ArgoCdChangeTimeout)
+		err := gitdetails.UpdatePathAndWait(policiesApp, true)
 		Expect(err).ToNot(HaveOccurred(), "Failed to wait for the policies app to sync")
 
 		By("removing the hub templating leftovers if any exist")
@@ -93,8 +88,8 @@ var _ = Describe("ZTP Argo CD Hub Templating Tests", Label(tsparams.LabelArgoCdH
 		}
 	})
 
-	// 54240 - Hub-side ACM templating with TALM
-	It("should report an error for using autoindent function where not allowed", reportxml.ID("54240"), func() {
+	// 91022 - Hub-side ACM templating with TALM reports an error for disallowed autoindent usage
+	It("should report an error for using autoindent function where not allowed", reportxml.ID("91022"), func() {
 		setupHubTemplateTest(policiesApp, tsparams.ZtpTestPathTemplatingAutoIndent)
 
 		By("validating TALM reported a policy error")

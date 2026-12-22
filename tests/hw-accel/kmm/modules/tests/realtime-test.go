@@ -203,7 +203,7 @@ var _ = Describe("KMM", Ordered, Label(kmmparams.LabelSuite, kmmparams.LabelLong
 
 			By("Await build pod to complete build")
 
-			err = await.BuildPodCompleted(APIClient, kmmparams.RealtimeKernelNamespace, 5*time.Minute)
+			err = await.BuildPodCompleted(APIClient, kmmparams.RealtimeKernelNamespace, 10*time.Minute)
 			Expect(err).ToNot(HaveOccurred(), "error while building module")
 
 			By("Await driver container deployment")

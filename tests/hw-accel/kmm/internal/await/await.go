@@ -30,6 +30,8 @@ import (
 
 var buildPod = make(map[string]string)
 
+const readinessAttemptTimeout = 15 * time.Second
+
 // BuildPodCompleted awaits kmm build pods to finish build.
 func BuildPodCompleted(apiClient *clients.Settings, nsname string, timeout time.Duration) error {
 	return wait.PollUntilContextTimeout(
@@ -84,6 +86,171 @@ func BuildPodCompleted(apiClient *clients.Settings, nsname string, timeout time.
 
 			return false, err
 		})
+}
+
+// APIStable waits for a client to complete several consecutive discovery
+// requests. This prevents the MCM tests from starting while a hub or spoke
+// control plane is still recovering from an API outage.
+func APIStable(apiClient *clients.Settings, timeout time.Duration) error {
+	const consecutiveSuccesses = 3
+
+	successes := 0
+
+	var lastErr error
+
+	err := wait.PollUntilContextTimeout(
+		context.TODO(), 5*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+			requestCtx, cancel := context.WithTimeout(ctx, readinessAttemptTimeout)
+			defer cancel()
+
+			_, err := apiClient.K8sClient.Discovery().RESTClient().Get().
+				AbsPath("/version").Do(requestCtx).Raw()
+			if err != nil {
+				successes = 0
+				lastErr = err
+				klog.V(kmmparams.KmmLogLevel).Infof("API health check failed: %v", err)
+
+				return false, nil
+			}
+
+			successes++
+			klog.V(kmmparams.KmmLogLevel).Infof("API health check succeeded (%d/%d)",
+				successes, consecutiveSuccesses)
+
+			return successes >= consecutiveSuccesses, nil
+		})
+	if err != nil && lastErr != nil {
+		return fmt.Errorf("API did not remain available for %d consecutive checks: %w",
+			consecutiveSuccesses, lastErr)
+	}
+
+	return err
+}
+
+// ManagedClusterModuleReady waits until the Hub has observed the built image,
+// created the spoke ManifestWork, and the spoke has received the Module CR.
+// The returned error includes the last observed state so a deployment timeout
+// can be classified as an image-publication, Hub reconciliation, or spoke
+// deployment problem instead of only reporting context deadline exceeded.
+func ManagedClusterModuleReady(hubClient, spokeClient *clients.Settings, moduleName, clusterName,
+	hubNamespace, spokeNamespace string, timeout time.Duration) error {
+	micName := fmt.Sprintf("%s-%s", moduleName, clusterName)
+
+	var lastState string
+
+	err := wait.PollUntilContextTimeout(
+		context.TODO(), 5*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
+			imagesExist, imageState := moduleImagesConfigReady(ctx, hubClient, micName, hubNamespace)
+			manifestWorkExists, manifestWorkState := manifestWorkReady(ctx, hubClient, moduleName, clusterName)
+			moduleExists, moduleState := spokeModuleExists(ctx, spokeClient, moduleName, spokeNamespace)
+
+			lastState = fmt.Sprintf("MIC %s/%s: %s; ManifestWork %s/%s: %s; spoke Module %s/%s: %s",
+				hubNamespace, micName, imageState, clusterName, moduleName, manifestWorkState,
+				spokeNamespace, moduleName, moduleState)
+			klog.V(kmmparams.KmmLogLevel).Info(lastState)
+
+			return imagesExist && manifestWorkExists && moduleExists, nil
+		})
+	if err != nil {
+		return fmt.Errorf("managed cluster module %s was not ready: %w; last observed state: %s",
+			moduleName, err, lastState)
+	}
+
+	return nil
+}
+
+func moduleImagesConfigReady(ctx context.Context, apiClient *clients.Settings, name, namespace string) (bool, string) {
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(schema.GroupVersionKind{
+		Group: "kmm.sigs.x-k8s.io", Version: "v1beta1", Kind: "ModuleImagesConfig",
+	})
+
+	requestCtx, cancel := context.WithTimeout(ctx, readinessAttemptTimeout)
+	defer cancel()
+
+	err := apiClient.Get(requestCtx, runtimeClient.ObjectKey{Name: name, Namespace: namespace}, obj)
+
+	if apierrors.IsNotFound(err) {
+		return false, "not found"
+	}
+
+	if err != nil {
+		return false, fmt.Sprintf("get error: %v", err)
+	}
+
+	states, found, err := unstructured.NestedSlice(obj.Object, "status", "imagesStates")
+	if err != nil {
+		return false, fmt.Sprintf("invalid status.imagesStates: %v", err)
+	}
+
+	if !found || len(states) == 0 {
+		return false, "status.imagesStates is empty"
+	}
+
+	stateStrings := make([]string, 0, len(states))
+	allExist := true
+
+	for _, state := range states {
+		stateMap, ok := state.(map[string]interface{})
+		if !ok {
+			allExist = false
+
+			stateStrings = append(stateStrings, "invalid-image-state")
+
+			continue
+		}
+
+		image, _, _ := unstructured.NestedString(stateMap, "image")
+		status, _, _ := unstructured.NestedString(stateMap, "status")
+		stateStrings = append(stateStrings, fmt.Sprintf("%s=%s", image, status))
+		allExist = allExist && status == "Exists"
+	}
+
+	return allExist, strings.Join(stateStrings, ", ")
+}
+
+func manifestWorkReady(ctx context.Context, apiClient *clients.Settings, name, namespace string) (bool, string) {
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(schema.GroupVersionKind{
+		Group: "work.open-cluster-management.io", Version: "v1", Kind: "ManifestWork",
+	})
+
+	requestCtx, cancel := context.WithTimeout(ctx, readinessAttemptTimeout)
+	defer cancel()
+
+	err := apiClient.Get(requestCtx, runtimeClient.ObjectKey{Name: name, Namespace: namespace}, obj)
+
+	if apierrors.IsNotFound(err) {
+		return false, "not found"
+	}
+
+	if err != nil {
+		return false, fmt.Sprintf("get error: %v", err)
+	}
+
+	return true, "exists"
+}
+
+func spokeModuleExists(ctx context.Context, apiClient *clients.Settings, name, namespace string) (bool, string) {
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(schema.GroupVersionKind{
+		Group: "kmm.sigs.x-k8s.io", Version: "v1beta1", Kind: "Module",
+	})
+
+	requestCtx, cancel := context.WithTimeout(ctx, readinessAttemptTimeout)
+	defer cancel()
+
+	err := apiClient.Get(requestCtx, runtimeClient.ObjectKey{Name: name, Namespace: namespace}, obj)
+
+	if apierrors.IsNotFound(err) {
+		return false, "not found"
+	}
+
+	if err != nil {
+		return false, fmt.Sprintf("get error: %v", err)
+	}
+
+	return true, "exists"
 }
 
 // NewBuildPodCompleted awaits a NEW build pod (not in excludePods) to finish.

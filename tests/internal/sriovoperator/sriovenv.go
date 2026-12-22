@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"time"
 
+	srIovV1 "github.com/k8snetworkplumbingwg/sriov-network-operator/api/v1"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clients"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/daemonset"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/namespace"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/sriov"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/internal/cluster"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
 )
 
@@ -31,6 +33,10 @@ var (
 )
 
 // IsSriovDeployed verifies that the sriov operator is deployed.
+// On builds that expose SriovOperatorConfig status.conditions, also requires
+// generation-fresh Ready=True with reason OperatorConfigReady. Daemonset Ready
+// checks are kept as an additional requirement until callers are proven not to
+// need them.
 func IsSriovDeployed(apiClient *clients.Settings, sriovOperatorNamespace string) error {
 	klog.V(90).Infof("Checking if SriovOperator is deployed")
 
@@ -52,10 +58,31 @@ func IsSriovDeployed(apiClient *clients.Settings, sriovOperatorNamespace string)
 		}
 	}
 
+	operatorConfig, err := sriov.PullOperatorConfig(apiClient, sriovOperatorNamespace)
+	if err != nil {
+		return fmt.Errorf("error to pull SriovOperatorConfig from namespace %s: %w",
+			sriovOperatorNamespace, err)
+	}
+
+	// WaitUntilReady does not enforce Reason; require OperatorConfigReady explicitly.
+	err = operatorConfig.WaitForCondition(metav1.Condition{
+		Type:   srIovV1.ConditionReady,
+		Status: metav1.ConditionTrue,
+		Reason: srIovV1.ReasonOperatorConfigReady,
+	}, 30*time.Second)
+	if err != nil {
+		return fmt.Errorf("SriovOperatorConfig not Ready/OperatorConfigReady in namespace %s: %w",
+			sriovOperatorNamespace, err)
+	}
+
+	klog.V(90).Infof("SriovOperator deploy check path=conditions+daemonsets")
+
 	return nil
 }
 
-// WaitForSriovStable waits until all the SR-IOV node states are in sync.
+// WaitForSriovStable waits until SriovNetworkNodeStates and SriovNetworkPoolConfigs in the
+// namespace are stable: NodeState Ready=True then WaitUntilStable; each PoolConfig WaitUntilStable.
+// No-op for pools when none exist.
 func WaitForSriovStable(apiClient *clients.Settings, waitingTime time.Duration, sriovOperatorNamespace string) error {
 	klog.V(90).Infof("Waiting for SR-IOV become stable.")
 
@@ -69,9 +96,40 @@ func WaitForSriovStable(apiClient *clients.Settings, waitingTime time.Duration, 
 	}
 
 	for _, nodeState := range networkNodeStateList {
-		err = nodeState.WaitUntilSyncStatus("Succeeded", waitingTime)
+		err = nodeState.WaitForCondition(metav1.Condition{
+			Type:   srIovV1.ConditionReady,
+			Status: metav1.ConditionTrue,
+		}, waitingTime)
+		if err != nil {
+			if cond := nodeState.GetCondition(srIovV1.ConditionReady); cond != nil {
+				return fmt.Errorf("SriovNetworkNodeState %s not Ready (status=%s reason=%s): %w",
+					nodeState.Objects.Name, cond.Status, cond.Reason, err)
+			}
+
+			return fmt.Errorf("SriovNetworkNodeState %s Ready condition not met: %w",
+				nodeState.Objects.Name, err)
+		}
+
+		err = nodeState.WaitUntilStable(waitingTime)
 		if err != nil {
 			return err
+		}
+	}
+
+	poolConfigs, err := sriov.ListPoolConfigs(apiClient, sriovOperatorNamespace)
+	if err != nil {
+		return fmt.Errorf("failed to fetch SriovNetworkPoolConfigs %w", err)
+	}
+
+	for _, poolConfig := range poolConfigs {
+		err = poolConfig.WaitUntilStable(waitingTime)
+		if err != nil {
+			name := poolConfig.Definition.Name
+			if poolConfig.Object != nil {
+				name = poolConfig.Object.Name
+			}
+
+			return fmt.Errorf("SriovNetworkPoolConfig %s not stable: %w", name, err)
 		}
 	}
 

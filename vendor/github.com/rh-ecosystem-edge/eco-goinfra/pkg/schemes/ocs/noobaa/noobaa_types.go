@@ -105,6 +105,29 @@ type NooBaaSpec struct {
 	// +optional
 	CorePriorityClassName string `json:"corePriorityClassName,omitempty"`
 
+	// BgWorkersResources (optional) overrides the default resource requirements for the noobaa-bg-workers container
+	// +optional
+	BgWorkersResources *corev1.ResourceRequirements `json:"bgWorkersResources,omitempty"`
+
+	// BgWorkersPriorityClassName (optional) overrides the priority class for the bg-workers pod
+	// +optional
+	BgWorkersPriorityClassName string `json:"bgWorkersPriorityClassName,omitempty"`
+
+	// EnableDedicatedBgWorkers (optional - default false) allows scaling the
+	// dedicated bg-workers StatefulSet and bg-executors Deployment. When false
+	// or omitted, both stay at 0 replicas. ODF/OCS sets this true after the
+	// core image no longer runs BG in-process (avoids dual BG on operator skew).
+	// +optional
+	EnableDedicatedBgWorkers bool `json:"enableDedicatedBgWorkers,omitempty"`
+
+	// BgExecutorsResources (optional) overrides the default resource requirements for the noobaa-bg-executors container
+	// +optional
+	BgExecutorsResources *corev1.ResourceRequirements `json:"bgExecutorsResources,omitempty"`
+
+	// BgExecutorsPriorityClassName (optional) overrides the priority class for the bg-executors pods
+	// +optional
+	BgExecutorsPriorityClassName string `json:"bgExecutorsPriorityClassName,omitempty"`
+
 	// LogResources (optional) overrides the default resource requirements for the noobaa-log-processor container
 	// +optional
 	LogResources *corev1.ResourceRequirements `json:"logResources,omitempty"`
@@ -190,6 +213,11 @@ type NooBaaSpec struct {
 	// +optional
 	Endpoints *EndpointsSpec `json:"endpoints,omitempty"`
 
+	// BgExecutors (optional) configures the bg-executors Deployment.
+	// Replicas are static (operator-owned); autoscaling is not supported yet.
+	// +optional
+	BgExecutors *BgExecutorsSpec `json:"bgExecutors,omitempty"`
+
 	// JoinSecret (optional) instructs the operator to join another cluster
 	// and point to a secret that holds the join information
 	// +optional
@@ -265,7 +293,7 @@ type NooBaaSpec struct {
 	BucketNotifications BucketNotificationsSpec `json:"bucketNotifications,omitempty"`
 
 	// PerformanceProfile (optional) selects a bundle of resource and count
-	// settings for the core, db and endpoint components.
+	// settings for the core, db, endpoint, bg-workers, and bg-executors components.
 	// Explicit per-component resource/count fields take precedence over the profile.
 	// +optional
 	// +kubebuilder:validation:Enum=default;mixed-workload;small-objects;dev-env;mini-env
@@ -514,6 +542,18 @@ type EndpointsSpec struct {
 	// Resources (optional) overrides the default resource requirements for every endpoint pod
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+}
+
+// BgExecutorsSpec configures the bg-executors Deployment (static replica count).
+// +k8s:openapi-gen=true
+type BgExecutorsSpec struct {
+	// Replicas is the desired number of bg-executor pods.
+	// The operator sets Deployment.spec.replicas to this value (no HPA yet).
+	// nil / omitted defaults to 1; 0 disables the Deployment (scale to zero).
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	Replicas *int32 `json:"replicas,omitempty"`
 }
 
 // NooBaaStatus defines the observed state of System
@@ -856,9 +896,18 @@ const (
 	// AlertmanagerHostOverride is Annotation name for overriding the alertmanager host, in the format https://<alertmanager-host>:<port>
 	AlertmanagerHostOverride = "noobaa.io/alertmanager_host_override"
 
+	// DisableTenantAdmissionPolicy is a boolean Annotation name for removing the CVE-2026-133354
+	// ValidatingAdmissionPolicies that restrict tenant BucketClasses and ObjectBucketClaims.
+	DisableTenantAdmissionPolicy = "noobaa.io/disable_tenant_admission_policy"
+
 	// PVCAccessModeRWO is a boolean Annotation name for overriding the NooBaa PVC access mode.
 	// If set to true, the PVC access mode will be set to ReadWriteOnce.
 	PVCAccessModeRWO = "noobaa.io/pvc_access_mode_rwo"
+
+	// EnableS3TablesDevPreview is the Annotation name for enabling the S3 Tables Developer Preview.
+	// When set to "true", the operator exposes the tables Service and Route and sets
+	// CONFIG_JS_S3_TABLES_ENABLED=true on both the core statefulset and the endpoint deployment.
+	EnableS3TablesDevPreview = "noobaa.io/enable_s3_tables_dev_preview"
 )
 
 // DBTypes is a string enum type for specify the types of DB that are supported.

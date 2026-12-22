@@ -190,3 +190,49 @@ func FindClusterResourceForAgent(
 		"no ClusterResource matched Agent %s (resourceId %s)",
 		ExpectedAgentExternalID(agent), expectedResourceID)
 }
+
+// PartitionReferencedClusterResourceTypes splits the ClusterResourceTypes into those referenced by at least one
+// ClusterResource and those that no ClusterResource references. The O2IMS keeps ClusterResourceTypes after the Agents
+// that created them are gone, so only referenced types can be expected to map back to a current Agent. Input order is
+// preserved in both returned slices.
+func PartitionReferencedClusterResourceTypes(
+	types []oranapi.ClusterResourceType,
+	resources []oranapi.ClusterResource) (referenced, orphaned []oranapi.ClusterResourceType) {
+	referencedIDs := make(map[uuid.UUID]struct{}, len(resources))
+
+	for _, resource := range resources {
+		referencedIDs[resource.ClusterResourceTypeId] = struct{}{}
+	}
+
+	for _, resourceType := range types {
+		if _, found := referencedIDs[resourceType.ClusterResourceTypeId]; found {
+			referenced = append(referenced, resourceType)
+		} else {
+			orphaned = append(orphaned, resourceType)
+		}
+	}
+
+	return referenced, orphaned
+}
+
+// ReferencedNodeClusterTypes returns the NodeClusterTypes that at least one NodeCluster references, in input order.
+// Like ClusterResourceTypes, the O2IMS keeps NodeClusterTypes after the clusters that produced them change version
+// or go away, so only referenced types can be expected to map back to a current ManagedCluster.
+func ReferencedNodeClusterTypes(
+	types []oranapi.NodeClusterType, clusters []oranapi.NodeCluster) []oranapi.NodeClusterType {
+	referencedIDs := make(map[uuid.UUID]struct{}, len(clusters))
+
+	for _, cluster := range clusters {
+		referencedIDs[cluster.NodeClusterTypeId] = struct{}{}
+	}
+
+	var referenced []oranapi.NodeClusterType
+
+	for _, nodeType := range types {
+		if _, found := referencedIDs[nodeType.NodeClusterTypeId]; found {
+			referenced = append(referenced, nodeType)
+		}
+	}
+
+	return referenced
+}

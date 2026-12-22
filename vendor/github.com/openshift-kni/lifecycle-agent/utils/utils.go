@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -24,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -152,12 +154,18 @@ func CreateKubeClientFromBytes(scheme *runtime.Scheme, kubeconfigData []byte) (r
 	return rc, nil
 }
 
+// RunOnce invokes f with args only when name's done marker is absent. Existing markers make the
+// operation idempotent; unexpected marker-check failures are returned instead of being treated
+// as a completed run.
 func RunOnce(name, directory string, log *logrus.Logger, f any, args ...any) error {
 	doneFile := path.Join(directory, name+".done")
 	_, err := os.Stat(doneFile)
-	if err == nil || !os.IsNotExist(err) {
+	if err == nil {
 		log.Info(fmt.Sprintf("%s already exists, skipping", doneFile))
 		return nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("failed to check RunOnce file %s: %w", doneFile, err)
 	}
 
 	fValue := reflect.ValueOf(f)
@@ -324,7 +332,8 @@ func InitIBU(ctx context.Context, c runtimeclient.Client, log *logr.Logger) erro
 		if os.IsNotExist(err) {
 			ibu = &ibuv1.ImageBasedUpgrade{
 				ObjectMeta: metav1.ObjectMeta{
-					Name: utils.IBUName,
+					Name:      utils.IBUName,
+					Namespace: common.OperatorNamespace(),
 				},
 				Spec: ibuv1.ImageBasedUpgradeSpec{
 					Stage: ibuv1.Stages.Idle,
@@ -491,6 +500,34 @@ func CreateDynamicClient(kubeconfig string, isTestEnvAllowed bool, log logr.Logg
 	return dynamicClient, nil
 }
 
+func CreateDiscoveryClient(kubeconfig string, isTestEnvAllowed bool, log logr.Logger) (discovery.DiscoveryInterface, error) {
+	// Read kubeconfig
+	var config *rest.Config
+	if _, err := os.Stat(kubeconfig); err != nil {
+		if isTestEnvAllowed {
+			log.Error(err, "could not find KubeconfigFile. Using empty config only for test environment")
+			config = &rest.Config{}
+		} else {
+			return nil, fmt.Errorf("could not find kubeconfigFile: %w", err)
+		}
+	} else {
+		config, err = clientcmd.BuildConfigFromFlags("", kubeconfig)
+		if err != nil {
+			return nil, fmt.Errorf("unable to read kubeconfig: %w", err)
+		}
+	}
+	config.Wrap(RetryMiddleware(log)) // allow all client calls to be retriable
+
+	// Create discovery client
+	discoveryClient, err := discovery.NewDiscoveryClientForConfig(config)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create discovery client: %w", err)
+	}
+
+	log.Info("Successfully created discovery client")
+	return discoveryClient, nil
+}
+
 func LoadGroupedManifestsFromPath(basePath string, log *logr.Logger) ([][]*unstructured.Unstructured, error) {
 	var sortedManifests [][]*unstructured.Unstructured
 
@@ -515,12 +552,19 @@ func LoadGroupedManifestsFromPath(basePath string, log *logr.Logger) ([][]*unstr
 			continue
 		}
 
-		// The returned list of entries are sorted by name alphabetically
 		manifestDirPath := filepath.Join(basePath, groupSubDir.Name())
 		manifestYamls, err := os.ReadDir(filepath.Clean(manifestDirPath))
 		if err != nil {
 			return nil, fmt.Errorf("failed get manifest yamls in %s: %w", manifestYamls, err)
 		}
+
+		// Sort files numerically by their leading index prefix.
+		// os.ReadDir returns entries sorted alphabetically, which places 10_, 11_ before
+		// 2_ once a group holds more than 9 files. The leading index encodes the intended
+		// apply order (<n>_<Kind>_<name>_<namespace>.yaml), so sort by it to preserve that order.
+		sort.Slice(manifestYamls, func(i, j int) bool {
+			return extractLeadingNumber(manifestYamls[i].Name()) < extractLeadingNumber(manifestYamls[j].Name())
+		})
 
 		var manifests []*unstructured.Unstructured
 		for _, yamlFile := range manifestYamls {
@@ -550,6 +594,24 @@ func LoadGroupedManifestsFromPath(basePath string, log *logr.Logger) ([][]*unstr
 // Returns 0 if no trailing number is found.
 func extractTrailingNumber(s string) int {
 	re := regexp.MustCompile(`\d+$`)
+	match := re.FindString(s)
+	if match == "" {
+		return 0
+	}
+	num, err := strconv.Atoi(match)
+	if err != nil {
+		return 0
+	}
+	return num
+}
+
+// extractLeadingNumber extracts the numeric prefix from a string.
+// For example: "1_ConfigMap_x_.yaml" -> 1, "10_SriovNetwork_x_ns.yaml" -> 10.
+// Returns 0 if no leading number is found. Unlike extractTrailingNumber, this
+// must be used for manifest filenames because their trailing characters may be
+// non-index digits (e.g. "16_RoleBinding_x_s000032-001-ec-gnb-001.yaml").
+func extractLeadingNumber(s string) int {
+	re := regexp.MustCompile(`^\d+`)
 	match := re.FindString(s)
 	if match == "" {
 		return 0

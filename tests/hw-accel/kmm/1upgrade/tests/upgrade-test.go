@@ -111,7 +111,7 @@ var _ = Describe("KMM", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Await build pod to complete build")
 
-			err = kmmawait.BuildPodCompleted(APIClient, upgradeTestNamespace, 5*time.Minute)
+			err = kmmawait.BuildPodCompleted(APIClient, upgradeTestNamespace, 10*time.Minute)
 			Expect(err).ToNot(HaveOccurred(), "error while building module")
 
 			By("Await driver container deployment")

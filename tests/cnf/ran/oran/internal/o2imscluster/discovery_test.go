@@ -216,3 +216,76 @@ func testAgent(hostname, hardwareManagerNodeID, architecture string, cores int64
 		},
 	}
 }
+
+func TestPartitionReferencedClusterResourceTypes(t *testing.T) {
+	t.Parallel()
+
+	typeA := oranapi.ClusterResourceType{ClusterResourceTypeId: uuid.New(), Name: "X86_64 CPU with 8 Cores"}
+	typeB := oranapi.ClusterResourceType{ClusterResourceTypeId: uuid.New(), Name: "X86_64 CPU with 104 Cores"}
+	typeC := oranapi.ClusterResourceType{ClusterResourceTypeId: uuid.New(), Name: "X86_64 CPU with 4 Cores"}
+
+	tests := []struct {
+		name               string
+		types              []oranapi.ClusterResourceType
+		resources          []oranapi.ClusterResource
+		expectedReferenced []oranapi.ClusterResourceType
+		expectedOrphaned   []oranapi.ClusterResourceType
+	}{
+		{
+			name: "no types",
+		},
+		{
+			name:             "no resources",
+			types:            []oranapi.ClusterResourceType{typeA, typeB},
+			expectedOrphaned: []oranapi.ClusterResourceType{typeA, typeB},
+		},
+		{
+			name:  "mixed referenced and orphaned",
+			types: []oranapi.ClusterResourceType{typeA, typeB, typeC},
+			resources: []oranapi.ClusterResource{
+				{ClusterResourceTypeId: typeB.ClusterResourceTypeId},
+				{ClusterResourceTypeId: typeB.ClusterResourceTypeId},
+			},
+			expectedReferenced: []oranapi.ClusterResourceType{typeB},
+			expectedOrphaned:   []oranapi.ClusterResourceType{typeA, typeC},
+		},
+		{
+			name:  "resource references unknown type",
+			types: []oranapi.ClusterResourceType{typeA},
+			resources: []oranapi.ClusterResource{
+				{ClusterResourceTypeId: uuid.New()},
+				{ClusterResourceTypeId: typeA.ClusterResourceTypeId},
+			},
+			expectedReferenced: []oranapi.ClusterResourceType{typeA},
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			referenced, orphaned := PartitionReferencedClusterResourceTypes(testCase.types, testCase.resources)
+			assert.Equal(t, testCase.expectedReferenced, referenced)
+			assert.Equal(t, testCase.expectedOrphaned, orphaned)
+		})
+	}
+}
+
+func TestReferencedNodeClusterTypes(t *testing.T) {
+	t.Parallel()
+
+	stale := oranapi.NodeClusterType{NodeClusterTypeId: uuid.New(), Name: "managed-cluster-OpenShift-4.22.0-nightly"}
+	hub := oranapi.NodeClusterType{NodeClusterTypeId: uuid.New(), Name: "hub-cluster-OpenShift-4.22.0"}
+	spoke := oranapi.NodeClusterType{NodeClusterTypeId: uuid.New(), Name: "managed-cluster-OpenShift-4.22.24"}
+
+	clusters := []oranapi.NodeCluster{
+		{NodeClusterTypeId: hub.NodeClusterTypeId},
+		{NodeClusterTypeId: spoke.NodeClusterTypeId},
+		{NodeClusterTypeId: uuid.New()},
+	}
+
+	assert.Equal(t, []oranapi.NodeClusterType{hub, spoke},
+		ReferencedNodeClusterTypes([]oranapi.NodeClusterType{stale, hub, spoke}, clusters))
+	assert.Empty(t, ReferencedNodeClusterTypes([]oranapi.NodeClusterType{stale}, clusters))
+	assert.Empty(t, ReferencedNodeClusterTypes(nil, clusters))
+}

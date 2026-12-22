@@ -6,11 +6,9 @@ import (
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
-	"github.com/onsi/ginkgo/v2/types"
 	. "github.com/onsi/gomega"
 	prometheusv1 "github.com/prometheus/client_golang/api/prometheus/v1"
 	eventptp "github.com/redhat-cne/sdk-go/pkg/event/ptp"
-	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/ptp"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/reportxml"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/internal/querier"
 	. "github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/internal/raninittools"
@@ -26,15 +24,14 @@ import (
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/profiles"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/ptpdaemon"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/ptp/internal/tsparams"
-	"k8s.io/klog/v2"
 )
 
 var _ = Describe("PTP T-GM GNSS Loss", Label(tsparams.LabelGNSSLoss), func() {
 	var (
 		prometheusAPI        prometheusv1.API
-		savedPtpConfigs      []*ptp.PtpConfigBuilder
 		configSupported      bool
 		assertOsClockFreerun bool
+		baseline             *processes.Baseline
 	)
 
 	eventTimeout := 5 * time.Minute
@@ -60,45 +57,27 @@ var _ = Describe("PTP T-GM GNSS Loss", Label(tsparams.LabelGNSSLoss), func() {
 		err = metrics.EnsureClocksAreLocked(prometheusAPI)
 		Expect(err).ToNot(HaveOccurred(), "Failed to assert clock state is locked")
 
-		By("saving PtpConfigs before testing")
-
-		savedPtpConfigs, err = profiles.SavePtpConfigs(RANConfig.Spoke1APIClient)
-		Expect(err).ToNot(HaveOccurred(), "Failed to save PtpConfigs")
-
 		configSupported, err = version.IsVersionStringInRange(
 			RANConfig.Spoke1OperatorVersions[ranparam.PTP], "4.20.0-0", "")
 		Expect(err).ToNot(HaveOccurred(), "Failed to check PTP config label version range")
 
 		// OsClockSyncStateChange FREERUN event is supported from PTP version 4.20.0
 		assertOsClockFreerun = configSupported
-	})
 
-	AfterEach(func() {
-		if CurrentSpecReport().State == types.SpecStateSkipped {
-			return
-		}
+		By("recording the running PTP processes as the healthy baseline")
 
-		By("restoring PtpConfigs after testing")
+		baseline, err = processes.RecordBaseline(RANConfig.Spoke1APIClient)
+		Expect(err).ToNot(HaveOccurred(), "Failed to record the baseline PTP processes")
 
-		startTime := time.Now()
-		changedProfiles, err := profiles.RestorePtpConfigs(RANConfig.Spoke1APIClient, savedPtpConfigs)
-		Expect(err).ToNot(HaveOccurred(), "Failed to restore PtpConfigs")
+		// Registered from the BeforeEach so it runs after any DeferCleanup an It registers: Ginkgo runs
+		// cleanup nodes after every AfterEach, in reverse registration order. This suite changes holdover
+		// settings from its own DeferCleanup, so it has to settle after those.
+		DeferCleanup(func() {
+			By("waiting for the cluster to settle")
 
-		if len(changedProfiles) > 0 {
-			By("waiting for profile load on nodes")
-
-			err := daemonlogs.WaitForProfileLoadOnPTPNodes(RANConfig.Spoke1APIClient,
-				daemonlogs.WithStartTime(startTime),
-				daemonlogs.WithTimeout(5*time.Minute))
-			if err != nil {
-				klog.V(tsparams.LogLevel).Infof("Failed to wait for profile load on PTP nodes: %v", err)
-			}
-		}
-
-		By("ensuring clocks are locked after testing")
-
-		err = metrics.EnsureClocksAreLocked(prometheusAPI)
-		Expect(err).ToNot(HaveOccurred(), "Failed to assert clock state is locked")
+			err := profiles.Settle(RANConfig.Spoke1APIClient, prometheusAPI, baseline)
+			Expect(err).ToNot(HaveOccurred(), "Failed to settle the cluster")
+		})
 	})
 
 	// 78463 - verifies t-gm transition from holdover to locked due to gnss recovery
@@ -634,11 +613,6 @@ func ensureGMHoldoverSettings(
 
 	original := *current
 
-	By("setting holdover settings for GNSS loss test on node " + nodeName)
-
-	err = profiles.ApplyHoldoverSettings(RANConfig.Spoke1APIClient, profileInfo, desired)
-	Expect(err).ToNot(HaveOccurred(), "Failed to apply holdover settings on node %s", nodeName)
-
 	DeferCleanup(func() {
 		By("restoring original holdover settings on node " + nodeName)
 
@@ -648,14 +622,21 @@ func ensureGMHoldoverSettings(
 		restoreTime := time.Now()
 
 		restoreErr = profiles.WaitForHoldoverSettingsApplied(
-			RANConfig.Spoke1APIClient, nodeName, profileInfo, restoreTime, timeout)
+			RANConfig.Spoke1APIClient, nodeName, profileInfo, restoreTime, timeout,
+			RANConfig.Spoke1OperatorVersions[ranparam.PTP])
 		Expect(restoreErr).ToNot(HaveOccurred(), "Daemon did not reload after holdover restore on node %s", nodeName)
 	})
+
+	By("setting holdover settings for GNSS loss test on node " + nodeName)
+
+	err = profiles.ApplyHoldoverSettings(RANConfig.Spoke1APIClient, profileInfo, desired)
+	Expect(err).ToNot(HaveOccurred(), "Failed to apply holdover settings on node %s", nodeName)
 
 	setTime := time.Now()
 
 	err = profiles.WaitForHoldoverSettingsApplied(
-		RANConfig.Spoke1APIClient, nodeName, profileInfo, setTime, timeout)
+		RANConfig.Spoke1APIClient, nodeName, profileInfo, setTime, timeout,
+		RANConfig.Spoke1OperatorVersions[ranparam.PTP])
 	Expect(err).ToNot(HaveOccurred(), "Daemon did not reload after holdover config change on node %s", nodeName)
 
 	By("ensuring clocks are locked and holdover settings stabilize")

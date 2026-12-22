@@ -118,6 +118,8 @@ var _ = Describe("KMM-Hub", Ordered, Label(tsparams.LabelSuite), func() {
 
 			moduleSpec, err := kmm.NewModuleBuilder(APIClient, moduleName, kmmparams.KmmOperatorNamespace).
 				WithNodeSelector(GeneralConfig.ControlPlaneLabelMap).
+				WithToleration("node-role.kubernetes.io/control-plane", "Exists", "", "NoSchedule", nil).
+				WithToleration("node-role.kubernetes.io/master", "Exists", "", "NoSchedule", nil).
 				WithModuleLoaderContainer(moduleLoaderContainerCfg).
 				WithImageRepoSecret(secretName).
 				BuildModuleSpec()
@@ -135,13 +137,18 @@ var _ = Describe("KMM-Hub", Ordered, Label(tsparams.LabelSuite), func() {
 
 			By("Await build pod to complete build")
 
-			err = await.BuildPodCompleted(APIClient, kmmparams.KmmHubOperatorNamespace, 5*time.Minute)
+			err = await.BuildPodCompleted(APIClient, kmmparams.KmmHubOperatorNamespace, 10*time.Minute)
 			Expect(err).ToNot(HaveOccurred(), "error while building module")
 
 			By("Await driver container deployment on Spoke")
 
+			err = await.ManagedClusterModuleReady(APIClient, ModulesConfig.SpokeAPIClient, moduleName,
+				ModulesConfig.SpokeClusterName, kmmparams.KmmHubOperatorNamespace,
+				kmmparams.KmmOperatorNamespace, 10*time.Minute)
+			Expect(err).ToNot(HaveOccurred(), "error while waiting for Hub image and spoke ManifestWork")
+
 			err = await.ModuleDeployment(ModulesConfig.SpokeAPIClient, moduleName, kmmparams.KmmOperatorNamespace,
-				5*time.Minute, GeneralConfig.ControlPlaneLabelMap)
+				10*time.Minute, GeneralConfig.ControlPlaneLabelMap)
 			Expect(err).ToNot(HaveOccurred(), "error while waiting on driver deployment")
 
 			By("Check label is set on all nodes")

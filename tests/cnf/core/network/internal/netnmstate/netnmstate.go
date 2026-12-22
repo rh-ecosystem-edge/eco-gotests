@@ -144,8 +144,8 @@ func GetPrimaryInterfaceBond(nodeName string) (string, error) {
 	}
 
 	for _, bridgePort := range ovsBridgeInterface.Bridge.Port {
-		if strings.Contains(bridgePort["name"], "bond") {
-			return bridgePort["name"], nil
+		if strings.Contains(bridgePort.Name, "bond") {
+			return bridgePort.Name, nil
 		}
 	}
 

@@ -17,9 +17,11 @@ import (
 
 // VerifySuccessfulMNOUpgrade verifies an MNO upgrade on a pre-provisioned cluster.
 // CI is expected to own hub/OSUS/spoke/mirror setup and leave exactly one fulfilled ProvisioningRequest
-// on the hub. The test updates that PR to the upgrade ClusterTemplate version, waits for
+// on the hub. The test updates that PR to the upgrade ClusterTemplate reference and version, waits for
 // UpgradeCompleted, and asserts the ManagedCluster openshiftVersion label.
 func VerifySuccessfulMNOUpgrade(ctx SpecContext) {
+	Expect(OCloudConfig.TemplateNameMNOUpgrade).NotTo(BeEmpty(),
+		"ECO_OCLOUD_TEMPLATE_NAME_MNO_UPGRADE must be set to the upgrade ClusterTemplate's namespace~name")
 	Expect(OCloudConfig.TemplateVersionMNOUpgrade).NotTo(BeEmpty(),
 		"ECO_OCLOUD_TEMPLATE_VERSION_MNO_UPGRADE must be set")
 	Expect(OCloudConfig.MNOUpgradeTargetVersion).NotTo(BeEmpty(),
@@ -72,17 +74,18 @@ func GetSoleProvisioningRequest() *oran.ProvisioningRequestBuilder {
 	return active[0]
 }
 
-// UpdatePRForMNOUpgrade updates the ProvisioningRequest templateVersion to the configured upgrade
-// ClusterTemplate version and optionally sets upgradeParameters.clusterVersion.cvSpec.desiredUpdate.
+// UpdatePRForMNOUpgrade sets the ProvisioningRequest templateName and templateVersion to the configured upgrade
+// ClusterTemplate reference and version and optionally sets upgradeParameters.clusterVersion.cvSpec.desiredUpdate.
 // It returns the timestamp captured immediately before the update.
 func UpdatePRForMNOUpgrade(provisioningRequest *oran.ProvisioningRequestBuilder) time.Time {
 	Expect(provisioningRequest).NotTo(BeNil(), "provisioningRequest should not be nil")
 	Expect(provisioningRequest.Object).NotTo(BeNil(), "provisioningRequest.Object should not be nil")
 
-	By(fmt.Sprintf("Updating ProvisioningRequest %s to templateVersion %s",
-		provisioningRequest.Object.Name, OCloudConfig.TemplateVersionMNOUpgrade))
+	By(fmt.Sprintf("Updating ProvisioningRequest %s to templateName %s and templateVersion %s",
+		provisioningRequest.Object.Name, OCloudConfig.TemplateNameMNOUpgrade, OCloudConfig.TemplateVersionMNOUpgrade))
 
 	provisioningRequest.Definition = provisioningRequest.Object.DeepCopy()
+	provisioningRequest.Definition.Spec.TemplateName = OCloudConfig.TemplateNameMNOUpgrade
 	provisioningRequest.Definition.Spec.TemplateVersion = OCloudConfig.TemplateVersionMNOUpgrade
 
 	if OCloudConfig.MNOUpgradeTargetVersion != "" || OCloudConfig.MNOUpgradeTargetImage != "" {
@@ -141,8 +144,8 @@ func UpdatePRForMNOUpgrade(provisioningRequest *oran.ProvisioningRequestBuilder)
 		"Failed to update ProvisioningRequest %s for MNO upgrade", provisioningRequest.Definition.Name)
 
 	klog.V(ocloudparams.OCloudLogLevel).Infof(
-		"updated ProvisioningRequest %s templateVersion to %s",
-		provisioningRequest.Definition.Name, OCloudConfig.TemplateVersionMNOUpgrade)
+		"updated ProvisioningRequest %s to templateName %s and templateVersion %s",
+		provisioningRequest.Definition.Name, OCloudConfig.TemplateNameMNOUpgrade, OCloudConfig.TemplateVersionMNOUpgrade)
 
 	return updateTime
 }

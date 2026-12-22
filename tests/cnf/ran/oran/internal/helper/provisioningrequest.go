@@ -1,14 +1,17 @@
 package helper
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 
 	. "github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/internal/raninittools"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/cnf/ran/oran/internal/tsparams"
 	"gopkg.in/yaml.v3"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
 )
 
@@ -70,8 +73,8 @@ func loadProvisioningRequestTemplate() (*provisioningRequestFile, error) {
 	return cachedPRTemplate, errCachedPR
 }
 
-// parseProvisioningRequestYAML unmarshals ProvisioningRequest YAML and validates that templateName and
-// templateParameters are present.
+// parseProvisioningRequestYAML unmarshals ProvisioningRequest YAML and validates the ClusterTemplate reference
+// and the presence of templateParameters.
 func parseProvisioningRequestYAML(data []byte, source string) (*provisioningRequestFile, error) {
 	var parsed provisioningRequestFile
 
@@ -79,8 +82,8 @@ func parseProvisioningRequestYAML(data []byte, source string) (*provisioningRequ
 		return nil, fmt.Errorf("parse ProvisioningRequest from %s: %w", source, err)
 	}
 
-	if parsed.Spec.TemplateName == "" {
-		return nil, fmt.Errorf("ProvisioningRequest from %s has empty spec.templateName", source)
+	if _, _, err := SplitClusterTemplateName(parsed.Spec.TemplateName); err != nil {
+		return nil, fmt.Errorf("ProvisioningRequest from %s: %w", source, err)
 	}
 
 	if parsed.Spec.TemplateParameters == nil {
@@ -90,15 +93,48 @@ func parseProvisioningRequestYAML(data []byte, source string) (*provisioningRequ
 	return &parsed, nil
 }
 
-// GetClusterTemplateName returns the ClusterTemplate base name from spec.templateName in the loaded
-// ProvisioningRequest YAML.
+// SplitClusterTemplateName validates and splits a namespace~name reference from spec.templateName.
+func SplitClusterTemplateName(templateName string) (namespace, name string, err error) {
+	const requiredFormat = "spec.templateName must use the required namespace~name format"
+
+	namespace, name, found := strings.Cut(templateName, "~")
+	if !found || namespace == "" || name == "" || strings.Contains(name, "~") {
+		return "", "", errors.New(requiredFormat)
+	}
+
+	if problems := validation.IsDNS1123Label(namespace); len(problems) > 0 {
+		return "", "", fmt.Errorf("%s: invalid namespace %q: %s", requiredFormat, namespace, strings.Join(problems, "; "))
+	}
+
+	if problems := validation.IsDNS1123Subdomain(name); len(problems) > 0 {
+		return "", "", fmt.Errorf("%s: invalid template name %q: %s", requiredFormat, name, strings.Join(problems, "; "))
+	}
+
+	return namespace, name, nil
+}
+
+// GetClusterTemplateName returns the base name after ~ in the loaded ProvisioningRequest's spec.templateName.
 func GetClusterTemplateName() (string, error) {
 	prTemplate, err := loadProvisioningRequestTemplate()
 	if err != nil {
 		return "", err
 	}
 
-	return prTemplate.Spec.TemplateName, nil
+	_, name, err := SplitClusterTemplateName(prTemplate.Spec.TemplateName)
+
+	return name, err
+}
+
+// GetClusterTemplateNamespace returns the namespace before ~ in the loaded ProvisioningRequest's spec.templateName.
+func GetClusterTemplateNamespace() (string, error) {
+	prTemplate, err := loadProvisioningRequestTemplate()
+	if err != nil {
+		return "", err
+	}
+
+	namespace, _, err := SplitClusterTemplateName(prTemplate.Spec.TemplateName)
+
+	return namespace, err
 }
 
 // GetExtraManifestsName returns the expected extra-manifests ConfigMap name for the resolved ClusterTemplate.

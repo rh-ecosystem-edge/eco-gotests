@@ -31,7 +31,7 @@ Container images used for network test cases:
 | [dpdk](dpdk/dpdk_suite_test.go)           | Tests are run on the sriov operator and existing sriov interfaces |
 | [metallb](metallb/metallb_suite_test.go)  | Tests are run with metallb operator and frr container image       |
 | [policy](policy/policy_suite_test.go)     | Tests that are run on corresponding operators                     |
-| [sriov](sriov/sriov_suite_test.go)        | Tests are run with sriov operator and existing sriov interfaces   |
+| [sriov](sriov/sriov_suite_test.go)        | LACP runs with the SR-IOV operator. Other cases need `-tags legacy` |
 
 ### Internal pkgs
 
@@ -71,6 +71,8 @@ Environment variables to change test image locations and worker labels:
 - `ECO_CNF_CORE_NET_BMC_HOST_NAMES`: BMC host names (comma-separated).
 - `ECO_CNF_CORE_NET_BMC_HOST_USER`: BMC host username.
 - `ECO_CNF_CORE_NET_BMC_HOST_PASS`: BMC host password.
+- `ECO_CNF_CORE_NET_MUST_GATHER_IMAGE`: must-gather image for failed core-network specs (optional; defaults to cluster `openshift/must-gather:latest`).
+- `ECO_CNF_CORE_NET_MUST_GATHER_MAX_PER_SUITE`: max cluster must-gather attempts per suite binary (default **10**). Set to **0** for unlimited. Success and failure/timeout each use one attempt. Skipped failures still get `ECO_DUMP_FAILED_TESTS` YAML dumps.
 
 Please refer to the project README for a list of global inputs - [How to run](../../../README.md#how-to-run)
 All network environmental variables can be found 'tests/cnf/core/network/internal/netconfig/config.go'
@@ -91,6 +93,13 @@ All network environmental variables can be found 'tests/cnf/core/network/interna
 # export ECO_CNF_CORE_NET_SWITCH_USER="username"
 # export ECO_CNF_CORE_NET_SWITCH_PASS='password'
 # make run-tests
+```
+
+The SR-IOV suite runs the LACP cases. The other cases under `sriov/tests` stay in the tree and are left out of this run. Pass `-tags legacy` to compile them:
+
+```
+# export ECO_TEST_FEATURES=sriov
+# scripts/test-runner.sh -tags legacy
 ```
 
 ### Running Metallb Test Suites

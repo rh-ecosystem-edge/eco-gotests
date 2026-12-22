@@ -21,6 +21,7 @@ import (
 	aiv1beta1 "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/assisted/api/v1beta1"
 	hivev1 "github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/hive/api/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -155,6 +156,38 @@ type ResourceRef struct {
 	Kind string `json:"kind"`
 }
 
+// ExtraManifestReference is a reference to a ConfigMap containing extra manifests to be applied to the cluster.
+// It allows the ConfigMap to reside either in the ClusterInstance's own namespace or in the shared
+// siteconfig-shared-resources namespace.
+type ExtraManifestReference struct {
+	// Name specifies the name of the ConfigMap.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	Name string `json:"name,omitempty"`
+
+	// Namespace specifies the namespace of the ConfigMap.
+	// When omitted, defaults to the namespace of the ClusterInstance.
+	// When specified, must be either the ClusterInstance's own namespace
+	// or the siteconfig-shared-resources namespace.
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+}
+
+// HostNetworkAttachmentTemplate defines a template for rendering a HostNetworkAttachment CR.
+// It wraps the BMO HostNetworkAttachmentSpec and adds a name for rendering purposes.
+type HostNetworkAttachmentTemplate struct {
+	// Name is the unique identifier for this network attachment configuration within the cluster namespace.
+	// This will be used as metadata.name when rendering the HostNetworkAttachment CR.
+	// +required
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	Name string `json:"name"`
+
+	// Spec contains the HostNetworkAttachment specification from baremetal-operator.
+	// +required
+	Spec bmh_v1alpha1.HostNetworkAttachmentSpec `json:"spec"`
+}
+
 // NodeSpec defines the desired configuration for a single node (host) in
 // a ClusterInstance, including bare-metal host details, network settings,
 // and node-level template overrides.
@@ -194,6 +227,16 @@ type NodeSpec struct {
 	// +optional
 	NodeNetwork *aiv1beta1.NMStateConfigSpec `json:"nodeNetwork,omitempty"`
 
+	// TemplateData holds arbitrary JSON parameters for custom node-level installation templates.
+	// Use templateVar and hasTemplateVar to access values. Default templates ignore this field.
+	// Parameters are independent of NodeNetwork and follow the existing node update restrictions.
+	// Schemaless with an explicit object type preserves arbitrary values, including null entries.
+	// +kubebuilder:validation:Schemaless
+	// +kubebuilder:validation:Type=object
+	// +kubebuilder:validation:XPreserveUnknownFields
+	// +optional
+	TemplateData map[string]apiextensionsv1.JSON `json:"templateData,omitempty"`
+
 	// NodeLabels allows the specification of custom roles for your nodes in your managed clusters.
 	// These are additional roles that are not used by any OpenShift Container Platform components, only by the user.
 	// When you add a custom role, it can be associated with a custom machine config pool that references a specific
@@ -202,6 +245,12 @@ type NodeSpec struct {
 	// need for additional reboots after the installation is complete.
 	// +optional
 	NodeLabels map[string]string `json:"nodeLabels,omitempty"`
+
+	// NetworkInterfaces defines network interfaces and their host network attachments using BMO's NetworkInterface type.
+	// Exactly one of name or macAddress must be set. The namespace of a SiteConfig-managed host network attachment
+	// defaults to the ClusterInstance's clusterName; external references must specify a namespace.
+	// +optional
+	NetworkInterfaces []bmh_v1alpha1.NetworkInterface `json:"networkInterfaces,omitempty"`
 
 	// Hostname is the desired hostname for the host
 	// +required
@@ -470,9 +519,9 @@ type ClusterInstanceSpec struct {
 	// +optional
 	Proxy *aiv1beta1.Proxy `json:"proxy,omitempty"`
 
-	// ExtraManifestsRefs is list of config map references containing additional manifests to be applied to the cluster.
+	// ExtraManifestsRefs is a list of ConfigMap references containing additional manifests to apply.
 	// +optional
-	ExtraManifestsRefs []corev1.LocalObjectReference `json:"extraManifestsRefs,omitempty"`
+	ExtraManifestsRefs []ExtraManifestReference `json:"extraManifestsRefs,omitempty"`
 
 	// suppressedManifests is a list of Kubernetes resource Kinds to exclude
 	// from rendering. Manifests whose rendered Kind matches an entry in this
@@ -531,6 +580,12 @@ type ClusterInstanceSpec struct {
 	// applicable to the Assisted Installer flow.
 	// +optional
 	CaBundleRef *corev1.LocalObjectReference `json:"caBundleRef,omitempty"`
+
+	// HostNetworkAttachmentTemplates is a list of network attachment templates that must be rendered for the cluster.
+	// These are referenced by BMH instances to define which network attachment must be associated
+	// to each network interface.
+	// +optional
+	HostNetworkAttachmentTemplates []HostNetworkAttachmentTemplate `json:"hostNetworkAttachmentTemplates,omitempty"`
 
 	// nodes is the list of nodes to provision for this cluster. The number
 	// and roles of nodes must be compatible with the selected clusterType.
@@ -731,8 +786,4 @@ type ClusterInstanceList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []ClusterInstance `json:"items"`
-}
-
-func init() {
-	SchemeBuilder.Register(&ClusterInstance{}, &ClusterInstanceList{})
 }

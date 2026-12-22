@@ -43,10 +43,26 @@ const (
 	LabelSriovIPv6 = "sriov-ipv6"
 	// LabelSriovIPvDual represents SR-IOV dual-stack connectivity tests that can be used for test cases selection.
 	LabelSriovIPvDual = "sriov-ipdual"
+	// LabelBondModeTestCases represents SR-IOV Bond CNI mode tests that can be used for test cases selection.
+	LabelBondModeTestCases = "bond-mode"
+	// LabelBondCNITestCases represents Bond CNI xmitHashPolicy tests that can be used for test cases selection.
+	LabelBondCNITestCases = "bond-cni"
+	// LabelOperatorConfigDefaultsTestCases represents SriovOperatorConfig default values tests
+	// that can be used for test cases selection.
+	LabelOperatorConfigDefaultsTestCases = "operatorconfig-defaults"
+	// LabelResourceVisibilityTestCases represents resource visibility tests that can be used for test cases selection.
+	LabelResourceVisibilityTestCases = "resourcevisibility"
+	// LabelWebhookInjector represents sriov webhook injector match conditions tests that can be used
+	// for test cases selection.
+	LabelWebhookInjector = "webhook-resource-injector"
+	// LabelMlxSecureBoot represents Mellanox secure boot tests that can be used for test cases selection.
+	LabelMlxSecureBoot = "mlxsecureboot"
 	// SCTPMachineConfigName is the MachineConfig that loads the SCTP kernel module on workers.
 	SCTPMachineConfigName = "load-sctp-module"
 	// SriovResourceNameExManagedTrue is the SR-IOV policy and network name for ExternallyManaged tests.
 	SriovResourceNameExManagedTrue = "extmanaged"
+	// OperatorResourceInjector is the default SR-IOV network resource injector daemonset.
+	OperatorResourceInjector = "network-resources-injector"
 
 	// Cluster IP family values returned by sriovocpenv.GetClusterIPFamily.
 

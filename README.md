@@ -3,15 +3,15 @@ Ecosystem QE Golang Test Automation
 # Eco-gotests
 
 ## Overview
-The [eco-gotests](https://github.com/openshift-kni/eco-gotests) is the downstream OCP telco/Ecosystem QE framework.
+The [eco-gotests](https://github.com/rh-ecosystem-edge/eco-gotests) is the downstream OCP telco/Ecosystem QE framework.
 The project is based on golang+[ginkgo](https://onsi.github.io/ginkgo) framework.
 
 ### Project requirements
-* golang v1.24.x
+* Go 1.27 or later. The repository prefers Go 1.27.4 as declared in [go.mod](go.mod).
 * ginkgo v2.x
 
 ## eco-gotests
-The  [eco-gotests](https://github.com/openshift-kni/eco-gotests) is designed to test a pre-installed OCP cluster which meets the following requirements:
+The  [eco-gotests](https://github.com/rh-ecosystem-edge/eco-gotests) is designed to test a pre-installed OCP cluster which meets the following requirements:
 
 ### Mandatory setup requirements:
 * OCP cluster installed with version >=4.13
@@ -27,7 +27,7 @@ The  [eco-gotests](https://github.com/openshift-kni/eco-gotests) is designed to 
 * Single Node Cluster (VM or BM)
 * Public cloud (AWS)
 
-**WARNING!**: Some test suites of the [eco-gotests](https://github.com/openshift-kni/eco-gotests) framework remove existing configuration such as
+**WARNING!**: Some test suites of the [eco-gotests](https://github.com/rh-ecosystem-edge/eco-gotests) framework remove existing configuration such as
 PtpConfig, SR-IOV, SriovFecClusterConfig configs .
 
 ### General environment variables
@@ -38,13 +38,13 @@ PtpConfig, SR-IOV, SriovFecClusterConfig configs .
 
 We use glog library for logging in the project. In order to enable verbose logging the following needs to be done:
 
-1. Make sure to import inittool in your go script, per this example:
+1. Import `inittools` in your Go file as shown below.
 
-<sup>
-    import (
-      . "github.com/openshift-kni/eco-gotests/tests/internal/inittools"
-    )
-</sup>
+   ```go
+   import (
+       . "github.com/rh-ecosystem-edge/eco-gotests/tests/internal/inittools"
+   )
+   ```
 
 2. Need to export the following SHELL variable:
 > export ECO_VERBOSE_LEVEL=100
@@ -53,15 +53,15 @@ We use glog library for logging in the project. In order to enable verbose loggi
 
   1. The value for the variable has to be >= 100.
   2. The variable can simply be exported in the shell where you run your automation.
-  3. The go file you work on has to be in a directory under github.com/openshift-kni/eco-gotests/tests/ directory for being able to import inittools.
-  4. Importing inittool also initializes the apiclient and it's available via "APIClient" variable.
+  3. To import `inittools`, place the Go file under `tests/` in the `github.com/rh-ecosystem-edge/eco-gotests` module.
+  4. Importing `inittools` also initializes the API client, which is available through `APIClient`.
 
 * Collect logs from cluster with reporter
 
 We use k8reporter library for collecting resource from cluster in case of test failure.
 In order to enable k8reporter the following needs to be done:
 
-1. Export DUMP_FAILED_TESTS and set it to true. Use example below
+1. Set `ECO_DUMP_FAILED_TESTS` to `true` as shown below.
 > export ECO_DUMP_FAILED_TESTS=true
 
 2. Specify absolute path for logs directory like it appears below. By default /tmp/reports directory is used.
@@ -70,8 +70,8 @@ In order to enable k8reporter the following needs to be done:
 * Generation XML reports
 
 We use reportxml library for generating compatible xml reports. 
-The reporter is enabled by default and stores reports under REPORTS_DUMP_DIR directory.
-In oder to disable reporterxml the following needs to be done:
+The reporter is enabled by default and stores reports under `ECO_REPORTS_DUMP_DIR` directory.
+To disable `reportxml`, set `ECO_ENABLE_REPORT` to `false`.
 > export ECO_ENABLE_REPORT=false
 
 
@@ -82,7 +82,7 @@ In oder to disable reporterxml the following needs to be done:
 The test-runner [script](scripts/test-runner.sh) is the recommended way for executing tests.
 
 Parameters for the script are controlled by the following environment variables:
-- `ECO_TEST_FEATURES`: list of features to be tested ("all" will include all tests). All subdirectories under tests that match a feature will be included (internal directories are excluded) - _required_
+- `ECO_TEST_FEATURES`: list of features to be tested ("all" will include all tests). Each feature can be a directory name or a slash-separated path, such as `ran/gitopsztp`; matching subdirectories under tests are included (internal directories are excluded) - _required_
 - `ECO_TEST_LABELS`: ginkgo query passed to the label-filter option for including/excluding tests - _optional_ 
 - `ECO_VERBOSE_SCRIPT`: prints verbose script information when executing the script - _optional_
 - `ECO_TEST_VERBOSE`: executes ginkgo with verbose test output - _optional_
@@ -100,21 +100,48 @@ Executing eco-gotests test-runner script
 scripts/test-runner.sh
 ginkgo -timeout=24h --keep-going --require-suite -r --label-filter="platform-selection || image-service-statefulset" ./tests/assisted/ztp ./tests/hw-accel/kmm
 ```
+### Sandbox validation
+
+Install Bash, jq, GNU Coreutils, and the exact Go toolchain declared in
+[go.mod](go.mod). From the repository root, run the shared unit test smoke
+check or pass the local directories of affected Go packages:
+
+```bash
+make fullsend-agent-validation
+bash scripts/fullsend-agent-validation.sh ./tests/internal/klogfilter ./tests/internal/reporter
+```
+
+Select package directories inside the checkout whose tests run without a
+cluster or hardware. Each argument must be a direct, repository-relative
+directory path beginning with `./`. The validator checks formatting, runs
+vet and unit tests, and reports which packages completed zero tests. It
+fails if no tests complete across the selection or if any check fails.
+Run its own regression tests with
+`bash scripts/fullsend-agent-validation-test.sh`.
+
+The Fullsend agents use the repository code image built from
+[.fullsend/Containerfile](.fullsend/Containerfile). The `code`, `fix`, and
+`review` agents are pinned to it in [.fullsend/config.yaml](.fullsend/config.yaml),
+so all three run with Go 1.27.4, `gofmt`, and golangci-lint 2.15.0 on
+`/usr/local/bin`. Review agents can therefore run compile-only checks with the
+repository toolchain; the review checkout is the base branch, so check a PR
+head from a separate worktree or rely on the PR's build check when available.
+
 # eco-gotests - How to contribute
 
 The project uses a development method - forking workflow
 ### The following is a step-by-step example of forking workflow:
 1) A developer [forks](https://docs.gitlab.com/ee/user/project/repository/forking_workflow.html#creating-a-fork)
-   the [eco-gotests](https://github.com/openshift-kni/eco-gotests) project
+   the [eco-gotests](https://github.com/rh-ecosystem-edge/eco-gotests) project
 2) A new local feature branch is created
 3) A developer makes changes on the new branch.
 4) New commits are created for the changes.
 5) The branch gets pushed to developer's own server-side copy.
 6) Changes are tested.
 7) A developer opens a pull request(`PR`) from the new branch to
-   the [eco-gotests](https://github.com/openshift-kni/eco-gotests).
+   the [eco-gotests](https://github.com/rh-ecosystem-edge/eco-gotests).
 8) The pull request gets approved from at least 2 reviewers for merge and is merged into
-   the [eco-gotests](https://github.com/openshift-kni/eco-gotests) .
+   the [eco-gotests](https://github.com/rh-ecosystem-edge/eco-gotests) .
 
 # Team Documentation
 | Name             | README                                     |
@@ -153,7 +180,7 @@ The project uses a development method - forking workflow
     │   │   └── compute                    # compute test suites folder
     │   ├── external                       # external test cases from partners
     │   └── system                         # system group test folder
-    └── vendors                            # Dependencies folder 
+    └── vendor                             # Dependencies folder
 ### Code conventions
 #### Lint
 Push requested are tested in a pipeline with golangci-lint. It is advised to add [Golangci-lint integration](https://golangci-lint.run/usage/integrations/) to your development editor. It's recommended to run `make lint` before uploading a PR.

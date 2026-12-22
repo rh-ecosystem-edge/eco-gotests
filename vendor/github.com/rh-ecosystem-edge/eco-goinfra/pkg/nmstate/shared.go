@@ -83,7 +83,13 @@ type Vf struct {
 // Bridge provides struct for the NMState Interface Ethernet Bridge state object
 // containing interface Bridge information.
 type Bridge struct {
-	Port []map[string]string `yaml:"port,omitempty"`
+	Port []BridgePort `yaml:"port,omitempty"`
+}
+
+// BridgePort is a bridge port entry; OvsDB holds nested ovs-db from NNS currentState.
+type BridgePort struct {
+	Name  string      `yaml:"name,omitempty"`
+	OvsDB interface{} `yaml:"ovs-db,omitempty"`
 }
 
 // LinkAggregation provides struct for the NMState Interface Ethernet LinkAggregation state object

@@ -19,6 +19,7 @@ package v1
 import (
 	"time"
 
+	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	corev1 "k8s.io/api/core/v1"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -426,7 +427,7 @@ type CephxKeyRotationPolicy string
 // A CephX key type represents a cipher type for CephX keys.
 // Supported values: aes, aes256k.
 // +kubebuilder:validation:MinLength=3
-// +kubebuilder:validation:MaxLength=7
+// +kubebuilder:validation:MaxLength=8
 type CephxKeyType string
 
 const (
@@ -436,6 +437,7 @@ const (
 	CephxKeyTypeUndefined CephxKeyType = ""
 	CephxKeyTypeAes       CephxKeyType = "aes"
 	CephxKeyTypeAes256k   CephxKeyType = "aes256k"
+	CephxKeyTypeMultiple  CephxKeyType = "Multiple" // used for output only
 )
 
 // ObjectStoreSecuritySpec is spec to define security features like encryption
@@ -572,6 +574,12 @@ type DashboardSpec struct {
 	// SSL determines whether SSL should be used
 	// +optional
 	SSL bool `json:"ssl,omitempty"`
+	// SSLCertificateRef references a Kubernetes secret of type kubernetes.io/tls in the CephCluster namespace. If set, Rook will configure the dashboard with this certificate instead of creating a self-signed certificate.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +optional
+	SSLCertificateRef string `json:"sslCertificateRef,omitempty"`
 	// Endpoint for the Prometheus host
 	// +optional
 	PrometheusEndpoint string `json:"prometheusEndpoint,omitempty"`
@@ -581,6 +589,7 @@ type DashboardSpec struct {
 }
 
 // MonitoringSpec represents the settings for Prometheus based Ceph monitoring
+// +kubebuilder:validation:XValidation:message="scrapeTimeoutSeconds must not be greater than interval, which defaults to 10s",rule="!has(self.scrapeTimeoutSeconds) || (has(self.interval) ? duration(self.interval).getSeconds() : 10) >= self.scrapeTimeoutSeconds"
 type MonitoringSpec struct {
 	// Enabled determines whether to create the prometheus rules for the ceph cluster. If true, the prometheus
 	// types must exist or the creation will fail. Default is false.
@@ -613,9 +622,81 @@ type MonitoringSpec struct {
 	// +optional
 	Interval *metav1.Duration `json:"interval,omitempty"`
 
+	// ScrapeTimeoutSeconds determines the timeout of a prometheus scrape, in seconds. It must
+	// not be greater than the scrape interval, which defaults to 10s when unset. Defaults to the
+	// Prometheus global scrape timeout when unset.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	ScrapeTimeoutSeconds int64 `json:"scrapeTimeoutSeconds,omitempty"`
+
+	// Relabelings are target relabeling rules for the mgr and Ceph exporter ServiceMonitors.
+	// They are appended after Rook's own relabeling rules, so they can override labels that
+	// Rook sets, such as the cluster label. When relabeling cluster, keep the value unique per
+	// CephCluster if several CephClusters share a Prometheus or its alert rules, for example by
+	// including the namespace, because Rook's alert rules use cluster to tell CephClusters apart.
+	// prometheus-operator ignores a ServiceMonitor that carries a rule it rejects, so one invalid
+	// rule stops the scraping of both ServiceMonitors.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=100
+	// +listType=atomic
+	// +optional
+	Relabelings []monitoringv1.RelabelConfig `json:"relabelings,omitempty"`
+
+	// MetricRelabelings are metric relabeling rules applied to the samples scraped by the mgr
+	// and Ceph exporter ServiceMonitors. As with Relabelings, one invalid rule stops the
+	// scraping of both ServiceMonitors.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=100
+	// +listType=atomic
+	// +optional
+	MetricRelabelings []monitoringv1.RelabelConfig `json:"metricRelabelings,omitempty"`
+
+	// ScrapeClass is the scrape class of the mgr and Ceph exporter ServiceMonitors. It must
+	// name a scrape class defined on every Prometheus resource that selects the ServiceMonitors;
+	// a Prometheus that does not define it ignores them. A scrape class's own relabeling rules
+	// run before Rook's, so they cannot change the cluster label. When unset, the Prometheus
+	// resource's default scrape class applies, if it defines one.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	ScrapeClass string `json:"scrapeClass,omitempty"`
+
+	// MetricsTLS configures native HTTPS for the MGR Prometheus metrics endpoint.
+	// Requires Ceph with prometheus module TLS support: https://github.com/ceph/ceph/pull/70989
+	// Rook mounts a Kubernetes TLS Secret into the mgr pod and configures the module.
+	// +optional
+	MetricsTLS MetricsTLSSpec `json:"metricsTLS,omitzero"`
+
 	// Ceph exporter configuration
 	// +optional
 	Exporter *CephExporterSpec `json:"exporter,omitempty"`
+}
+
+// MetricsTLSSpec defines TLS for the MGR Prometheus metrics endpoint.
+// The presence of metricsTLS enables TLS.
+type MetricsTLSSpec struct {
+	// SecretName is the Kubernetes Secret containing tls.crt and tls.key for the
+	// mgr HTTPS listener.
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	SecretName string `json:"secretName,omitempty"`
+
+	// CA is an optional trust anchor for the ServiceMonitor tlsConfig.ca.
+	// Omit when the server cert contains a public CA.
+	// +optional
+	CA MetricsTLSCASpec `json:"ca,omitzero"`
+}
+
+// MetricsTLSCASpec selects a CA bundle from a Secret or ConfigMap.
+// Exactly one of secret or configMap must be set.
+// +kubebuilder:validation:MinProperties=1
+// +kubebuilder:validation:MaxProperties=1
+type MetricsTLSCASpec struct {
+	// +optional
+	Secret *v1.SecretKeySelector `json:"secret,omitempty"`
+	// +optional
+	ConfigMap *v1.ConfigMapKeySelector `json:"configMap,omitempty"`
 }
 
 type CephExporterSpec struct {
@@ -855,6 +936,7 @@ type CephxStatus struct {
 
 	// KeyType identifies the CephX key type for the current generation's keys, if known.
 	// If unknown, the value will be empty.
+	// If multiple types are found, "Multiple" is shown; this is generally an error.
 	// +optional
 	KeyType CephxKeyType `json:"keyType,omitempty"`
 }
@@ -878,6 +960,19 @@ type LocalCephxStatus struct {
 
 // ClusterCephxStatus defines the cephx key rotation status of various daemons on the cephCluster resource
 type ClusterCephxStatus struct {
+	// AllowedCiphers reports the CephX ciphers that Ceph is configured to support.
+	// Output type is a string rather than CephxKeyType so that Rook can output Ceph's reported
+	// support even when the reported type is unknown to Rook.
+	// An empty value means the allowed ciphers are unknown, likely a Ceph cluster that does not
+	// support the AES256K cipher/type.
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=32
+	// +kubebuilder:validation:MinItems=0
+	// +kubebuilder:validation:MaxItems=8
+	// +listType=set
+	// +optional
+	AllowedCiphers []string `json:"allowedCiphers,omitempty"`
+
 	// Admin shows the CephX key status for the client.admin key
 	Admin CephxStatus `json:"admin,omitempty"`
 	// Mon represents the CephX key status of the Monitor daemons
@@ -1181,6 +1276,10 @@ type MirrorHealthCheckSpec struct {
 type CephBlockPoolStatus struct {
 	// +optional
 	Phase ConditionType `json:"phase,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=500
+	Message string `json:"message,omitempty"`
 	// +optional
 	Cephx PeerTokenCephxStatus `json:"cephx,omitempty"`
 	// +optional
@@ -1497,6 +1596,14 @@ type ErasureCodedSpec struct {
 	// +optional
 	Algorithm string `json:"algorithm,omitempty"`
 
+	// The erasure code technique. isa supports reed_sol_van and cauchy; jerasure supports the rest.
+	// If absent, the technique of the cluster's default erasure code profile is used.
+	// Ceph can't change the technique of an existing pool, so choose it when you create the pool.
+	// Changing it later leaves the pool as it is, and Rook reports an error until it's changed back.
+	// +kubebuilder:validation:Enum=reed_sol_van;cauchy;reed_sol_r6_op;cauchy_orig;cauchy_good;liberation;blaum_roth;liber8tion
+	// +optional
+	Technique string `json:"technique,omitempty"`
+
 	// Erasure code stripe size in bytes. Ceph default is 4096 bytes (4 KiB).
 	// Value must be a multiple of 4096 (4Ki).
 	// +kubebuilder:validation:Enum={"4Ki","16Ki","64Ki","256Ki","1Mi"}
@@ -1546,7 +1653,16 @@ type CephFilesystemList struct {
 }
 
 // FilesystemSpec represents the spec of a file system
+// +kubebuilder:validation:XValidation:message="name is immutable",rule="has(self.name) == has(oldSelf.name) && (!has(self.name) || self.name == oldSelf.name)"
 type FilesystemSpec struct {
+	// The desired name of the filesystem in Ceph if different from the CephFilesystem CR name.
+	// The MDS daemons and generated pool names are still named after the CephFilesystem CR.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*$`
+	// +optional
+	Name string `json:"name,omitempty"`
+
 	// The metadata pool settings
 	// +nullable
 	MetadataPool NamedPoolSpec `json:"metadataPool"`
@@ -1623,6 +1739,9 @@ type MetadataServerSpec struct {
 	// +optional
 	LivenessProbe *ProbeSpec `json:"livenessProbe,omitempty"`
 
+	// StartupProbe configures a startup probe for the MDS daemons, which have none by default. If
+	// StartupProbe.Probe is set, Rook adds a startup probe that runs the MDS liveness check with the
+	// timing and thresholds given there.
 	// +optional
 	StartupProbe *ProbeSpec `json:"startupProbe,omitempty"`
 
@@ -1680,6 +1799,10 @@ type SnapshotScheduleRetentionSpec struct {
 type CephFilesystemStatus struct {
 	// +optional
 	Phase ConditionType `json:"phase,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=500
+	Message string `json:"message,omitempty"`
 	// +optional
 	SnapshotScheduleStatus *FilesystemSnapshotScheduleStatusSpec `json:"snapshotScheduleStatus,omitempty"`
 	// Use only info and put mirroringStatus in it?
@@ -1953,7 +2076,7 @@ type ObjectSharedPoolsSpec struct {
 	// +optional
 	DataPoolName string `json:"dataPoolName,omitempty"`
 
-	// Whether the RADOS namespaces should be preserved on deletion of the object store
+	// NOT IMPLEMENTED: This setting has no effect. See https://github.com/rook/rook/issues/13921.
 	// +optional
 	PreserveRadosNamespaceDataOnDelete bool `json:"preserveRadosNamespaceDataOnDelete"`
 
@@ -2003,7 +2126,7 @@ type PoolPlacementSpec struct {
 	// StorageClasses can be selected by user to override dataPoolName during object creation.
 	// Each placement has default STANDARD StorageClass pointing to dataPoolName.
 	// This list allows defining additional StorageClasses on top of default STANDARD storage class.
-	// +kubebuilder:validation:MaxItems=10
+	// +kubebuilder:validation:MaxItems=32
 	// +optional
 	StorageClasses []PlacementStorageClassSpec `json:"storageClasses,omitempty"`
 }
@@ -2012,7 +2135,7 @@ type PlacementStorageClassSpec struct {
 	// Name is the StorageClass name. Ceph allows arbitrary name for StorageClasses,
 	// however most clients/libs insist on AWS names so it is recommended to use
 	// one of the valid x-amz-storage-class values for better compatibility:
-	// REDUCED_REDUNDANCY | STANDARD_IA | ONEZONE_IA | INTELLIGENT_TIERING | GLACIER | DEEP_ARCHIVE | OUTPOSTS | GLACIER_IR | SNOW | EXPRESS_ONEZONE
+	// REDUCED_REDUNDANCY | STANDARD_IA | ONEZONE_IA | INTELLIGENT_TIERING | GLACIER | DEEP_ARCHIVE | OUTPOSTS | GLACIER_IR | SNOW | EXPRESS_ONEZONE | FSX_OPENZFS | FSX_ONTAP | AWS_BACKUP_WARM | AWS_BACKUP_LOW_COST_WARM
 	// See AWS docs: https://aws.amazon.com/de/s3/storage-classes/
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinLength=1
@@ -2145,6 +2268,8 @@ type GatewaySpec struct {
 	// The root directory for each additional volume mount is `/var/rgw`.
 	// Example: for an additional mount at subPath `ldap`, mounted from a secret that has key
 	// `bindpass.secret`, the file would reside at `/var/rgw/ldap/bindpass.secret`.
+	// Anyone who can edit this field can mount any host path, or any Secret in the namespace, into
+	// the RGW pod.
 	AdditionalVolumeMounts AdditionalVolumeMounts `json:"additionalVolumeMounts,omitempty"`
 
 	// RgwConfig sets Ceph RGW config values for the gateway clients that serve this object store.
@@ -2283,7 +2408,7 @@ type KeystoneSpec struct {
 	// +optional
 	// +nullable
 	TokenCacheSize *int `json:"tokenCacheSize,omitempty"`
-	// The number of seconds between token revocation checks.
+	// NOT IMPLEMENTED: This setting has no effect.
 	// +optional
 	// +nullable
 	RevocationInterval *int `json:"revocationInterval,omitempty"`
@@ -2314,6 +2439,8 @@ type ObjectStoreStatus struct {
 	// +optional
 	Phase ConditionType `json:"phase,omitempty"`
 	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=500
 	Message string `json:"message,omitempty"`
 	// +optional
 	Endpoints ObjectEndpoints `json:"endpoints"`
@@ -2427,6 +2554,7 @@ type CephObjectStoreUserList struct {
 }
 
 // ObjectStoreUserSpec represents the spec of a CephObjectStoreUser
+// +kubebuilder:validation:XValidation:message="defaultStorageClass requires defaultPlacement",rule="!has(self.defaultStorageClass) || has(self.defaultPlacement)"
 type ObjectStoreUserSpec struct {
 	// The store the user will be created in
 	// +optional
@@ -2460,7 +2588,85 @@ type ObjectStoreUserSpec struct {
 	// +optional
 	// +kubebuilder:validation:XValidation:message="accountRef is immutable",rule="self == oldSelf"
 	AccountRef ObjectStoreUserAccountRef `json:"accountRef,omitzero"`
+	// DefaultPlacement sets the default pool placement target for buckets
+	// created by this user. It must name a placement target known to the
+	// zonegroup serving the referenced object store; RGW rejects unknown
+	// targets. If this field is absent the controller does not manage the
+	// user's placement: an existing value (set previously through this
+	// field, or outside of Rook) is left in place.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9._-]+$`
+	DefaultPlacement string `json:"defaultPlacement,omitempty"`
+	// DefaultStorageClass sets the default storage class for objects created
+	// by this user, within the placement set by DefaultPlacement (which must
+	// also be set). The storage class must exist on that placement target;
+	// RGW rejects unknown storage classes. If this field is absent the
+	// controller does not manage the user's storage class: an existing value
+	// is preserved, except when DefaultPlacement changes, which resets the
+	// storage class to the new target's default (STANDARD).
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9._-]+$`
+	DefaultStorageClass string `json:"defaultStorageClass,omitempty"`
+	// SecretTemplate defines labels and annotations to add to the Secret that
+	// holds this user's credentials, for example to opt the Secret in to a
+	// tool that copies Secrets into other namespaces. Anyone who can edit this
+	// CephObjectStoreUser can use it to hand the credentials to such a tool.
+	// The labels app, user, rook_cluster and rook_object_store, which Rook
+	// sets on this Secret, are reserved.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="!has(self.labels) || self.labels.all(k, !(k in ['app', 'user', 'rook_cluster', 'rook_object_store']))",message="label keys app, user, rook_cluster and rook_object_store are reserved by Rook"
+	SecretTemplate SecretTemplate `json:"secretTemplate,omitzero"`
 }
+
+// SecretTemplate defines labels and annotations to add to a Secret that Rook
+// generates. Keys that Rook acts on in any Secret are rejected here; a resource
+// that uses this type also reserves the labels it sets on its own Secret.
+// +kubebuilder:validation:MinProperties=1
+type SecretTemplate struct {
+	// Labels to add to the Secret. The key do_not_reconcile, and keys with a
+	// rook.io or *.rook.io prefix, are reserved.
+	// +optional
+	// +kubebuilder:validation:MinProperties=1
+	// +kubebuilder:validation:MaxProperties=32
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !format.qualifiedName().validate(k).hasValue())",message="label keys must be valid Kubernetes label keys"
+	// +kubebuilder:validation:XValidation:rule="self.all(k, k != 'do_not_reconcile')",message="label key do_not_reconcile is reserved by Rook"
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.matches('^([^/]*[.])?rook[.]io/'))",message="label keys with a rook.io prefix are reserved by Rook"
+	Labels map[string]LabelValue `json:"labels,omitempty"`
+	// Annotations to add to the Secret, at most 256 KiB in total. The key
+	// cephx-keyring, and keys with a rook.io or *.rook.io prefix, are reserved.
+	// +optional
+	// +kubebuilder:validation:MinProperties=1
+	// +kubebuilder:validation:MaxProperties=32
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !format.qualifiedName().validate(k.lowerAscii()).hasValue())",message="annotation keys must be valid Kubernetes annotation keys"
+	// +kubebuilder:validation:XValidation:rule="self.all(k, k != 'cephx-keyring')",message="annotation key cephx-keyring is reserved by Rook"
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !k.matches('^([^/]*[.])?rook[.]io/'))",message="annotation keys with a rook.io prefix are reserved by Rook"
+	// +kubebuilder:validation:XValidation:rule="self.map(k, size(bytes(k)) + size(bytes(self[k]))).sum() <= 262144",message="annotations must total at most 256 KiB"
+	Annotations map[string]AnnotationValue `json:"annotations,omitempty"`
+}
+
+// IsZero reports whether the template sets no labels and no annotations, so
+// that an empty template is omitted when a CephObjectStoreUser is serialized.
+func (t SecretTemplate) IsZero() bool {
+	return len(t.Labels) == 0 && len(t.Annotations) == 0
+}
+
+// LabelValue is a Kubernetes label value: at most 63 characters, empty or
+// alphanumeric at both ends, with '-', '_' and '.' allowed in between.
+// +kubebuilder:validation:MaxLength=63
+// +kubebuilder:validation:Pattern=`^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$`
+type LabelValue string
+
+// AnnotationValue is a Kubernetes annotation value of at most 256 KiB. Its
+// length is also capped at 262144 characters, the most a 256 KiB value can
+// hold, because the API server needs that bound to accept the CEL rules that
+// check a template's annotations.
+// +kubebuilder:validation:MaxLength=262144
+// +kubebuilder:validation:XValidation:rule="size(bytes(self)) <= 262144",message="annotation values must be at most 256 KiB"
+type AnnotationValue string
 
 // ObjectStoreUserAccountRef is a reference to a CephObjectStoreAccount
 type ObjectStoreUserAccountRef struct {
@@ -2884,7 +3090,6 @@ type CephBucketNotificationList struct {
 
 // BucketNotificationEvent represents the event type of the bucket notification
 // See: https://docs.ceph.com/en/latest/radosgw/s3-notification-compatibility/#event-types
-// +kubebuilder:validation:Enum="s3:ObjectCreated:*";"s3:ObjectCreated:Put";"s3:ObjectCreated:Post";"s3:ObjectCreated:Copy";"s3:ObjectCreated:CompleteMultipartUpload";"s3:ObjectRemoved:*";"s3:ObjectRemoved:Delete";"s3:ObjectRemoved:DeleteMarkerCreated";"s3:ObjectLifecycle:Expiration:Current";"s3:ObjectLifecycle:Expiration:NonCurrent";"s3:ObjectLifecycle:Expiration:DeleteMarker";"s3:ObjectLifecycle:Expiration:AbortMultipartUpload";"s3:ObjectLifecycle:Transition:Current";"s3:ObjectLifecycle:Transition:NonCurrent";"s3:LifecycleExpiration:*";"s3:LifecycleExpiration:Delete";"s3:LifecycleExpiration:DeleteMarkerCreated";"s3:LifecycleTransition";"s3:ObjectSynced:*";"s3:ObjectSynced:Create";"s3:ObjectSynced:Delete";"s3:ObjectSynced:DeletionMarkerCreated";"s3:Replication:*";"s3:Replication:Create";"s3:Replication:Delete";"s3:Replication:DeletionMarkerCreated";"s3:ObjectRestore:*";"s3:ObjectRestore:Post";"s3:ObjectRestore:Completed";"s3:ObjectRestore:Delete"
 type BucketNotificationEvent string
 
 // BucketNotificationSpec represents the spec of a Bucket Notification
@@ -2892,7 +3097,13 @@ type BucketNotificationSpec struct {
 	// The name of the topic associated with this notification
 	// +kubebuilder:validation:MinLength=1
 	Topic string `json:"topic"`
-	// List of events that should trigger the notification
+	// List of events that should trigger the notification. The S3 API requires a
+	// non-empty list, so when this is unset or empty Rook sends s3:ObjectCreated:*
+	// and s3:ObjectRemoved:* itself rather than deferring to RGW; those are the same
+	// two families RGW uses as its own default. That fallback covers only those two
+	// families: to receive the lifecycle, replication or sync events RGW also
+	// supports, list them here explicitly. The values are not validated by the CRD,
+	// so one RGW does not recognize fails the notification at provisioning time.
 	// +optional
 	Events []BucketNotificationEvent `json:"events,omitempty"`
 	// Spec of notification filter
@@ -2923,10 +3134,10 @@ type NotificationFilterSpec struct {
 	// Filters based on the object's key
 	// +optional
 	KeyFilters []NotificationKeyFilterRule `json:"keyFilters,omitempty"`
-	// Filters based on the object's metadata
+	// NOT IMPLEMENTED: This setting has no effect. See https://github.com/rook/rook/issues/18360.
 	// +optional
 	MetadataFilters []NotificationFilterRule `json:"metadataFilters,omitempty"`
-	// Filters based on the object's tags
+	// NOT IMPLEMENTED: This setting has no effect. See https://github.com/rook/rook/issues/18360.
 	// +optional
 	TagFilters []NotificationFilterRule `json:"tagFilters,omitempty"`
 }
@@ -2940,6 +3151,10 @@ type RGWServiceSpec struct {
 	// The labels-related configuration to add/set on each rgw service.
 	// +optional
 	Labels Labels `json:"labels,omitempty"`
+	// The trafficDistribution to set on each rgw service.
+	// +kubebuilder:validation:Enum=PreferClose;PreferSameZone;PreferSameNode
+	// +optional
+	TrafficDistribution string `json:"trafficDistribution,omitempty"`
 }
 
 // +genclient
@@ -2985,6 +3200,81 @@ type ObjectStoreAccountSpec struct {
 	// and has default permissions across all account resources.
 	// +optional
 	RootUser *AccountRootUserSpec `json:"rootUser,omitempty"` //nolint:kubeapilinter // MinProperties cannot be applied to a struct pointer field
+	// Quotas sets the storage quotas and resource limits for the account.
+	// Accounts have several default limits. When unspecified, default limits apply.
+	// It is recommended to set all quotas for each account.
+	// +optional
+	Quotas AccountQuotaSpec `json:"quotas,omitzero"`
+}
+
+// AccountQuotaSpec configures the storage quotas and resource limits for an RGW account.
+// +kubebuilder:validation:MinProperties=1
+type AccountQuotaSpec struct {
+	// MaxSize is the account-wide storage quota, limiting the total size of all objects across all
+	// buckets owned by the account.
+	// Values:
+	//  - `-1`: Unlimited data allowed
+	//  - `0`: No data allowed
+	//  - Positive value `N`: Maximum of N units of data allowed
+	// Default: `-1`.
+	// Example: `100Gi` = Maximum 100 gibibytes of data allowed.
+	// +optional
+	MaxSize *resource.Quantity `json:"maxSize,omitempty"`
+	// MaxObjects is the account-wide object quota, limiting the total number of objects across all
+	// buckets owned by the account.
+	// Values:
+	//  - `-1`: Unlimited objects allowed
+	//  - `0`: No objects allowed
+	//  - Positive integer `N`: Maximum of N objects allowed
+	// Default: `-1`.
+	// +kubebuilder:validation:Minimum=-1
+	// +optional
+	MaxObjects *int64 `json:"maxObjects,omitempty"`
+	// MaxBuckets is the maximum number of buckets the account can own.
+	// Values:
+	//  - `-1`: Unlimited buckets allowed
+	//  - `0`: No buckets allowed
+	//  - Positive integer `N`: Maximum of N buckets allowed
+	// Default: `1000`.
+	// +kubebuilder:validation:Minimum=-1
+	// +optional
+	MaxBuckets *int64 `json:"maxBuckets,omitempty"`
+	// MaxUsers is the maximum number of users the account can own.
+	// Values:
+	//  - `-1`: Unlimited users allowed
+	//  - `0`: No users allowed
+	//  - Positive integer `N`: Maximum of N users allowed
+	// Default: `1000`.
+	// +kubebuilder:validation:Minimum=-1
+	// +optional
+	MaxUsers *int64 `json:"maxUsers,omitempty"`
+	// MaxRoles is the maximum number of IAM roles the account can own.
+	// Values:
+	//  - `-1`: Unlimited roles allowed
+	//  - `0`: No roles allowed
+	//  - Positive integer `N`: Maximum of N roles allowed
+	// Default: `1000`.
+	// +kubebuilder:validation:Minimum=-1
+	// +optional
+	MaxRoles *int64 `json:"maxRoles,omitempty"`
+	// MaxGroups is the maximum number of IAM groups the account can own.
+	// Values:
+	//  - `-1`: Unlimited groups allowed
+	//  - `0`: No groups allowed
+	//  - Positive integer `N`: Maximum of N groups allowed
+	// Default: `1000`.
+	// +kubebuilder:validation:Minimum=-1
+	// +optional
+	MaxGroups *int64 `json:"maxGroups,omitempty"`
+	// MaxAccessKeys is the maximum number of access keys each user in the account can have.
+	// Values:
+	//  - `-1`: Unlimited keys allowed
+	//  - `0`: No keys allowed
+	//  - Positive integer `N`: Maximum of N keys allowed per user
+	// Default: `4`.
+	// +kubebuilder:validation:Minimum=-1
+	// +optional
+	MaxAccessKeys *int64 `json:"maxAccessKeys,omitempty"`
 }
 
 // AccountRootUserSpec defines the configuration for the account root user
@@ -3009,6 +3299,7 @@ type ObjectStoreAccountStatus struct {
 	// AccountID associated with the RGW user account
 	// +kubebuilder:validation:MinLength=20
 	// +kubebuilder:validation:MaxLength=20
+	// +kubebuilder:validation:Pattern=`^RGW\d{17}$`
 	AccountID string `json:"accountID,omitempty"`
 	// RootAccountSecretName is the name of the Kubernetes secret containing the root user's access credentials
 	// +optional
@@ -3050,6 +3341,10 @@ type CephNFS struct {
 type NFSStatus struct {
 	Status `json:",inline"`
 	Cephx  LocalCephxStatus `json:"cephx,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=500
+	Message string `json:"message,omitempty"`
 }
 
 // CephNFSList represents a list Ceph NFSes
@@ -3139,7 +3434,8 @@ type GaneshaServerSpec struct {
 	Port int32 `json:"port,omitempty"`
 
 	// A liveness-probe to verify that Ganesha server has valid run-time state.
-	// If LivenessProbe.Disabled is false and LivenessProbe.Probe is nil uses default probe.
+	// Unless LivenessProbe.Disabled is true, the default probe is used, with the timing and
+	// thresholds of LivenessProbe.Probe applied to it.
 	// +optional
 	LivenessProbe *ProbeSpec `json:"livenessProbe,omitempty"`
 
@@ -3263,6 +3559,8 @@ type SSSDSidecar struct {
 	// AdditionalFiles defines any number of additional files that should be mounted into the SSSD
 	// sidecar with a directory root of `/etc/sssd/rook-additional/`.
 	// These files may be referenced by the sssd.conf config file.
+	// Anyone who can edit this field can mount any host path, or any Secret in the namespace, into
+	// the SSSD sidecar.
 	// +optional
 	AdditionalFiles AdditionalVolumeMounts `json:"additionalFiles,omitempty"`
 
@@ -3298,7 +3596,8 @@ type AdditionalVolumeMount struct {
 	// SubPath defines the sub-path (subdirectory) of the directory root where the volumeSource will
 	// be mounted. All files/keys in the volume source's volume will be mounted to the subdirectory.
 	// This is not the same as the Kubernetes `subPath` volume mount option.
-	// Each subPath definition must be unique and must not contain ':'.
+	// Each subPath definition must be unique and must not contain ':'. A subPath with a '..' path
+	// element is rejected.
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:Pattern=`^[^:]+$`
@@ -3485,7 +3784,7 @@ type DisruptionManagementSpec struct {
 	// +optional
 	OSDMaintenanceTimeout time.Duration `json:"osdMaintenanceTimeout,omitempty"`
 
-	// DEPRECATED: PGHealthCheckTimeout is no longer implemented
+	// NOT IMPLEMENTED: This setting has no effect.
 	// +optional
 	PGHealthCheckTimeout time.Duration `json:"pgHealthCheckTimeout,omitempty"`
 
@@ -3494,11 +3793,11 @@ type DisruptionManagementSpec struct {
 	// +optional
 	PGHealthyRegex string `json:"pgHealthyRegex,omitempty"`
 
-	// Deprecated. This enables management of machinedisruptionbudgets.
+	// NOT IMPLEMENTED: This setting has no effect.
 	// +optional
 	ManageMachineDisruptionBudgets bool `json:"manageMachineDisruptionBudgets,omitempty"`
 
-	// Deprecated. Namespace to look for MDBs by the machineDisruptionBudgetController
+	// NOT IMPLEMENTED: This setting has no effect.
 	// +optional
 	MachineDisruptionBudgetNamespace string `json:"machineDisruptionBudgetNamespace,omitempty"`
 }
@@ -3829,6 +4128,19 @@ type StorageScopeSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	OSDMaxUpdatesInParallel uint32 `json:"osdMaxUpdatesInParallel,omitempty"`
+	// The CRUSH bucket type (e.g. "host" or "rack") that OSDs updated in parallel must share.
+	// Ceph may report OSDs outside the failure domain of the OSD being updated as ok-to-stop;
+	// setting this restricts each batch of updates to OSDs within a single bucket of this type.
+	// If an OSD has no bucket of this type above it in the CRUSH tree, it is updated on its own.
+	// If unset, the minimum failure domain of the pools defined by CephBlockPools, CephFilesystems
+	// and CephObjectStores is used, which is also the failure domain that the OSD PDBs allow to be
+	// disrupted, with "osd" counted as "host"; OSDs not in a single bucket of that type are then
+	// only updated with the OSDs on their host.
+	// Set it to "root" to only restrict each batch to a single CRUSH root.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +optional
+	OSDUpdateFailureDomain string `json:"osdUpdateFailureDomain,omitempty"`
 }
 
 // Migration handles the OSD migration
@@ -3896,7 +4208,7 @@ type Selection struct {
 	// +nullable
 	// +optional
 	Devices []Device `json:"devices,omitempty"`
-	// PersistentVolumeClaims to use as storage
+	// NOT IMPLEMENTED: This setting has no effect. Use storageClassDeviceSets[].volumeClaimTemplates to back OSDs with PVCs.
 	// +optional
 	VolumeClaimTemplates []VolumeClaimTemplate `json:"volumeClaimTemplates,omitempty"`
 }
@@ -3932,8 +4244,12 @@ type ProbeSpec struct {
 	// Disabled determines whether probe is disable or not
 	// +optional
 	Disabled bool `json:"disabled,omitempty"`
-	// Probe describes a health check to be performed against a container to determine whether it is
-	// alive or ready to receive traffic.
+	// Probe overrides the timing and thresholds of the probe Rook configures for the daemon. Only
+	// initialDelaySeconds, periodSeconds, timeoutSeconds, successThreshold, failureThreshold and
+	// terminationGracePeriodSeconds are used, subject to Kubernetes' rules for each probe type. The
+	// check itself is always the one Rook generates for the daemon, and any exec, httpGet, tcpSocket
+	// or grpc handler set here is ignored. If Rook has no check to run for this probe, these
+	// settings are ignored.
 	// +optional
 	Probe *v1.Probe `json:"probe,omitempty"`
 }
@@ -3961,7 +4277,7 @@ type StorageClassDeviceSet struct {
 	// +nullable
 	// +optional
 	PreparePlacement *Placement `json:"preparePlacement,omitempty"` // Placement constraints for the device preparation
-	// Provider-specific device configuration
+	// NOT IMPLEMENTED: This setting has no effect.
 	// +kubebuilder:pruning:PreserveUnknownFields
 	// +nullable
 	// +optional
@@ -4083,6 +4399,10 @@ type CephFilesystemSubVolumeGroupStatus struct {
 	// +optional
 	Phase ConditionType `json:"phase,omitempty"`
 	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=500
+	Message string `json:"message,omitempty"`
+	// +optional
 	// +nullable
 	Info map[string]string `json:"info,omitempty"`
 	// ObservedGeneration is the latest generation observed by the controller.
@@ -4172,6 +4492,10 @@ type CephBlockPoolRadosNamespaceSpec struct {
 type CephBlockPoolRadosNamespaceStatus struct {
 	// +optional
 	Phase ConditionType `json:"phase,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=500
+	Message string `json:"message,omitempty"`
 	// +optional
 	// +nullable
 	Info map[string]string `json:"info,omitempty"`
@@ -4291,6 +4615,10 @@ type CephNVMeOFGateway struct {
 type NVMeOFGatewayStatus struct {
 	Status `json:",inline"`
 	Cephx  LocalCephxStatus `json:"cephx,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=500
+	Message string `json:"message,omitempty"`
 }
 
 // CephNVMeOFGatewayList represents a list of Ceph NVMe-oF Gateways
@@ -4355,12 +4683,21 @@ type NVMeOFGatewaySpec struct {
 	// +optional
 	HostNetwork *bool `json:"hostNetwork,omitempty"`
 
+	// InterruptMode controls whether SPDK runs in interrupt mode (true) or poll mode (false).
+	// In interrupt mode, SPDK reactors only consume CPU when processing I/O, dramatically
+	// reducing idle CPU usage. In poll mode, reactors spin at 100% CPU per core for lowest
+	// latency under heavy I/O workloads.
+	// If not set, defaults to true (interrupt mode).
+	// +optional
+	InterruptMode *bool `json:"interruptMode,omitempty"`
+
 	// Ports configuration for the NVMe-oF gateway
 	// +optional
 	Ports *NVMeOFGatewayPorts `json:"ports,omitempty"`
 
 	// A liveness-probe to verify that gateway has valid run-time state.
-	// If LivenessProbe.Disabled is false and LivenessProbe.Probe is nil uses default probe.
+	// If LivenessProbe is set and LivenessProbe.Disabled is false, the default probe is used, with
+	// the timing and thresholds of LivenessProbe.Probe applied to it.
 	// +optional
 	LivenessProbe *ProbeSpec `json:"livenessProbe,omitempty"`
 }
