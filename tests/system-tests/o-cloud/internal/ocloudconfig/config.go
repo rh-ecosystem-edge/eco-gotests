@@ -151,6 +151,8 @@ type OCloudConfig struct {
 	// O2IMSBaseURL is the base URL for the O2IMS API.
 	O2IMSBaseURL string `yaml:"o2ims_base_url" envconfig:"ECO_OCLOUD_O2IMS_BASE_URL"`
 
+	// ScaleDrainNamespace selects the optional namespace containing disposable drain probes.
+	ScaleDrainNamespace string `yaml:"scale_drain_namespace" envconfig:"ECO_OCLOUD_SCALE_DRAIN_NAMESPACE"`
 	// ScalePRName is the existing ProvisioningRequest to use for scale-in/out tests.
 	ScalePRName string `yaml:"scale_pr_name" envconfig:"ECO_OCLOUD_SCALE_PR_NAME"`
 	// ScaleSpokeKubeconfig is the kubeconfig path for the spoke used in scale-in/out tests.

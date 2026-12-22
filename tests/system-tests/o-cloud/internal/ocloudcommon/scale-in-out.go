@@ -3,7 +3,9 @@ package ocloudcommon
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -31,6 +33,7 @@ const (
 type scaleRequestedNode struct {
 	hostname string
 	role     string
+	group    string
 }
 
 // VerifyScaleOneWorker removes one discovered worker and verifies it is restored.
@@ -47,7 +50,7 @@ func verifyScaleWorkers(ctx SpecContext, workersToRemove int) {
 	validateScaleConfiguration()
 
 	timeout := scaleOperationTimeout()
-	originalTemplateParameters, templateParameters := loadScalePRTemplateParameters()
+	baseline, templateParameters := loadScalePRTemplateParameters()
 
 	requestedNodes, err := parseScaleRequestedNodes(templateParameters)
 	if err != nil {
@@ -61,20 +64,49 @@ func verifyScaleWorkers(ctx SpecContext, workersToRemove int) {
 	originalHostnames := scaleRequestedHostnames(requestedNodes)
 	retainedHostnames := withoutHostnames(originalHostnames, selectedSet)
 
-	registerScaleRestore(originalTemplateParameters, originalHostnames, timeout)
+	inventory, err := readScaleInventory(baseline, originalHostnames)
+	Expect(err).NotTo(HaveOccurred(), "cannot establish baseline allocation ownership")
+
+	drain := prepareScaleDrain(ctx, selectedWorkers, inventory)
 
 	By(fmt.Sprintf("Scaling in worker nodes %v", selectedWorkers))
 
 	scaledParameters, err := removeScaleRequestedNodes(templateParameters, selectedSet)
 	Expect(err).NotTo(HaveOccurred(), "Failed to remove selected worker nodes from the ProvisioningRequest")
 
-	minimumGeneration, updatedAfter := updateScaleProvisioningRequest(OCloudConfig.ScalePRName, scaledParameters)
-	updatedPR := waitForScaleProvisioningRequest(ctx, OCloudConfig.ScalePRName, minimumGeneration, updatedAfter, timeout)
+	scaled := baseline.DeepCopy()
+	scaled.Spec.TemplateParameters.Raw, err = json.Marshal(scaledParameters)
+	Expect(err).NotTo(HaveOccurred())
+
+	// Submit the resourceVersion read during preflight. Refreshing it here could overwrite a concurrent edit.
+	updatedAfter := time.Now().Add(-5 * time.Second).Truncate(time.Second)
+	err = HubAPIClient.Update(ctx, scaled)
+	Expect(err).NotTo(HaveOccurred(), "scale-in update failed")
+	DeferCleanup(func(cleanupCtx SpecContext) {
+		By("Restoring the original request only if this test still owns the change")
+
+		restored := restoreScaleProvisioningRequest(cleanupCtx, baseline, scaled, timeout)
+		expectScalePRHostnames(restored, originalHostnames)
+		waitForScaleSpokeNodes(cleanupCtx, originalHostnames, nil, timeout)
+		inventory.verify(cleanupCtx, restored.Object, originalHostnames, selectedSet, spokeNodes, true, timeout)
+	}, NodeTimeout(3*timeout+time.Minute))
+
+	if len(drain) > 0 {
+		drain.observe(ctx, timeout)
+	}
+
+	updatedPR := waitForScaleProvisioningRequest(ctx, scaled.Name, scaled.Generation, updatedAfter, timeout)
+	Expect(checkScaleOwnership(scaled, updatedPR.Object)).To(Succeed())
 	expectScalePRHostnames(updatedPR, retainedHostnames)
 	waitForScaleSpokeNodes(ctx, retainedHostnames, selectedWorkers, timeout)
+	inventory.verify(ctx, updatedPR.Object, retainedHostnames, selectedSet, spokeNodes, false, timeout)
 }
 
 func validateScaleConfiguration() {
+	if OCloudConfig.ScalePRName == "" && OCloudConfig.ScaleSpokeKubeconfig == "" {
+		Skip("set the scale request and spoke kubeconfig to enable disruptive worker scaling")
+	}
+
 	Expect(OCloudConfig.ScalePRName).NotTo(BeEmpty(),
 		"ECO_OCLOUD_SCALE_PR_NAME must identify the existing ProvisioningRequest")
 	Expect(HubAPIClient).NotTo(BeNil(), "hub API client is not initialized")
@@ -91,7 +123,7 @@ func scaleOperationTimeout() time.Duration {
 	return timeout
 }
 
-func loadScalePRTemplateParameters() ([]byte, map[string]any) {
+func loadScalePRTemplateParameters() (*provisioningv1alpha1.ProvisioningRequest, map[string]any) {
 	By(fmt.Sprintf("Reading ProvisioningRequest %s and the target spoke node inventory", OCloudConfig.ScalePRName))
 	provisioningRequest, err := oran.PullPR(HubAPIClient, OCloudConfig.ScalePRName)
 	Expect(err).NotTo(HaveOccurred(), "Failed to pull ProvisioningRequest %s", OCloudConfig.ScalePRName)
@@ -102,18 +134,24 @@ func loadScalePRTemplateParameters() ([]byte, map[string]any) {
 	Expect(request.Status.ObservedGeneration).To(BeNumerically(">=", request.Generation),
 		"ProvisioningRequest status has not observed generation %d", request.Generation)
 
-	originalTemplateParameters := bytes.Clone(request.Spec.TemplateParameters.Raw)
-	Expect(originalTemplateParameters).NotTo(BeEmpty(), "ProvisioningRequest has empty templateParameters")
+	Expect(request.DeletionTimestamp).To(BeNil())
+	Expect(request.Spec.TemplateParameters.Raw).NotTo(BeEmpty(), "ProvisioningRequest has empty templateParameters")
 
-	templateParameters, err := provisioningRequest.GetTemplateParameters()
+	var templateParameters map[string]any
+
+	decoder := json.NewDecoder(bytes.NewReader(request.Spec.TemplateParameters.Raw))
+	decoder.UseNumber()
+	err = decoder.Decode(&templateParameters)
 	Expect(err).NotTo(HaveOccurred(), "Failed to read ProvisioningRequest templateParameters")
 
-	return originalTemplateParameters, templateParameters
+	return request.DeepCopy(), templateParameters
 }
 
 func readScaleBaselineNodes(requestedNodes []scaleRequestedNode) map[string]*nodes.Builder {
 	spokeNodes, err := listScaleSpokeNodes()
 	Expect(err).NotTo(HaveOccurred(), "Failed to list nodes from the configured spoke")
+
+	Expect(len(spokeNodes)).To(Equal(len(requestedNodes)), "spoke contains unexpected hosts")
 
 	for _, requestedNode := range requestedNodes {
 		spokeNode, found := spokeNodes[requestedNode.hostname]
@@ -121,7 +159,7 @@ func readScaleBaselineNodes(requestedNodes []scaleRequestedNode) map[string]*nod
 			Skip(fmt.Sprintf("PR host %q does not match a node on the configured spoke", requestedNode.hostname))
 		}
 
-		if !scaleNodeReady(spokeNode) {
+		if !scaleNodeReady(spokeNode) || spokeNode.Object.UID == "" {
 			Skip(fmt.Sprintf("PR host %q is not Ready on the configured spoke", requestedNode.hostname))
 		}
 	}
@@ -144,9 +182,37 @@ func selectScaleWorkers(
 			workersToRemove, minimumWorkers, len(workerHostnames)))
 	}
 
-	sort.Strings(workerHostnames)
+	removable := removableScaleWorkers(requestedNodes, workerHostnames)
+	if len(removable) < workersToRemove {
+		Skip("insufficient capacity to retain at least one worker per requested group")
+	}
 
-	return workerHostnames[len(workerHostnames)-workersToRemove:]
+	return removable[len(removable)-workersToRemove:]
+}
+
+// Reserve one worker in each group so ordinary scale-in never deletes a group or tests scale-to-zero.
+func removableScaleWorkers(requested []scaleRequestedNode, workers []string) []string {
+	groups := map[string]string{}
+	for _, node := range requested {
+		groups[node.hostname] = node.group
+	}
+
+	reserved := map[string]bool{}
+
+	var removable []string
+
+	for _, host := range workers {
+		group := groups[host]
+		if !reserved[group] {
+			reserved[group] = true
+
+			continue
+		}
+
+		removable = append(removable, host)
+	}
+
+	return removable
 }
 
 func scaleHostnameSet(hostnames []string) map[string]struct{} {
@@ -156,15 +222,6 @@ func scaleHostnameSet(hostnames []string) map[string]struct{} {
 	}
 
 	return selected
-}
-
-func registerScaleRestore(originalTemplateParameters []byte, originalHostnames []string, timeout time.Duration) {
-	DeferCleanup(func(cleanupCtx SpecContext) {
-		By("Restoring the original ProvisioningRequest template parameters")
-		restoreScaleProvisioningRequest(cleanupCtx, OCloudConfig.ScalePRName,
-			originalTemplateParameters, originalHostnames, timeout)
-		waitForScaleSpokeNodes(cleanupCtx, originalHostnames, nil, timeout)
-	}, NodeTimeout(2*timeout+time.Minute))
 }
 
 func expectScalePRHostnames(provisioningRequest *oran.ProvisioningRequestBuilder, expectedHostnames []string) {
@@ -254,8 +311,18 @@ func parseScaleNodeGroups(nodeGroupsRaw any) ([]scaleRequestedNode, error) {
 			return nil, fmt.Errorf("nodeGroups[%d] has no nodes list", groupIndex)
 		}
 
+		groupName, _ := group["name"].(string)
+		if groupName == "" {
+			return nil, fmt.Errorf("nodeGroups[%d] has no name", groupIndex)
+		}
+
+		first := len(requestedNodes)
 		if err := appendScaleRequestedNodes(&requestedNodes, groupNodes, groupRole); err != nil {
 			return nil, fmt.Errorf("nodeGroups[%d]: %w", groupIndex, err)
+		}
+
+		for index := first; index < len(requestedNodes); index++ {
+			requestedNodes[index].group = groupName
 		}
 	}
 
@@ -338,7 +405,7 @@ func listScaleSpokeNodes() (map[string]*nodes.Builder, error) {
 }
 
 func scaleNodeReady(node *nodes.Builder) bool {
-	if node == nil || node.Object == nil {
+	if node == nil || node.Object == nil || node.Object.DeletionTimestamp != nil || node.Object.Spec.Unschedulable {
 		return false
 	}
 
@@ -521,8 +588,8 @@ func removeScaleNodeGroups(
 
 		removedCount += count
 
-		if len(retainedNodes) == 0 {
-			continue
+		if count > 0 && len(retainedNodes) == 0 {
+			return 0, fmt.Errorf("scale-in would remove the last member of nodeGroups[%d]", groupIndex)
 		}
 
 		group["nodes"] = retainedNodes
@@ -559,22 +626,6 @@ func filterScaleNodeList(
 	}
 
 	return retainedNodes, removedCount, nil
-}
-
-func updateScaleProvisioningRequest(prName string, templateParameters map[string]any) (int64, time.Time) {
-	provisioningRequest, err := oran.PullPR(HubAPIClient, prName)
-	Expect(err).NotTo(HaveOccurred(), "Failed to refresh ProvisioningRequest %s before update", prName)
-
-	previousGeneration := provisioningRequest.Object.Generation
-
-	provisioningRequest.Definition = provisioningRequest.Object.DeepCopy()
-	provisioningRequest = provisioningRequest.WithTemplateParameters(templateParameters)
-	// Match the MNO upgrade timestamp allowance for API precision and small clock differences.
-	updatedAfter := time.Now().Add(-5 * time.Second).Truncate(time.Second)
-	_, err = provisioningRequest.Update()
-	Expect(err).NotTo(HaveOccurred(), "Failed to update ProvisioningRequest %s", prName)
-
-	return previousGeneration + 1, updatedAfter
 }
 
 func waitForScaleProvisioningRequest(
@@ -642,30 +693,30 @@ func waitForScaleSpokeNodes(
 		timeout, expected, absent)
 }
 
-func restoreScaleProvisioningRequest(
-	ctx SpecContext,
-	prName string,
-	originalTemplateParameters []byte,
-	originalHostnames []string,
-	timeout time.Duration) {
-	provisioningRequest, err := oran.PullPR(HubAPIClient, prName)
-	Expect(err).NotTo(HaveOccurred(), "Failed to pull ProvisioningRequest %s for restoration", prName)
-
-	currentTemplateParameters := provisioningRequest.Object.Spec.TemplateParameters.Raw
-	minimumGeneration := provisioningRequest.Object.Generation
-
-	var updatedAfter time.Time
-
-	if !bytes.Equal(currentTemplateParameters, originalTemplateParameters) {
-		provisioningRequest.Definition = provisioningRequest.Object.DeepCopy()
-		provisioningRequest.Definition.Spec.TemplateParameters.Raw = bytes.Clone(originalTemplateParameters)
-		updatedAfter = time.Now().Add(-5 * time.Second).Truncate(time.Second)
-		_, err = provisioningRequest.Update()
-		Expect(err).NotTo(HaveOccurred(), "Failed to restore ProvisioningRequest %s", prName)
-
-		minimumGeneration++
+func checkScaleOwnership(expected, live *provisioningv1alpha1.ProvisioningRequest) error {
+	if expected.UID == "" || live.UID != expected.UID || live.DeletionTimestamp != nil ||
+		live.Generation != expected.Generation || !reflect.DeepEqual(live.Spec, expected.Spec) {
+		return fmt.Errorf("request %s changed outside the test, refusing to overwrite it", expected.Name)
 	}
 
-	restoredPR := waitForScaleProvisioningRequest(ctx, prName, minimumGeneration, updatedAfter, timeout)
-	expectScalePRHostnames(restoredPR, originalHostnames)
+	return nil
+}
+
+func restoreScaleProvisioningRequest(
+	ctx SpecContext, baseline, scaled *provisioningv1alpha1.ProvisioningRequest, timeout time.Duration,
+) *oran.ProvisioningRequestBuilder {
+	current, err := oran.PullPR(HubAPIClient, baseline.Name)
+	Expect(err).NotTo(HaveOccurred(), "read request for restoration")
+	Expect(checkScaleOwnership(scaled, current.Object)).To(Succeed())
+
+	restore := current.Object.DeepCopy()
+	restore.Spec.TemplateParameters = baseline.Spec.TemplateParameters
+	updatedAfter := time.Now().Add(-5 * time.Second).Truncate(time.Second)
+	err = HubAPIClient.Update(ctx, restore)
+	Expect(err).NotTo(HaveOccurred(), "restore request parameters")
+
+	restored := waitForScaleProvisioningRequest(ctx, restore.Name, restore.Generation, updatedAfter, timeout)
+	Expect(checkScaleOwnership(restore, restored.Object)).To(Succeed())
+
+	return restored
 }

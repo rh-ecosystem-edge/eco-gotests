@@ -60,15 +60,20 @@
 | `ECO_OCLOUD_O2IMS_BASE_URL` | _(empty)_ | Base URL for the O2IMS API |
 | `ECO_OCLOUD_SCALE_PR_NAME` | _(empty)_ | Existing hub ProvisioningRequest to scale in and out |
 | `ECO_OCLOUD_SCALE_SPOKE_KUBECONFIG` | _(empty)_ | Kubeconfig path for the target spoke; regular `KUBECONFIG` remains the hub |
+| `ECO_OCLOUD_SCALE_DRAIN_NAMESPACE` | _(empty)_ | Optional namespace of disposable running pods on each selected worker |
 | `ECO_OCLOUD_SCALE_TIMEOUT` | `90m` | Timeout for each scale-in/out controller operation and node-state wait |
 
 ## Scale-in / scale-out tests
 
-The scale tests discover worker-only nodes from the configured PR and spoke. The one-worker case requires at least two worker-only nodes; the two-worker case requires at least three. Master/control-plane nodes are never selected, even if they also carry a worker label. Each case restores and verifies the original PR topology.
+The scale tests discover worker-only nodes from the configured PR and spoke. The one-worker case requires at least two worker-only nodes; the two-worker case requires at least three. Master/control-plane nodes are never selected, even if they also carry a worker label. Each case reserves a worker per group and skips when the remaining capacity is insufficient. Use a dedicated Metal3 spoke with matching PR and Node hostnames. The test checks the rendered ClusterInstance, NodeAllocationRequest, AllocatedNodes, host map, infrastructure status and backing BareMetalHosts before and after scaling.
+
+When a drain namespace is set, CI must place running, evictable probe pods on each target and own their cleanup. The test observes the cordon and disappearance of original pod UIDs before allocation release. Missing that interval fails the observation. Without probes, the report explicitly records that eviction ordering was unverified.
+
+The test waits for available, offline, unclaimed hardware before normal scale-out. Replacement workers must have fresh node and allocation UIDs in the same groups. Retained nodes and allocations must keep their identities. The update uses the original resource version. Cleanup refuses to overwrite a concurrent edit or replacement. If that guard trips, inspect the live request before restoring capacity manually.
 
 Role detection uses the existing `ECO_KUBERNETES_ROLE_PREFIX`, `ECO_WORKER_LABEL`, and `ECO_CONTROL_PLANE_LABEL` settings documented in the [general configuration](../../README.md). Standard master/control-plane labels remain protected when custom labels are configured.
 
-Each scale update must reach an observed generation and a Fulfilled status updated after the operation began, using the same timestamp allowance as the MNO upgrade tests. Restoration cleanup has a separate deadline of twice `ECO_OCLOUD_SCALE_TIMEOUT` plus one minute, covering the controller and node-readiness waits when cleanup starts after a suite timeout or interruption.
+Each scale update must reach an observed generation and a Fulfilled status updated after the operation began, using the same timestamp allowance as the MNO upgrade tests. Restoration cleanup has a separate deadline of three times `ECO_OCLOUD_SCALE_TIMEOUT` plus one minute, covering the controller, node readiness and hardware checks when cleanup starts after a suite timeout or interruption.
 
 ```bash
 export KUBECONFIG=/path/to/hub-kubeconfig
