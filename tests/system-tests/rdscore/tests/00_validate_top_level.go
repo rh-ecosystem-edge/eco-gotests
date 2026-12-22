@@ -14,6 +14,8 @@ import (
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore/internal/rdscorecommon"
 	. "github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore/internal/rdscoreinittools"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore/internal/rdscoreparams"
+	"github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore/internal/ztpfw/scenario"
+	"github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore/internal/ztpfw/tsparams"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
@@ -1286,5 +1288,19 @@ var _ = Describe(
 					rdscorecommon.DumpNodeStatus(ctx)
 				}
 			})
+		})
+
+		Context("ZTP Firmware Scale-out", Label(tsparams.LabelSuite), func() {
+			// CNF-24975: both scenarios verify their prerequisites (the environment
+			// readiness checks of the former preflight) before making any change.
+			// They mutate git, cluster and hardware state and are excluded from the
+			// suite run unless selected explicitly via their ztpfw label.
+			It("Applies the BIOS settings declared in Git during worker scale-out",
+				Label(tsparams.LabelApplyTests), reportxml.ID("24976"),
+				scenario.VerifyApply)
+
+			It("Restores the baseline BIOS settings during worker scale-out",
+				Label(tsparams.LabelRevertTests), reportxml.ID("24977"),
+				scenario.VerifyRevert)
 		})
 	})

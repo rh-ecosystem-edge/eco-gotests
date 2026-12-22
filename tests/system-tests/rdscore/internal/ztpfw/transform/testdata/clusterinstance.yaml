@@ -1,0 +1,246 @@
+apiVersion: siteconfig.open-cluster-management.io/v1alpha1
+kind: ClusterInstance
+metadata:
+  name: oai-cwl
+  namespace: oai-cwl
+spec:
+  additionalNTPSources:
+  - clock.redhat.com
+  - time.google.com
+  apiVIPs:
+  - 192.168.34.40
+  baseDomain: ebc3.bos2.lab
+  clusterImageSetNameRef: img4.22.22-x86-64-appsub
+  clusterName: oai-cwl
+  clusterNetwork:
+  - cidr: 10.128.0.0/14
+    hostPrefix: 23
+  clusterType: HighlyAvailable
+  extraLabels:
+    ManagedCluster:
+      group: rdsamdcore
+      site: oai-cwl
+      version: '4.22'
+      zone: bos2
+  extraManifestsRefs:
+  - name: extra-manifests-cm
+  holdInstallation: false
+  ingressVIPs:
+  - 192.168.34.41
+  machineNetwork:
+  - cidr: 192.168.34.0/25
+  networkType: OVNKubernetes
+  nodes:
+  - automatedCleaningMode: metadata
+    bmcAddress: idrac-virtualmedia://192.168.34.243/redfish/v1/Systems/System.Embedded.1
+    bmcCredentialsName:
+      name: oai-cwl-bmc-secret
+    bootMACAddress: B4:96:91:BA:AF:E9
+    bootMode: UEFISecureBoot
+    hostName: master-0.oai-cwl.ebc3.bos2.lab
+    role: master
+    rootDeviceHints:
+      deviceName: /dev/sda
+    templateRefs:
+    - name: ai-node-templates-v1
+      namespace: open-cluster-management
+    nodeNetwork:
+      interfaces:
+      - name: eno12409
+        macAddress: B4:96:91:BA:AF:E9
+      config:
+        interfaces:
+        - name: eno12409
+          type: ethernet
+          state: up
+          ipv4:
+            enabled: true
+            address:
+            - ip: 192.168.34.36
+              prefix-length: 25
+            dhcp: false
+          ipv6:
+            enabled: false
+        dns-resolver:
+          config:
+            server:
+            - 192.168.34.10
+        routes:
+          config:
+          - destination: 0.0.0.0/0
+            next-hop-address: 192.168.34.1
+            next-hop-interface: eno12409
+  - automatedCleaningMode: metadata
+    bmcAddress: idrac-virtualmedia://192.168.34.242/redfish/v1/Systems/System.Embedded.1
+    bmcCredentialsName:
+      name: oai-cwl-bmc-secret
+    bootMACAddress: B4:96:91:BA:B5:45
+    bootMode: UEFISecureBoot
+    hostName: master-1.oai-cwl.ebc3.bos2.lab
+    role: master
+    rootDeviceHints:
+      deviceName: /dev/sda
+    templateRefs:
+    - name: ai-node-templates-v1
+      namespace: open-cluster-management
+    nodeNetwork:
+      interfaces:
+      - name: eno12409
+        macAddress: B4:96:91:BA:B5:45
+      config:
+        interfaces:
+        - name: eno12409
+          type: ethernet
+          state: up
+          ipv4:
+            enabled: true
+            address:
+            - ip: 192.168.34.37
+              prefix-length: 25
+            dhcp: false
+          ipv6:
+            enabled: false
+        dns-resolver:
+          config:
+            server:
+            - 192.168.34.10
+        routes:
+          config:
+          - destination: 0.0.0.0/0
+            next-hop-address: 192.168.34.1
+            next-hop-interface: eno12409
+  - automatedCleaningMode: metadata
+    bmcAddress: idrac-virtualmedia://192.168.34.237/redfish/v1/Systems/System.Embedded.1
+    bmcCredentialsName:
+      name: oai-cwl-bmc-secret
+    bootMACAddress: B4:96:91:BA:B5:50
+    bootMode: UEFISecureBoot
+    hostName: master-2.oai-cwl.ebc3.bos2.lab
+    role: master
+    rootDeviceHints:
+      deviceName: /dev/sda
+    templateRefs:
+    - name: ai-node-templates-v1
+      namespace: open-cluster-management
+    nodeNetwork:
+      interfaces:
+      - name: eno12399
+        macAddress: B4:96:91:BA:B5:50
+      config:
+        interfaces:
+        - name: eno12399
+          type: ethernet
+          state: up
+          ipv4:
+            enabled: true
+            address:
+            - ip: 192.168.34.38
+              prefix-length: 25
+            dhcp: false
+          ipv6:
+            enabled: false
+        dns-resolver:
+          config:
+            server:
+            - 192.168.34.10
+        routes:
+          config:
+          - destination: 0.0.0.0/0
+            next-hop-address: 192.168.34.1
+            next-hop-interface: eno12399
+  - automatedCleaningMode: metadata
+    bmcAddress: idrac-virtualmedia://192.168.34.240/redfish/v1/Systems/System.Embedded.1
+    bmcCredentialsName:
+      name: oai-cwl-bmc-secret
+    bootMACAddress: B4:96:91:BA:B5:F9
+    bootMode: UEFISecureBoot
+    hostName: worker-0.oai-cwl.ebc3.bos2.lab
+    nodeLabels:
+      node-role.kubernetes.io/worker: ''
+    role: worker
+    rootDeviceHints:
+      deviceName: /dev/sda
+    templateRefs:
+    - name: ai-node-templates-v1
+      namespace: open-cluster-management
+    nodeNetwork:
+      interfaces:
+      - name: eno12409
+        macAddress: B4:96:91:BA:B5:F9
+      config:
+        interfaces:
+        - name: eno12409
+          type: ethernet
+          state: up
+          ipv4:
+            enabled: true
+            address:
+            - ip: 192.168.34.39
+              prefix-length: 25
+            dhcp: false
+          ipv6:
+            enabled: false
+        dns-resolver:
+          config:
+            server:
+            - 192.168.34.10
+        routes:
+          config:
+          - destination: 0.0.0.0/0
+            next-hop-address: 192.168.34.1
+            next-hop-interface: eno12409
+  - automatedCleaningMode: metadata
+    bmcAddress: idrac-virtualmedia://192.168.34.241/redfish/v1/Systems/System.Embedded.1
+    bmcCredentialsName:
+      name: oai-cwl-bmc-secret
+    bootMACAddress: B4:96:91:BA:B4:0D
+    bootMode: UEFISecureBoot
+    extraAnnotations:
+      BareMetalHost:
+        inspect.metal3.io: disabled
+    hostName: worker-1.oai-cwl.ebc3.bos2.lab
+    nodeLabels:
+      node-role.kubernetes.io/worker: ''
+    role: worker
+    rootDeviceHints:
+      deviceName: /dev/sda
+    templateRefs:
+    - name: ai-node-templates-v1
+      namespace: open-cluster-management
+    - name: host-firmware-settings-cm
+      namespace: oai-cwl
+    nodeNetwork:
+      interfaces:
+      - name: eno12409
+        macAddress: B4:96:91:BA:B4:0D
+      config:
+        interfaces:
+        - name: eno12409
+          type: ethernet
+          state: up
+          ipv4:
+            enabled: true
+            address:
+            - ip: 192.168.34.35
+              prefix-length: 25
+            dhcp: false
+          ipv6:
+            enabled: false
+        dns-resolver:
+          config:
+            server:
+            - 192.168.34.10
+        routes:
+          config:
+          - destination: 0.0.0.0/0
+            next-hop-address: 192.168.34.1
+            next-hop-interface: eno12409
+  pullSecretRef:
+    name: assisted-deployment-pull-secret
+  serviceNetwork:
+  - cidr: 172.30.0.0/16
+  sshPublicKey: ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDQbEqRNzs5Ur40uT7AS/o71luaRG8ktYBTZtNmRqcoGjJU61qgUErrQv0TillDgget4BdUOT/VEXyJFP/sT/k+H0szhVy6JUFHEDPp7fw0QtV/AUq9qhsS3p/NNnHomwXvHPo9TCMi8dLv/CEZ4zTCgvr2IwGtAeT+p/FekN4fqM1zRfSkfoUdKit09K/OA5c9Lc5hYXbI93a+Q8t1QGK29XCd07UXO2tIj0lm9dZy72+WUfLknjWVVfT8mRYHT5dEMXSvLcThQ0niwr08O8CQAvHwVOJUjqgbnfXt65IPGFbn3E9Dibet+S2VsSkVB03jrYe8P4zKCMRd2kMlH4TDo17qtgHpNnt8uIAVT7DhcsTm5KdwsF0BXuhXgBhXfggm8Q2pWD5AGTraZQdDJdxdLKxhDCBh/FT2hB8Ssh9/t09s7z5E8SrJmstxfPf+/N4JXcVbL2WiFxYOmgex6bROxyTgPQ47KKeYs9gR0pkN/yqpSc2+t336hFdwvsZs6Mc=
+    dci@infra.ebc3.bos2.lab
+  templateRefs:
+  - name: ai-cluster-templates-v1
+    namespace: open-cluster-management

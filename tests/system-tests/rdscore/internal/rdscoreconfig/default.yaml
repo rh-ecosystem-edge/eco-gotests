@@ -128,6 +128,10 @@ rdscore_kdump_cp_node_label: 'node-role.kubernetes.io/control-plane='
 rdscore_kdump_worker_node_label: 'node-role.kubernetes.io/standard='
 rdscore_kdump_cnf_node_label: 'node-role.kubernetes.io/customcnf='
 rdscore_disk_partitioning_label: 'node-role.kubernetes.io/standard='
+# Optional firmware apply payload. ECO_RDSCORE_ZTPFW_PAYLOAD_APPLIED overrides this whole map.
+# rdscore_ztpfw_payload_applied:
+#   ProcCStates: "Disabled"
+#   ProcC1E: "Disabled"
 rdscore_metallb_frr_test_url_ipv4: ''
 rdscore_metallb_frr_test_url_ipv6: ''
 rdscore_frr_namespace: 'metallb-system'

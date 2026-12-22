@@ -634,6 +634,9 @@ type CoreConfig struct {
 	//nolint:lll,nolintlint
 	DiskPartitioningLabel string `yaml:"rdscore_disk_partitioning_label" envconfig:"ECO_RDSCORE_DISK_PARTITIONING_LABEL"`
 
+	// ZTPFWPayloadApplied is the file-based BIOS payload. The firmware config handles the JSON environment override.
+	ZTPFWPayloadApplied map[string]string `yaml:"rdscore_ztpfw_payload_applied" ignored:"true"`
+
 	WorkerLabelListOption           metav1.ListOptions
 	DiskPartitioningLabelListOption metav1.ListOptions
 }
