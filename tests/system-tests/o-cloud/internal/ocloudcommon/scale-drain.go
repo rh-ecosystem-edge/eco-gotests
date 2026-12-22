@@ -34,8 +34,10 @@ type scaleDrain map[string]*scaleProbe
 func prepareScaleDrain(ctx context.Context, hosts []string, inventory scaleInventory) scaleDrain {
 	if OCloudConfig.ScaleDrainNamespace == "" {
 		AddReportEntry("Drain observation", "No probe namespace configured. Eviction ordering is unverified.")
+
 		return nil
 	}
+
 	probes := scaleDrain{}
 
 	DeferCleanup(func() {
@@ -49,6 +51,7 @@ func prepareScaleDrain(ctx context.Context, hosts []string, inventory scaleInven
 		Expect(err).NotTo(HaveOccurred(), "cannot start drain observation before scaling %s", host)
 		probes[host] = probe
 	}
+
 	return probes
 }
 
@@ -57,6 +60,7 @@ func newScaleProbe(ctx context.Context, host string, allocation scaleAllocation)
 	if err != nil {
 		return nil, err
 	}
+
 	pods, err := ScaleSpokeAPIClient.K8sClient.CoreV1().Pods(OCloudConfig.ScaleDrainNamespace).List(ctx,
 		metav1.ListOptions{FieldSelector: "spec.nodeName=" + host})
 	if err != nil {
@@ -240,5 +244,6 @@ func (probe *scaleProbe) drained(cordoned bool, pods []corev1.Pod) bool {
 			return false
 		}
 	}
+
 	return probe.cordoned && cordoned
 }
