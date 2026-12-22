@@ -1,6 +1,9 @@
 package upgrade_test
 
 import (
+	"errors"
+	"fmt"
+
 	. "github.com/onsi/ginkgo/v2"
 	"github.com/onsi/ginkgo/v2/types"
 	. "github.com/onsi/gomega"
@@ -18,25 +21,31 @@ var setupNodeTypes = types.NodeTypeBeforeEach |
 	types.NodeTypeBeforeSuite |
 	types.NodeTypeSynchronizedBeforeSuite
 
-// deleteIbgusAndRecoverIfFailed deletes leftover hub IBGUs after every spec.
+// deleteIbgusAndRecoverIfFailed fails the spec if deletion or recovery fails.
+func deleteIbgusAndRecoverIfFailed() {
+	Expect(cleanupIbgus()).To(Succeed())
+}
+
+// cleanupIbgus deletes leftover hub IBGUs after every spec.
 // Recover runs only after a failed spec that entered the It body, so a
 // successful upgrade is left for the Ordered rollback test and setup failures
 // (BeforeEach/BeforeAll) fail fast instead of hanging in Recover.
-func deleteIbgusAndRecoverIfFailed() {
+func cleanupIbgus() error {
 	By("Deleting leftover IBGUs on the hub")
 
 	deleteErr := cnfhelper.DeleteIbgus(tsparams.IbguName, tsparams.AbortIbguName, cnfhelper.RecoverIbguName)
 
+	var recoverErr error
+
 	if shouldRecoverAfterFailedSpec() {
 		By("Recovering spoke cluster health after failed spec")
 
-		Expect(cnfhelper.Recover(leaveSuccessfulUpgrade())).To(Succeed(),
-			"spoke cluster was not recovered after the failed test")
+		if err := cnfhelper.Recover(leaveSuccessfulUpgrade()); err != nil {
+			recoverErr = fmt.Errorf("spoke cluster was not recovered after the failed test: %w", err)
+		}
 	}
 
-	// Delayed failure check so Recover is still attempted after an It-body
-	// failure even when leftover IBGU delete fails.
-	Expect(deleteErr).To(Succeed(), "failed to delete leftover IBGUs")
+	return errors.Join(deleteErr, recoverErr)
 }
 
 // shouldRecoverAfterFailedSpec reports whether AfterEach should run Recover.
