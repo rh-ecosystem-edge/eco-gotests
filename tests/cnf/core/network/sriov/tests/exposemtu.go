@@ -4,6 +4,7 @@ package tests
 
 import (
 	"fmt"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -226,9 +227,15 @@ func testExposeMTU(mtu int, interfacesUnderTest []string, devType, workerName st
 }
 
 func mtuCheckInsidePod(testPod *pod.Builder, mtu int) {
-	output, err := testPod.ExecCommand([]string{"bash", "-c", "cat /etc/podnetinfo/annotations"})
+	// The /etc/podnetinfo/annotations projection can lag the pod annotation that carries the MTU by a
+	// few seconds after the pod reports Ready, so poll instead of reading the file once.
+	Eventually(func() (string, error) {
+		output, err := testPod.ExecCommand([]string{"bash", "-c", "cat /etc/podnetinfo/annotations"})
+		if err != nil {
+			return "", err
+		}
 
-	Expect(err).ToNot(HaveOccurred(), fmt.Sprintf("Failed to run command in the pod: %s", output.String()))
-	Expect(output.String()).To(ContainSubstring(fmt.Sprintf("\\\"mtu\\\": %d", mtu)),
-		fmt.Sprintf("Failed to find MTU %d in /etc/podnetinfo/ inside the test pod: %s", mtu, output.String()))
+		return output.String(), nil
+	}, time.Minute, 2*time.Second).Should(ContainSubstring(fmt.Sprintf("\\\"mtu\\\": %d", mtu)),
+		fmt.Sprintf("Failed to find MTU %d in /etc/podnetinfo/ inside the test pod", mtu))
 }
