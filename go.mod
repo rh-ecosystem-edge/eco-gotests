@@ -289,6 +289,10 @@ replace (
 	github.com/openshift/client-go => github.com/openshift/client-go v0.0.0-20261015075541-6446fecb0c88 // release-5.0
 	github.com/openshift/installer => github.com/openshift/installer v1.5.0-rc-2 // release-5.0
 	github.com/portworx/sched-ops => github.com/portworx/sched-ops v1.20.4-rc1
+	// Temporary: fork with the MCPBuilder.WaitToBeStableFor nil-pointer fix for SNO node
+	// reboots (based on a5e2757). Drop once the fix is merged upstream and eco-goinfra
+	// is bumped normally.
+	github.com/rh-ecosystem-edge/eco-goinfra => github.com/nsilla/eco-goinfra v0.0.0-20261223124131-0aa95a6cd9ed
 	k8s.io/client-go => k8s.io/client-go v0.37.2
 	// The cluster-node-tuning-operator release-5.0 uses version k8s.io/kube-openapi v0.35.1, which does not exist.
 	k8s.io/kube-openapi => k8s.io/kube-openapi v0.0.0-20260721132016-d427ff9ee9ad

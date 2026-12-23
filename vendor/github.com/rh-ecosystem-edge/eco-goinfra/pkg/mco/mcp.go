@@ -315,7 +315,19 @@ func (builder *MCPBuilder) WaitToBeStableFor(stableDuration time.Duration, timeo
 
 			_ = wait.PollUntilContextTimeout(
 				context.TODO(), fiveScds, stableDuration, true, func(ctx2 context.Context) (done bool, err error) {
-					if !builder.Exists() {
+					builder.Object, err = builder.Get()
+
+					if k8serrors.IsNotFound(err) {
+						return false, nil
+					}
+
+					if err != nil {
+						// The API server is unreachable: on a single-node cluster the only
+						// node reboots to apply a PerformanceProfile rollback or rollout,
+						// taking the API server down with it. Treat the pool as not stable
+						// and keep waiting instead of dereferencing a nil object.
+						isMcpStable = false
+
 						return false, nil
 					}
 
