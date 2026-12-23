@@ -53,7 +53,7 @@ require (
 	github.com/prometheus/client_golang v1.24.1
 	github.com/prometheus/common v1.20.99
 	github.com/redhat-cne/sdk-go v1.22.4
-	github.com/rh-ecosystem-edge/eco-goinfra v0.0.0-20261221151929-a5e275704477
+	github.com/rh-ecosystem-edge/eco-goinfra v0.0.0-20261222124219-7bcabc6318fb
 	github.com/stmcginnis/gofish v0.27.0
 	github.com/stretchr/testify v1.12.1
 	github.com/vmware-tanzu/velero v1.18.4
