@@ -33,6 +33,11 @@ const (
 	ExpectedNumberBbdevTestsPassedForAcc100 = 27
 	// ExpectedNumberBbdevTestsPassedForAcc200 represents the expected number of bbdev tests passed.
 	ExpectedNumberBbdevTestsPassedForAcc200 = 27
+	// TestPerformanceProfileName is the name of the PerformanceProfile the suite deploys when the
+	// cluster does not provide one.
+	TestPerformanceProfileName = "performance-profile-dpdk"
+	// BbdevHugePages1GiRequest is the hugepages-1Gi amount, in bytes, that the bbdev test pods request.
+	BbdevHugePages1GiRequest int64 = 1073741824
 )
 
 var (

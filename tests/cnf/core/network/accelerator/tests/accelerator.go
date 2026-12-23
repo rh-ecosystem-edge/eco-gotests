@@ -7,13 +7,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/mco"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/nodes"
+	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/nto"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/reportxml"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/schemes/fec/fectypes"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/internal/perfprofile"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/utils/ptr"
 
@@ -70,18 +73,11 @@ var _ = Describe("Intel Accelerator", Ordered, Label(tsparams.LabelSuite), Conti
 
 		secureBoot = isSecureBootEnabled()
 
-		By("Ensuring PerformanceProfile with 1Gi hugepages is deployed")
+		ensureBbdevHugePages()
+	})
 
-		err = perfprofile.DeployPerformanceProfile(
-			APIClient,
-			NetConfig.WorkerLabelMap,
-			NetConfig.CnfMcpLabel,
-			"performance-profile-dpdk",
-			"1,3,5,7,9,11,13,15,17,19,21,23,25",
-			"0,2,4,6,8,10,12,14,16,18,20",
-			24,
-			tsparams.MCOWaitTimeout)
-		Expect(err).ToNot(HaveOccurred(), "Fail to deploy PerformanceProfile")
+	AfterAll(func() {
+		deleteTestPerformanceProfile()
 	})
 
 	defineAcceleratorCardContext(&secureBoot, accCardProfile{
@@ -231,6 +227,90 @@ func deleteSriovFecClusterConfigs() {
 		_, err := sfcc.Delete()
 		Expect(err).ToNot(HaveOccurred(), "Failed to delete SriovFecClusterConfig")
 	}
+}
+
+// ensureBbdevHugePages makes sure the nodes targeted by the suite PerformanceProfile expose the
+// 1Gi hugepages the bbdev test pods request. An existing configuration that already provides them
+// is reused as-is and nothing is deleted: on gitops/ZTP-managed clusters the PerformanceProfile is
+// owned by the hub policies. The suite profile is only deployed when the cluster has no
+// PerformanceProfile at all, and a profile that exists but was not applied by the Node Tuning
+// Operator makes the suite skip instead of replacing it.
+func ensureBbdevHugePages() {
+	workerNodeList, err := nodes.List(
+		APIClient, metav1.ListOptions{LabelSelector: labels.Set(NetConfig.WorkerLabelMap).String()})
+	Expect(err).ToNot(HaveOccurred(), "Failed to list worker nodes")
+	Expect(len(workerNodeList)).To(BeNumerically(">", 0), "No worker nodes matching the profile selector found")
+
+	// The profile applies to every matching node, so checking the first one is enough.
+	workerNodeName := workerNodeList[0].Object.Name
+
+	hugePages, err := getNodeResource(workerNodeName, "hugepages-1Gi")
+	if err == nil && hugePages >= tsparams.BbdevHugePages1GiRequest {
+		By(fmt.Sprintf("Node %s already provides %d bytes of hugepages-1Gi, reusing existing configuration",
+			workerNodeName, hugePages))
+
+		return
+	}
+
+	performanceProfiles, err := nto.ListProfiles(APIClient)
+	Expect(err).ToNot(HaveOccurred(), "Failed to list PerformanceProfiles")
+
+	if len(performanceProfiles) > 0 {
+		Skip(fmt.Sprintf("Node %s does not provide 1Gi hugepages: PerformanceProfile %q exists but was not "+
+			"applied by the Node Tuning Operator. Check the cluster tuning configuration (e.g. the gitops/ZTP "+
+			"performance policies). The suite does not replace an existing profile",
+			workerNodeName, performanceProfiles[0].Object.Name))
+	}
+
+	By(fmt.Sprintf("No PerformanceProfile found, deploying %s", tsparams.TestPerformanceProfileName))
+
+	err = perfprofile.DeployPerformanceProfile(
+		APIClient,
+		NetConfig.WorkerLabelMap,
+		NetConfig.CnfMcpLabel,
+		tsparams.TestPerformanceProfileName,
+		"1,3,5,7,9,11,13,15,17,19,21,23,25",
+		"0,2,4,6,8,10,12,14,16,18,20",
+		24,
+		tsparams.MCOWaitTimeout)
+	Expect(err).ToNot(HaveOccurred(), "Fail to deploy PerformanceProfile")
+
+	By("Waiting for the 1Gi hugepages to become allocatable on the worker node")
+
+	// Deploying the profile reboots the node on clusters where the Node Tuning Operator applies
+	// it, so the hugepages only appear after the rollout. Waiting for them also detects an NTO
+	// that silently ignores the profile.
+	Eventually(getNodeResource, tsparams.MCOWaitTimeout, 30*time.Second).
+		WithArguments(workerNodeName, "hugepages-1Gi").
+		To(BeNumerically(">=", tsparams.BbdevHugePages1GiRequest),
+			"1Gi hugepages never became allocatable on node %s: the Node Tuning Operator did not apply "+
+				"the PerformanceProfile", workerNodeName)
+}
+
+// deleteTestPerformanceProfile removes the PerformanceProfile deployed by the suite, restoring the
+// cluster to its pre-test state. Profiles managed by the cluster itself (e.g. gitops/ZTP policies)
+// are never touched. Removing the profile reverts the node configuration, which reboots the node
+// on clusters where NTO applies profiles, so the MachineConfigPool is waited for afterwards.
+func deleteTestPerformanceProfile() {
+	By(fmt.Sprintf("Deleting PerformanceProfile %s if the suite deployed it", tsparams.TestPerformanceProfileName))
+
+	perfBuilder, err := nto.Pull(APIClient, tsparams.TestPerformanceProfileName)
+	if err != nil {
+		By(fmt.Sprintf("PerformanceProfile %s not found, nothing to clean up", tsparams.TestPerformanceProfileName))
+
+		return
+	}
+
+	_, err = perfBuilder.Delete()
+	Expect(err).ToNot(HaveOccurred(), "Failed to delete PerformanceProfile")
+
+	By("Waiting for the MachineConfigPool to stabilize after the PerformanceProfile removal")
+
+	mcpBuilder, err := mco.Pull(APIClient, NetConfig.CnfMcpLabel)
+	Expect(err).ToNot(HaveOccurred(), "Failed to pull MachineConfigPool %s", NetConfig.CnfMcpLabel)
+
+	Expect(mcpBuilder.WaitToBeStableFor(time.Minute, tsparams.MCOWaitTimeout)).
+		ToNot(HaveOccurred(), "MachineConfigPool never stabilized after the PerformanceProfile removal")
 }
 
 func getNodeResource(nodeName, resName string) (int64, error) {
