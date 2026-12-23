@@ -500,8 +500,8 @@ github.com/mxk/go-flowrate v0.0.0-20140419014527-cca7078d478f/go.mod h1:ZdcZmHo+
 github.com/niemeyer/pretty v0.0.0-20200227124842-a10e7caefd8e/go.mod h1:zD1mROLANZcx1PVRCS0qkT7pwLkGfwJo4zjcN/Tysno=
 github.com/nmstate/kubernetes-nmstate/api v0.0.0-20261103102427-4719031e11cd h1:ZncXDi5ktUglz1o0CtDEPtFp85wnExkhIYxoEQ4tQk4=
 github.com/nmstate/kubernetes-nmstate/api v0.0.0-20261103102427-4719031e11cd/go.mod h1:49SE2zJ3XMvxLvLsqQ+8g/lV5ZHSYozGNyu2pRgzR5E=
-github.com/nsilla/eco-goinfra v0.0.0-20261223124131-0aa95a6cd9ed h1:U9b+tlJMnD8gGH8zvzA36HFTkYA/+rfCjOcVFiAO7mE=
-github.com/nsilla/eco-goinfra v0.0.0-20261223124131-0aa95a6cd9ed/go.mod h1:U8VF20qto4txOG5lpU6qBspu1aUa/rpc21wskK+UJa0=
+github.com/nsilla/eco-goinfra v0.0.0-20261223152437-4bb1aabbf795 h1:nKhzlaC6/QZNPeFv1TWSIyJLkQPyqneCla3Cx15xH80=
+github.com/nsilla/eco-goinfra v0.0.0-20261223152437-4bb1aabbf795/go.mod h1:U8VF20qto4txOG5lpU6qBspu1aUa/rpc21wskK+UJa0=
 github.com/nutanix-cloud-native/prism-go-client v0.8.0 h1:CYOxciuvis1xq++eQcyMZrDxVO/LQgPpyvUKzMxEO9A=
 github.com/nutanix-cloud-native/prism-go-client v0.8.0/go.mod h1:S5nV4cEuQSGOAv+C+svUuuwAOYX3U/Q/lVwtAIy7tGw=
 github.com/nxadm/tail v1.4.4/go.mod h1:kenIhsEOeOJmVchQTgglprH7qJGnHDVpk1VPCcaMI8A=

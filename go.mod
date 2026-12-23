@@ -42,6 +42,7 @@ require (
 	github.com/openshift-kni/oran-o2ims v0.0.0-20260830032435-b07f1e92f54d // release-5.0, aligned with k8s v0.36
 	github.com/openshift/api v0.0.1
 	github.com/openshift/client-go v0.0.1 // release-5.0
+	github.com/openshift/cluster-logging-operator/api/observability v0.0.0-20261105045812-9b9d58ba71cd
 	github.com/openshift/cluster-nfd-operator v0.0.0-20260901080303-34d2d3f4aefa // release-5.0
 	github.com/openshift/cluster-node-tuning-operator v0.0.0-20261012224409-9e8095860b2d // release-5.0
 	github.com/openshift/installer v0.0.0-00010101000000-000000000000
@@ -198,7 +199,6 @@ require (
 	github.com/opencontainers/go-digest v1.0.0 // indirect
 	github.com/opencontainers/image-spec v1.1.1 // indirect
 	github.com/opencontainers/runtime-spec v1.3.0 // indirect
-	github.com/openshift/cluster-logging-operator/api/observability v0.0.0-20261105045812-9b9d58ba71cd // indirect
 	github.com/openshift/custom-resource-status v1.1.3-0.20220503160415-f2fdb4999d87 // indirect
 	github.com/openshift/elasticsearch-operator v0.0.0-20250923121540-138a709613fd // indirect
 	github.com/otiai10/copy v1.14.0 // indirect
@@ -290,9 +290,9 @@ replace (
 	github.com/openshift/installer => github.com/openshift/installer v1.5.0-rc-2 // release-5.0
 	github.com/portworx/sched-ops => github.com/portworx/sched-ops v1.20.4-rc1
 	// Temporary: fork with the MCPBuilder.WaitToBeStableFor nil-pointer fix for SNO node
-	// reboots (based on a5e2757). Drop once the fix is merged upstream and eco-goinfra
+	// reboots (based on 7bcabc63). Drop once the fix is merged upstream and eco-goinfra
 	// is bumped normally.
-	github.com/rh-ecosystem-edge/eco-goinfra => github.com/nsilla/eco-goinfra v0.0.0-20261223124131-0aa95a6cd9ed
+	github.com/rh-ecosystem-edge/eco-goinfra => github.com/nsilla/eco-goinfra v0.0.0-20261223152437-4bb1aabbf795
 	k8s.io/client-go => k8s.io/client-go v0.37.2
 	// The cluster-node-tuning-operator release-5.0 uses version k8s.io/kube-openapi v0.35.1, which does not exist.
 	k8s.io/kube-openapi => k8s.io/kube-openapi v0.0.0-20260721132016-d427ff9ee9ad
