@@ -1,6 +1,7 @@
 package sriovoperator
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -10,8 +11,10 @@ import (
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/namespace"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/sriov"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/internal/cluster"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
+	runtimeClient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
@@ -19,6 +22,8 @@ const (
 	SriovStabilizationDelay = 10 * time.Second
 	// PollingInterval represents polling interval for wait operations.
 	PollingInterval = 2 * time.Second
+	// sriovOperatorConfigName is the name of the singleton SriovOperatorConfig of a deployment.
+	sriovOperatorConfigName = "default"
 )
 
 var (
@@ -33,10 +38,12 @@ var (
 )
 
 // IsSriovDeployed verifies that the sriov operator is deployed.
-// On builds that expose SriovOperatorConfig status.conditions, also requires
-// generation-fresh Ready=True with reason OperatorConfigReady. Daemonset Ready
-// checks are kept as an additional requirement until callers are proven not to
-// need them.
+// The namespace and the three operator daemonsets must be ready. When the installed CRD publishes
+// SriovOperatorConfig status.conditions, generation-fresh Ready=True with reason
+// OperatorConfigReady is required as well. Releases without that field (4.22 and older), and
+// clusters deployed without a SriovOperatorConfig object (below 4.16), are accepted on the
+// namespace and daemonset checks alone. Daemonset Ready checks are kept as an additional
+// requirement until callers are proven not to need them.
 func IsSriovDeployed(apiClient *clients.Settings, sriovOperatorNamespace string) error {
 	klog.V(90).Infof("Checking if SriovOperator is deployed")
 
@@ -60,8 +67,40 @@ func IsSriovDeployed(apiClient *clients.Settings, sriovOperatorNamespace string)
 
 	operatorConfig, err := sriov.PullOperatorConfig(apiClient, sriovOperatorNamespace)
 	if err != nil {
+		// Clusters below 4.16 are deployed without a SriovOperatorConfig object: the deploy script
+		// creates it only from 4.16, and older operators do not create it themselves. Absence is
+		// therefore not a readiness failure once the namespace and the daemonsets above are ready.
+		if isSriovOperatorConfigAbsent(apiClient, sriovOperatorNamespace) {
+			klog.V(90).Infof("SriovOperatorConfig is absent in namespace %s, gating on daemonsets only",
+				sriovOperatorNamespace)
+
+			return nil
+		}
+
 		return fmt.Errorf("error to pull SriovOperatorConfig from namespace %s: %w",
 			sriovOperatorNamespace, err)
+	}
+
+	// PullOperatorConfig treats every Exists() error other than NotFound as success, so a read
+	// failure such as Forbidden yields a builder with neither Object nor Definition set.
+	if operatorConfig.Object == nil || operatorConfig.Definition == nil {
+		return fmt.Errorf("pulled SriovOperatorConfig from namespace %s without an object, check for "+
+			"authorization errors on the API", sriovOperatorNamespace)
+	}
+
+	// SriovOperatorConfigStatus publishes conditions from operator 5.0 on; releases up to and
+	// including 4.22 have no conditions field in the CRD at all. The installed schema decides, so
+	// an unreconciled object cannot be mistaken for an operator without the field.
+	operatorConfigSupport, err := statusConditionsSupportFor(apiClient, sriovOperatorConfigCRDName)
+	if err != nil {
+		return err
+	}
+
+	if !usesConditionGate(operatorConfigSupport) {
+		klog.V(90).Infof("SriovOperatorConfig %s/%s cannot publish status.conditions, gating on "+
+			"daemonsets only", sriovOperatorNamespace, operatorConfig.Definition.Name)
+
+		return nil
 	}
 
 	// WaitUntilReady does not enforce Reason; require OperatorConfigReady explicitly.
@@ -82,6 +121,9 @@ func IsSriovDeployed(apiClient *clients.Settings, sriovOperatorNamespace string)
 
 // WaitForSriovStable waits until SriovNetworkNodeStates and SriovNetworkPoolConfigs in the
 // namespace are stable: NodeState Ready=True then WaitUntilStable; each PoolConfig WaitUntilStable.
+// The installed CRD schema decides whether those condition gates are usable at all: where the
+// CRDs publish no status.conditions (node state and pool config before 5.1), node states are gated
+// on syncStatus=Succeeded instead and pool configs are not waited on.
 // No-op for pools when none exist.
 func WaitForSriovStable(apiClient *clients.Settings, waitingTime time.Duration, sriovOperatorNamespace string) error {
 	klog.V(90).Infof("Waiting for SR-IOV become stable.")
@@ -95,23 +137,13 @@ func WaitForSriovStable(apiClient *clients.Settings, waitingTime time.Duration, 
 		return nil
 	}
 
+	nodeStateSupport, err := statusConditionsSupportFor(apiClient, sriovNodeStateCRDName)
+	if err != nil {
+		return err
+	}
+
 	for _, nodeState := range networkNodeStateList {
-		err = nodeState.WaitForCondition(metav1.Condition{
-			Type:   srIovV1.ConditionReady,
-			Status: metav1.ConditionTrue,
-		}, waitingTime)
-		if err != nil {
-			if cond := nodeState.GetCondition(srIovV1.ConditionReady); cond != nil {
-				return fmt.Errorf("SriovNetworkNodeState %s not Ready (status=%s reason=%s): %w",
-					nodeState.Objects.Name, cond.Status, cond.Reason, err)
-			}
-
-			return fmt.Errorf("SriovNetworkNodeState %s Ready condition not met: %w",
-				nodeState.Objects.Name, err)
-		}
-
-		err = nodeState.WaitUntilStable(waitingTime)
-		if err != nil {
+		if err := waitForNodeStateStable(nodeState, nodeStateSupport, waitingTime); err != nil {
 			return err
 		}
 	}
@@ -121,19 +153,115 @@ func WaitForSriovStable(apiClient *clients.Settings, waitingTime time.Duration, 
 		return fmt.Errorf("failed to fetch SriovNetworkPoolConfigs %w", err)
 	}
 
-	for _, poolConfig := range poolConfigs {
-		err = poolConfig.WaitUntilStable(waitingTime)
-		if err != nil {
-			name := poolConfig.Definition.Name
-			if poolConfig.Object != nil {
-				name = poolConfig.Object.Name
-			}
+	poolConfigSupport, err := statusConditionsSupportFor(apiClient, sriovPoolConfigCRDName)
+	if err != nil {
+		return err
+	}
 
-			return fmt.Errorf("SriovNetworkPoolConfig %s not stable: %w", name, err)
+	for _, poolConfig := range poolConfigs {
+		if err := waitForPoolConfigStable(poolConfig, poolConfigSupport, waitingTime); err != nil {
+			return err
 		}
 	}
 
 	return nil
+}
+
+// waitForNodeStateStable waits until one SriovNetworkNodeState is stable, using the condition gate
+// the installed CRD supports.
+func waitForNodeStateStable(
+	nodeState *sriov.NetworkNodeStateBuilder,
+	support statusConditionsSupport,
+	waitingTime time.Duration) error {
+	if nodeState == nil || nodeState.Objects == nil {
+		return fmt.Errorf("SriovNetworkNodeState object is empty")
+	}
+
+	// SriovNetworkNodeStateStatus publishes conditions from operator 5.1 on. Releases up to and
+	// including 5.0 have no conditions field in the CRD, so a Ready-condition gate can never
+	// succeed there. Fall back to the syncStatus gate this helper used before the condition gate
+	// existed.
+	if !usesConditionGate(support) {
+		klog.V(90).Infof("SriovNetworkNodeState %s cannot publish status.conditions, gating on "+
+			"syncStatus instead", nodeState.Objects.Name)
+
+		err := nodeState.WaitUntilSyncStatus("Succeeded", waitingTime)
+		if err != nil {
+			return fmt.Errorf("SriovNetworkNodeState %s syncStatus not Succeeded: %w",
+				nodeState.Objects.Name, err)
+		}
+
+		return nil
+	}
+
+	err := nodeState.WaitForCondition(metav1.Condition{
+		Type:   srIovV1.ConditionReady,
+		Status: metav1.ConditionTrue,
+	}, waitingTime)
+	if err != nil {
+		if cond := nodeState.GetCondition(srIovV1.ConditionReady); cond != nil {
+			return fmt.Errorf("SriovNetworkNodeState %s not Ready (status=%s reason=%s): %w",
+				nodeState.Objects.Name, cond.Status, cond.Reason, err)
+		}
+
+		return fmt.Errorf("SriovNetworkNodeState %s Ready condition not met: %w",
+			nodeState.Objects.Name, err)
+	}
+
+	err = nodeState.WaitUntilStable(waitingTime)
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// waitForPoolConfigStable waits until one SriovNetworkPoolConfig is stable, using the condition
+// gate the installed CRD supports.
+func waitForPoolConfigStable(
+	poolConfig *sriov.PoolConfigBuilder,
+	support statusConditionsSupport,
+	waitingTime time.Duration) error {
+	if poolConfig == nil {
+		return fmt.Errorf("SriovNetworkPoolConfig object is empty")
+	}
+
+	// Same schema guard as for node states: pre-5.1 SriovNetworkPoolConfig status has no
+	// conditions, so WaitUntilStable (which requires a generation-fresh Ready condition) cannot
+	// succeed there. A pool the installed operator does publish conditions for is still waited on,
+	// even before it has reported its first one.
+	if !usesConditionGate(support) {
+		klog.V(90).Infof("SriovNetworkPoolConfig %s cannot publish status.conditions, skipping "+
+			"stability gate", poolConfig.Definition.Name)
+
+		return nil
+	}
+
+	err := poolConfig.WaitUntilStable(waitingTime)
+	if err != nil {
+		name := poolConfig.Definition.Name
+		if poolConfig.Object != nil {
+			name = poolConfig.Object.Name
+		}
+
+		return fmt.Errorf("SriovNetworkPoolConfig %s not stable: %w", name, err)
+	}
+
+	return nil
+}
+
+// isSriovOperatorConfigAbsent reports whether the default SriovOperatorConfig object is missing
+// from the namespace. PullOperatorConfig collapses the API NotFound error into a plain string, so
+// existence has to be checked separately to tell an old cluster without the object apart from a
+// real pull failure.
+func isSriovOperatorConfigAbsent(apiClient *clients.Settings, sriovOperatorNamespace string) bool {
+	operatorConfig := &srIovV1.SriovOperatorConfig{}
+	err := apiClient.Get(context.TODO(), runtimeClient.ObjectKey{
+		Name:      sriovOperatorConfigName,
+		Namespace: sriovOperatorNamespace,
+	}, operatorConfig)
+
+	return apierrors.IsNotFound(err)
 }
 
 // WaitForSriovAndMCPStable waits until SR-IOV and MCP stable.
