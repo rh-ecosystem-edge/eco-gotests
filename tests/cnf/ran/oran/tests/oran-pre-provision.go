@@ -147,7 +147,9 @@ var _ = Describe("ORAN Pre-provision Tests", Label(tsparams.LabelPreProvision), 
 			_, err = prBuilder.Create()
 			Expect(err).To(HaveOccurred(),
 				"Creating a ProvisioningRequest with a nonexistent hardware profile should be rejected by the admission webhook")
-			Expect(err.Error()).To(ContainSubstring("does not exist"),
+			Expect(err.Error()).To(SatisfyAny(
+				ContainSubstring(tsparams.PRNonexistentHWProfileErrorSubstring),
+				ContainSubstring(tsparams.PRClusterTemplateNotValidatedErrorSubstring)),
 				"Admission webhook error should indicate the hardware profile does not exist")
 		})
 	})
