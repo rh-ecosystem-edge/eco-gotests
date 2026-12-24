@@ -42,6 +42,7 @@ require (
 	github.com/openshift-kni/oran-o2ims v0.0.0-20260830032435-b07f1e92f54d // release-5.0, aligned with k8s v0.36
 	github.com/openshift/api v0.0.1
 	github.com/openshift/client-go v0.0.1 // release-5.0
+	github.com/openshift/cluster-logging-operator/api/observability v0.0.0-20261105045812-9b9d58ba71cd
 	github.com/openshift/cluster-nfd-operator v0.0.0-20260901080303-34d2d3f4aefa // release-5.0
 	github.com/openshift/cluster-node-tuning-operator v0.0.0-20261012224409-9e8095860b2d // release-5.0
 	github.com/openshift/installer v0.0.0-00010101000000-000000000000
@@ -53,7 +54,7 @@ require (
 	github.com/prometheus/client_golang v1.24.1
 	github.com/prometheus/common v1.20.99
 	github.com/redhat-cne/sdk-go v1.22.4
-	github.com/rh-ecosystem-edge/eco-goinfra v0.0.0-20261222124219-7bcabc6318fb
+	github.com/rh-ecosystem-edge/eco-goinfra v0.0.0-20261223181235-444bfdce2488
 	github.com/stmcginnis/gofish v0.27.0
 	github.com/stretchr/testify v1.12.1
 	github.com/vmware-tanzu/velero v1.18.4
@@ -198,7 +199,6 @@ require (
 	github.com/opencontainers/go-digest v1.0.0 // indirect
 	github.com/opencontainers/image-spec v1.1.1 // indirect
 	github.com/opencontainers/runtime-spec v1.3.0 // indirect
-	github.com/openshift/cluster-logging-operator/api/observability v0.0.0-20261105045812-9b9d58ba71cd // indirect
 	github.com/openshift/custom-resource-status v1.1.3-0.20220503160415-f2fdb4999d87 // indirect
 	github.com/openshift/elasticsearch-operator v0.0.0-20250923121540-138a709613fd // indirect
 	github.com/otiai10/copy v1.14.0 // indirect
