@@ -36,6 +36,9 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 		baseline             *processes.Baseline
 		configSupported      bool
 		clockClass7Supported bool
+		// From 5.1, a process restarted within its processDowntimeThresholds entry must not report a sync state
+		// or clock class change on a T-GM, so cases expecting one there are skipped. See ptp-process-downtime.go.
+		downtimeThresholdsSupported bool
 	)
 
 	BeforeEach(func() {
@@ -89,6 +92,9 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 		clockClass7Supported, err = version.IsVersionStringInRange(
 			RANConfig.Spoke1OperatorVersions[ranparam.PTP], "4.18.0-0", "")
 		Expect(err).ToNot(HaveOccurred(), "Failed to check clock class 7 supported")
+		downtimeThresholdsSupported, err = version.IsVersionStringInRange(
+			RANConfig.Spoke1OperatorVersions[ranparam.PTP], "5.1.0-0", "")
+		Expect(err).ToNot(HaveOccurred(), "Failed to check process downtime thresholds supported")
 	})
 
 	// 59862 - validate phc2sys process restart after killing that process
@@ -99,6 +105,16 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 		Expect(err).ToNot(HaveOccurred(), "Failed to get node info map")
 
 		for _, nodeInfo := range nodeInfoMap {
+			// On a T-GM this kill falls within the phc2sys downtime threshold, so no FREERUN event is
+			// expected. 91110 covers that case.
+			isGM := nodeInfo.Counts[profiles.ProfileTypeGM] > 0 || nodeInfo.Counts[profiles.ProfileTypeMultiNICGM] > 0
+			if downtimeThresholdsSupported && isGM {
+				klog.V(tsparams.LogLevel).Infof(
+					"Skipping T-GM node %s because process downtime thresholds are supported", nodeInfo.Name)
+
+				continue
+			}
+
 			testRanAtLeastOnce = true
 
 			By("getting the event pod for the node " + nodeInfo.Name)
@@ -481,6 +497,12 @@ var _ = Describe("PTP Process Restart", Label(tsparams.LabelProcessRestart), fun
 	Context("GM process restart", func() {
 		It("validates ts2phc process recover after a ts2phc process restart",
 			reportxml.ID("59863"), func() {
+				// This kill falls within the ts2phc downtime threshold, so no FREERUN or clock class 248 event
+				// is expected. 91107 covers that case.
+				if downtimeThresholdsSupported {
+					Skip("A ts2phc restart within its downtime threshold reports no state change from PTP 5.1")
+				}
+
 				testRanAtLeastOnce := false
 
 				nodeInfoMap, err := profiles.GetNodeInfoMap(RANConfig.Spoke1APIClient)

@@ -53,6 +53,7 @@ Filters an `event.Event` object based on its properties.
 **Specific Event Filters:**
 
 - `IsType(eventType eventptp.EventType)`: Matches events of a specific PTP event type (e.g., `eventptp.PtpSyncState`).
+- `Before(t time.Time)`: Matches events whose time is before `t`. The event time is set on the node, so comparisons with times taken on the test host are subject to clock skew.
 
 #### `ValueFilter`
 

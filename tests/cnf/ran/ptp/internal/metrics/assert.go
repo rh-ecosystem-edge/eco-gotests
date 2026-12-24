@@ -23,10 +23,11 @@ const (
 // queryAssertOptions is a struct that holds the options for the AssertQuery function. It is unexported since the
 // QueryAssertOption functions should be used to configure it.
 type queryAssertOptions struct {
-	timeout        time.Duration
-	pollInterval   time.Duration
-	stableDuration time.Duration
-	startTime      time.Time
+	timeout         time.Duration
+	pollInterval    time.Duration
+	stableDuration  time.Duration
+	startTime       time.Time
+	strictStability bool
 }
 
 // newQueryAssertOptions creates a new queryAssertOptions struct with default values. This function should always be
@@ -90,6 +91,16 @@ func AssertWithStableDuration(stableDuration time.Duration) QueryAssertOption {
 		}
 
 		options.stableDuration = stableDuration
+	}
+}
+
+// AssertWithStrictStability makes the assertion fail at the first failed poll instead of resetting the running stable
+// duration, so the query must hold for every poll from the start time until the stable duration is reached. Combined
+// with [AssertWithStartTime], this checks a fixed window rather than any window within the timeout. It has no effect
+// without [AssertWithStableDuration]. Changes shorter than the poll interval can still go undetected.
+func AssertWithStrictStability() QueryAssertOption {
+	return func(options *queryAssertOptions) {
+		options.strictStability = true
 	}
 }
 
@@ -176,6 +187,10 @@ func AssertQuery[V constraints.Integer](
 			}
 
 			klog.V(tsparams.LogLevel).Infof("Query assert failed at time %s: %v", queryTime, err)
+
+			if opts.strictStability && opts.stableDuration > 0 {
+				return fmt.Errorf("query did not hold for %s from %s: %w", opts.stableDuration, opts.startTime, err)
+			}
 
 			// After a failure, update the queryTime to the next queryTime by adding the poll interval.
 			queryTime = queryTime.Add(opts.pollInterval)
