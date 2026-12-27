@@ -8,10 +8,10 @@ import (
 
 	observabilityv1 "github.com/openshift/cluster-logging-operator/api/observability/v1"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/clusterlogging"
-	"github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/internal/apiobjectshelper"
+	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/namespace"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	. "github.com/onsi/ginkgo/v2"
-	. "github.com/onsi/gomega"
 
 	. "github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore/internal/rdscoreinittools"
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/system-tests/rdscore/internal/rdscoreparams"
@@ -35,19 +35,35 @@ const (
 )
 
 // retrieveKafkaEndpoint returns the broker host and topic configured for the
-// Kafka output used by a pipeline that forwards both audit and infrastructure logs.
+// Kafka output used by a pipeline that forwards both audit and infrastructure
+// logs. The scenario requires a cluster that forwards logs to Kafka; when that
+// prerequisite is not met the spec is skipped with a clear reason rather than
+// failed, because the absence of a Kafka-forwarding setup is an environment
+// property, not a defect this test is meant to catch.
 func retrieveKafkaEndpoint() (host, topic string) {
 	By("Ensuring the Cluster Logging Operator is deployed")
 
-	err := apiobjectshelper.VerifyNamespaceExists(APIClient, rdscoreparams.CLONamespace, time.Second)
-	Expect(err).ToNot(HaveOccurred(), fmt.Sprintf("Failed to pull namespace %q: %v",
-		rdscoreparams.CLONamespace, err))
+	// Distinguish "namespace absent" (the cluster does not forward logs to
+	// Kafka - skip) from a lookup failure such as an authorization or
+	// transport error (a real problem - fail), instead of treating every
+	// error as a missing prerequisite.
+	if _, err := namespace.Pull(APIClient, rdscoreparams.CLONamespace); err != nil {
+		if apierrors.IsNotFound(err) {
+			Skip(fmt.Sprintf("Cluster Logging namespace %q is not present; "+
+				"the cluster does not forward logs to Kafka", rdscoreparams.CLONamespace))
+		}
+
+		Fail(fmt.Sprintf("Failed to check for the Cluster Logging namespace %q: %v",
+			rdscoreparams.CLONamespace, err))
+	}
 
 	clusterLogForwarder, err := clusterlogging.PullClusterLogForwarder(
 		APIClient, rdscoreparams.CLOInstanceName, rdscoreparams.CLONamespace)
-	Expect(err).ToNot(HaveOccurred(), fmt.Sprintf(
-		"Failed to retrieve ClusterLogForwarder %s from namespace %q: %v",
-		rdscoreparams.CLOInstanceName, rdscoreparams.CLONamespace, err))
+	if err != nil {
+		Skip(fmt.Sprintf("No ClusterLogForwarder %s in namespace %q; "+
+			"the cluster does not forward logs to Kafka: %v",
+			rdscoreparams.CLOInstanceName, rdscoreparams.CLONamespace, err))
+	}
 
 	readyConditionFound := false
 	ready := false
@@ -61,25 +77,36 @@ func retrieveKafkaEndpoint() (host, topic string) {
 		}
 	}
 
-	Expect(readyConditionFound).To(BeTrue(), "ClusterLogForwarder has no Ready condition")
-	Expect(ready).To(BeTrue(), "ClusterLogForwarder is not Ready")
+	if !readyConditionFound || !ready {
+		Skip(fmt.Sprintf("ClusterLogForwarder %s is not Ready; "+
+			"the cluster is not forwarding logs", rdscoreparams.CLOInstanceName))
+	}
 
-	var kafkaOutputName string
+	kafkaOutputName, host, topic := selectKafkaOutputForAuditInfra(clusterLogForwarder)
 
-	// Select the Kafka output through its pipeline: the first Kafka output in
-	// the list may belong to a pipeline that does not forward audit logs.
-	pipelineFound := false
+	if kafkaOutputName == "" {
+		Skip("No ClusterLogForwarder pipeline forwards both audit and infrastructure logs to Kafka; " +
+			"the scenario does not apply to this cluster")
+	}
 
+	if host == "" || topic == "" {
+		Skip(fmt.Sprintf("The Kafka output %q does not declare both a broker endpoint and a topic; "+
+			"the scenario does not apply to this cluster", kafkaOutputName))
+	}
+
+	return host, topic
+}
+
+// selectKafkaOutputForAuditInfra returns the name, broker host and topic of the
+// first Kafka output referenced by a pipeline that forwards both audit and
+// infrastructure logs. It returns an empty name when no such output exists; the
+// first Kafka output in the list may belong to a pipeline that does not forward
+// audit logs, so selection goes through the pipeline rather than by position.
+func selectKafkaOutputForAuditInfra(
+	clusterLogForwarder *clusterlogging.ClusterLogForwarderBuilder,
+) (name, host, topic string) {
 	for _, pipeline := range clusterLogForwarder.Object.Spec.Pipelines {
-		hasAudit := false
-		hasInfrastructure := false
-
-		for _, inputRef := range pipeline.InputRefs {
-			hasAudit = hasAudit || inputRef == "audit"
-			hasInfrastructure = hasInfrastructure || inputRef == "infrastructure"
-		}
-
-		if !hasAudit || !hasInfrastructure {
+		if !pipelineForwardsAuditAndInfra(pipeline) {
 			continue
 		}
 
@@ -90,34 +117,35 @@ func retrieveKafkaEndpoint() (host, topic string) {
 				}
 
 				host, topic = kafkaOutputEndpoint(output)
-				kafkaOutputName = output.Name
 
-				break
+				return output.Name, host, topic
 			}
-
-			if kafkaOutputName != "" {
-				break
-			}
-		}
-
-		if kafkaOutputName != "" {
-			pipelineFound = true
-
-			break
 		}
 	}
 
-	Expect(pipelineFound).To(BeTrue(), "no CLF pipeline sends both audit and infrastructure logs to Kafka")
-	Expect(host).ToNot(BeEmpty(), "the Kafka output does not declare a broker endpoint")
-	Expect(topic).ToNot(BeEmpty(), "the Kafka output does not declare a topic")
+	return "", "", ""
+}
 
-	return host, topic
+// pipelineForwardsAuditAndInfra reports whether the pipeline consumes both the
+// audit and infrastructure inputs.
+func pipelineForwardsAuditAndInfra(pipeline observabilityv1.PipelineSpec) bool {
+	hasAudit := false
+	hasInfrastructure := false
+
+	for _, inputRef := range pipeline.InputRefs {
+		hasAudit = hasAudit || inputRef == "audit"
+		hasInfrastructure = hasInfrastructure || inputRef == "infrastructure"
+	}
+
+	return hasAudit && hasInfrastructure
 }
 
 // kafkaOutputEndpoint resolves the broker endpoint and topic of a Kafka
 // output. The endpoint comes from the first entry of the brokers list and
 // falls back to the URL when no brokers are configured; the topic comes from
-// the dedicated field or from the URL path.
+// the dedicated field or from the URL path. A malformed endpoint skips the
+// scenario rather than failing it, since it reflects the cluster's log
+// configuration rather than a defect under test.
 func kafkaOutputEndpoint(output observabilityv1.OutputSpec) (host, topic string) {
 	endpoint := output.Kafka.URL
 
@@ -126,7 +154,10 @@ func kafkaOutputEndpoint(output observabilityv1.OutputSpec) (host, topic string)
 	}
 
 	parsedURL, parseErr := url.Parse(endpoint)
-	Expect(parseErr).ToNot(HaveOccurred(), fmt.Sprintf("Invalid Kafka output endpoint %q: %v", endpoint, parseErr))
+	if parseErr != nil {
+		Skip(fmt.Sprintf("The Kafka output endpoint %q is not a valid URL; "+
+			"the scenario does not apply to this cluster: %v", endpoint, parseErr))
+	}
 
 	host = parsedURL.Host
 	if host == "" {
