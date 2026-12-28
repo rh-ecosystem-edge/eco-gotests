@@ -172,6 +172,8 @@ var _ = Describe("KMM", Label(kmmparams.LabelSuite, kmmparams.LabelSanity), func
 		It("should generate events on nodes when module is loaded", reportxml.ID("68106"), func() {
 			totalNodes, err := get.NumberOfNodesForSelector(APIClient, GeneralConfig.WorkerLabelMap)
 			Expect(err).ToNot(HaveOccurred(), "failed to determine the expected number of module events")
+			Expect(totalNodes).To(BeNumerically(">", 0),
+				"no nodes match the worker label selector %v", GeneralConfig.WorkerLabelMap)
 
 			By("Waiting for ModuleLoaded and ModuleUnloaded events (informational only)")
 
