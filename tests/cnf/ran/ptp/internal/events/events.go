@@ -65,12 +65,28 @@ func WaitForEvent(
 	timeout time.Duration,
 	filter EventFilter,
 	options ...WaitForEventOption) error {
+	_, err := WaitForMatchingEvent(eventPod, startTime, timeout, filter, options...)
+
+	return err
+}
+
+// WaitForMatchingEvent is like [WaitForEvent] but also returns the first event that matched the filter. This allows
+// callers to use details of the matched event, such as its time, in later assertions. On error, the returned event is
+// the zero value and must not be used.
+func WaitForMatchingEvent(
+	eventPod *pod.Builder,
+	startTime time.Time,
+	timeout time.Duration,
+	filter EventFilter,
+	options ...WaitForEventOption) (event.Event, error) {
 	combinedOptions := waitForEventOptions{container: "cloud-event-consumer"}
 	for _, option := range options {
 		option(&combinedOptions)
 	}
 
-	return wait.PollUntilContextTimeout(
+	var matchedEvent event.Event
+
+	err := wait.PollUntilContextTimeout(
 		context.TODO(), 5*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
 			// The next start time is taken before the logs are fetched, so no logs are missed, and it only
 			// replaces the current one once the read succeeds, so a failed read is retried from the same
@@ -95,8 +111,17 @@ func WaitForEvent(
 
 			klog.V(tsparams.LogLevel).Infof("Extracted events: %#v\nFilter: %#v", extractedEvents, filter)
 
-			return slices.ContainsFunc(extractedEvents, filter.Filter), nil
+			matchIndex := slices.IndexFunc(extractedEvents, filter.Filter)
+			if matchIndex < 0 {
+				return false, nil
+			}
+
+			matchedEvent = extractedEvents[matchIndex]
+
+			return true, nil
 		})
+
+	return matchedEvent, err
 }
 
 // extractEventsFromLogs extracts events from the logs of either the cloud event consumer or the cloud event proxy

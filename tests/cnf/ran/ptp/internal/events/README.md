@@ -25,6 +25,19 @@ func WaitForEvent(
 - `filter`: An `EventFilter` implementation that defines the criteria for a matching event.
 - `options`: Optional parameters to customize log retrieval and filtering behavior.
 
+### `WaitForMatchingEvent`
+
+Same as `WaitForEvent`, but also returns the first event that matched the filter, so callers can use its details (for example, its time) in later assertions. On error, the returned event is the zero value and must not be used.
+
+```go
+func WaitForMatchingEvent(
+    eventPod *pod.Builder,
+    startTime time.Time,
+    timeout time.Duration,
+    filter EventFilter,
+    options ...WaitForEventOption) (event.Event, error)
+```
+
 ### Options
 
 The `WaitForEvent` function accepts several optional parameters:
