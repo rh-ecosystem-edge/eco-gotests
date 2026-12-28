@@ -22,6 +22,15 @@ const (
 type OCloudConfig struct {
 	*systemtestsconfig.SystemTestsConfig
 
+	// MCPPRName identifies the ProvisioningRequest to check against the spoke.
+	MCPPRName string `yaml:"mcp_pr_name" envconfig:"ECO_OCLOUD_MCP_PR_NAME"`
+	// MCPSpokeKubeconfig selects the spoke whose pools should converge.
+	MCPSpokeKubeconfig string `yaml:"mcp_spoke_kubeconfig" envconfig:"ECO_OCLOUD_MCP_SPOKE_KUBECONFIG"`
+	// MCPTransition optionally observes a CI-driven change after the initial checks.
+	MCPTransition string `yaml:"mcp_transition" envconfig:"ECO_OCLOUD_MCP_TRANSITION"`
+	// MCPTimeout limits each transition.
+	MCPTimeout time.Duration `yaml:"mcp_timeout" envconfig:"ECO_OCLOUD_MCP_TIMEOUT"`
+
 	// GenerateSeedImage true to generate the seed image
 	GenerateSeedImage bool `yaml:"ibi_generate_seed_image" envconfig:"ECO_OCLOUD_IBI_GENERATE_SEED_IMAGE"`
 	// IbiBaseImagePath base image path
