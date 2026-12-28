@@ -141,6 +141,23 @@ These inputs are specific to the O-RAN test suite.
 * `ECO_CNF_RAN_MOCK_SMO_NAMESPACE`: Namespace where the mock SMO is deployed.
 * `ECO_CNF_RAN_MOCK_SMO_SUBDOMAIN`: Subdomain for the mock SMO route (the SMO registered in the inventory CR).
 
+#### Grouped per-node input in provisioning case 77394
+
+Site YAML still requires `namespace~name`. If the hub returns a bare name on a live request, the
+test needs permission to list ClusterTemplates and requires a unique match by name and version
+across namespaces. For each populated group the test checks the requested profile in
+`hwMgmtParameters.nodeGroupData`, falling back to the template default for that group.
+
+Use the existing provisioning input variables above for MNO or a supported SNO fixture. For grouped input,
+supply named groups with installer roles and labeled interfaces in the ClusterInstance defaults. Each
+allocated node must expose its boot interface under the label `boot-interface`. The hub account needs
+read access to the referenced ConfigMap and the generated ClusterInstance in the cluster namespace.
+
+The provisioning case matches hosts by name across the request, allocation, rendered ClusterInstance and
+spoke. It checks address expansion, hardware identity, BMC references and the absence of intermediate fields.
+An allocation without a hostname must have a unique matching boot MAC and group. Flat requests keep their
+existing checks. This case validates the provisioned state. Worker removal and restoration run separately.
+
 ### Running the RAN test suites
 
 Except for the container namespace hiding tests, a dump of relevant CRs will be generated for failed tests only when `ECO_ENABLE_REPORT=true`.

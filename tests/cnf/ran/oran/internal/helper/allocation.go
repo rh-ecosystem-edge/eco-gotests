@@ -1,8 +1,10 @@
 package helper
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	hardwaremanagementv1alpha1 "github.com/openshift-kni/oran-o2ims/api/hardwaremanagement/v1alpha1"
 	provisioningv1alpha1 "github.com/openshift-kni/oran-o2ims/api/provisioning/v1alpha1"
@@ -46,7 +48,16 @@ func VerifyAllocatedHardwareForPR(prBuilder *oran.ProvisioningRequestBuilder) er
 		}
 	}
 
-	expectedProfiles, profileErr := expectedHwProfilesByGroup(prBuilder)
+	template, err := templateForRequest(prBuilder)
+	if err != nil {
+		return errors.Join(err, joinErrors(accumulatedErrors))
+	}
+
+	if err := verifyGroupedInput(prBuilder, template, allocatedByID); err != nil {
+		accumulatedErrors = append(accumulatedErrors, err)
+	}
+
+	expectedProfiles, profileErr := expectedHwProfilesByGroup(template, prBuilder.Object.Spec.TemplateParameters.Raw)
 	if profileErr != nil && !errors.Is(profileErr, errSkipHwProfileVerification) {
 		accumulatedErrors = append(accumulatedErrors, profileErr)
 	}
@@ -132,7 +143,7 @@ func verifyAllocatedNodeHardware(
 
 	if !profileFound {
 		accumulatedErrors = append(accumulatedErrors, fmt.Errorf(
-			"AllocatedNode %s group %q has no matching HardwareProfile in ClusterTemplate",
+			"AllocatedNode %s group %q has no matching HardwareProfile in the request or template",
 			resourceID, groupName))
 	} else if allocatedNode.Object.Spec.HwProfile != expectedProfile {
 		accumulatedErrors = append(accumulatedErrors, fmt.Errorf(
@@ -202,10 +213,20 @@ func verifyBMHAllocatedNodeLabel(allocatedNode *oran.AllocatedNodeBuilder) error
 	return nil
 }
 
-// expectedHwProfilesByGroup returns a map of nodeGroupData name (and role) to HardwareProfile name from the PR's
-// ClusterTemplate.
-func expectedHwProfilesByGroup(prBuilder *oran.ProvisioningRequestBuilder) (map[string]string, error) {
-	clusterTemplateNamespace, clusterTemplateBaseName, err := SplitClusterTemplateName(prBuilder.Object.Spec.TemplateName)
+func templateForRequest(prBuilder *oran.ProvisioningRequestBuilder) (*oran.ClusterTemplateBuilder, error) {
+	spec := prBuilder.Object.Spec
+	// Some hubs return a bare template name on an already provisioned request.
+	// Keep validation strict for qualified names and for new YAML input.
+	if spec.TemplateName != "" && !strings.Contains(spec.TemplateName, "~") {
+		templates, err := oran.ListClusterTemplates(HubAPIClient)
+		if err != nil {
+			return nil, fmt.Errorf("list templates for unqualified request: %w", err)
+		}
+
+		return uniqueLiveTemplate(templates, spec.TemplateName, spec.TemplateVersion)
+	}
+
+	clusterTemplateNamespace, clusterTemplateBaseName, err := SplitClusterTemplateName(spec.TemplateName)
 	if err != nil {
 		return nil, err
 	}
@@ -217,6 +238,78 @@ func expectedHwProfilesByGroup(prBuilder *oran.ProvisioningRequestBuilder) (map[
 		return nil, fmt.Errorf("pull ClusterTemplate %s/%s: %w", clusterTemplateNamespace, clusterTemplateName, err)
 	}
 
+	return clusterTemplate, nil
+}
+
+func uniqueLiveTemplate(templates []*oran.ClusterTemplateBuilder,
+	name, version string) (*oran.ClusterTemplateBuilder, error) {
+	var match *oran.ClusterTemplateBuilder
+
+	for _, candidate := range templates {
+		object := candidate.Object
+		if object.Name != name+"."+version || object.Spec.Name != name || object.Spec.Version != version {
+			continue
+		}
+
+		if match != nil {
+			return nil, fmt.Errorf("ambiguous ClusterTemplate %s.%s across namespaces", name, version)
+		}
+
+		match = candidate
+	}
+
+	if match == nil || match.Object.DeletionTimestamp != nil {
+		return nil, fmt.Errorf("no active ClusterTemplate for %s.%s", name, version)
+	}
+
+	return match, nil
+}
+
+// Named groups can share a role but request different profiles. Keep role aliases for flat input only.
+func expectedHwProfilesByGroup(template *oran.ClusterTemplateBuilder, raw []byte) (map[string]string, error) {
+	var params struct {
+		ClusterInstanceParameters groupedInput
+		HwMgmtParameters          struct {
+			NodeGroupData []struct{ Name, HwProfile string }
+		}
+	}
+
+	if err := json.Unmarshal(raw, &params); err != nil {
+		return nil, fmt.Errorf("decode hardware profiles: %w", err)
+	}
+
+	if params.ClusterInstanceParameters.NodeGroups == nil {
+		return flatHwProfiles(template)
+	}
+
+	profiles := map[string]string{}
+	for _, group := range template.Object.Spec.TemplateDefaults.HwMgmtDefaults.NodeGroupData {
+		profiles[group.Name] = group.HwProfile
+	}
+
+	seen := map[string]bool{}
+	for _, group := range params.HwMgmtParameters.NodeGroupData {
+		if group.Name == "" || seen[group.Name] {
+			return nil, fmt.Errorf("empty or duplicate hardware group %q", group.Name)
+		}
+
+		seen[group.Name] = true
+		if group.HwProfile != "" {
+			profiles[group.Name] = group.HwProfile
+		}
+	}
+
+	for _, group := range params.ClusterInstanceParameters.NodeGroups {
+		if len(group.Nodes) > 0 && profiles[group.Name] == "" {
+			return nil, fmt.Errorf("no hardware profile for requested group %q", group.Name)
+		}
+	}
+
+	return profiles, nil
+}
+
+func flatHwProfiles(clusterTemplate *oran.ClusterTemplateBuilder) (map[string]string, error) {
+	clusterTemplateName := clusterTemplate.Object.Name
 	nodeGroupData := clusterTemplate.Object.Spec.TemplateDefaults.HwMgmtDefaults.NodeGroupData
 	if len(nodeGroupData) == 0 {
 		klog.V(tsparams.LogLevel).Infof(
@@ -252,18 +345,12 @@ func expectedHwProfilesByGroup(prBuilder *oran.ProvisioningRequestBuilder) (map[
 
 // NodeGroupRolesByName maps ClusterTemplate nodeGroupData names to roles for AllocatedNode GroupName resolution.
 func NodeGroupRolesByName(prBuilder *oran.ProvisioningRequestBuilder) (map[string]string, error) {
-	clusterTemplateNamespace, clusterTemplateBaseName, err := SplitClusterTemplateName(prBuilder.Object.Spec.TemplateName)
+	clusterTemplate, err := templateForRequest(prBuilder)
 	if err != nil {
 		return nil, err
 	}
 
-	clusterTemplateName := clusterTemplateBaseName + "." + prBuilder.Object.Spec.TemplateVersion
-
-	clusterTemplate, err := oran.PullClusterTemplate(HubAPIClient, clusterTemplateName, clusterTemplateNamespace)
-	if err != nil {
-		return nil, fmt.Errorf("pull ClusterTemplate %s/%s: %w", clusterTemplateNamespace, clusterTemplateName, err)
-	}
-
+	clusterTemplateName := clusterTemplate.Object.Name
 	nodeGroupData := clusterTemplate.Object.Spec.TemplateDefaults.HwMgmtDefaults.NodeGroupData
 	if len(nodeGroupData) == 0 {
 		return nil, fmt.Errorf("ClusterTemplate %s has no hwMgmtDefaults.nodeGroupData", clusterTemplateName)
