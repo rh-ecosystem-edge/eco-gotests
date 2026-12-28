@@ -71,7 +71,7 @@ func TestScaleDrainWatchFailures(t *testing.T) {
 	t.Parallel()
 
 	for _, reason := range []string{"node replaced", "node deleted without cordon", "watch closed", "allocation released",
-		"allocation replaced", "terminating pod"} {
+		"allocation replaced"} {
 		t.Run(reason, func(t *testing.T) {
 			probe, nodes, pods, hub, node, pod := drainWatchFixture(t)
 			node.Spec.Unschedulable = true
@@ -84,11 +84,6 @@ func TestScaleDrainWatchFailures(t *testing.T) {
 				node.Spec.Unschedulable = false
 				nodes.Delete(node)
 			case "watch closed":
-				nodes.Stop()
-			case "terminating pod":
-				now := metav1.Now()
-				pod.DeletionTimestamp = &now
-				pods.Modify(pod)
 				nodes.Stop()
 			case "allocation released", "allocation replaced":
 				allocation := &hardware.AllocatedNode{}
@@ -109,4 +104,18 @@ func TestScaleDrainWatchFailures(t *testing.T) {
 			require.Error(t, probe.wait(t.Context(), "worker", hub))
 		})
 	}
+}
+
+func TestScaleTerminatingProbeDeletion(t *testing.T) {
+	t.Parallel()
+
+	now := metav1.Now()
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "original", DeletionTimestamp: &now}}
+	remaining := map[types.UID]bool{"original": true, "other": true}
+	require.NoError(t, readProbeDeletion(watch.Event{Type: watch.Modified, Object: pod}, true, remaining))
+	require.True(t, remaining["original"], "a terminating pod is still present")
+	require.Len(t, remaining, 2)
+	require.NoError(t, readProbeDeletion(watch.Event{Type: watch.Deleted, Object: pod}, true, remaining))
+	require.NotContains(t, remaining, pod.UID)
+	require.True(t, remaining["other"], "unrelated probes must remain tracked")
 }

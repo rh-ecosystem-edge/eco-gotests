@@ -84,8 +84,12 @@ func readScaleInventory(request *provisioning.ProvisioningRequest, hosts []strin
 		names[node.Name] = host
 	}
 
-	if len(inventory) != len(hosts) || len(nar.Object.Status.Properties.NodeNames) != len(hosts) {
+	if len(inventory) != len(hosts) {
 		return nil, fmt.Errorf("expected %d nodes in NAR and allocation inventory", len(hosts))
+	}
+
+	if err := checkScaleNodeNames(nar.Object.Status.Properties.NodeNames, names); err != nil {
+		return nil, err
 	}
 
 	if err := checkScaleReferences(request, names, hosts); err != nil {
@@ -250,6 +254,15 @@ func checkReleasedHardware(server *metal3.BareMetalHost) error {
 	if server.Status.Provisioning.State != metal3.StateAvailable || server.Spec.Online ||
 		server.Spec.ConsumerRef != nil || server.Labels[allocationLabel] != "" {
 		return fmt.Errorf("hardware is not available, offline and unclaimed")
+	}
+
+	return nil
+}
+
+func checkScaleNodeNames(nodeNames []string, allocations map[string]string) error {
+	if len(nodeNames) != len(allocations) ||
+		!maps.Equal(scaleHostnameSet(nodeNames), scaleHostnameSet(slices.Collect(maps.Keys(allocations)))) {
+		return fmt.Errorf("NAR nodeNames do not match live allocations")
 	}
 
 	return nil

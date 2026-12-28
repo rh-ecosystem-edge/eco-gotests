@@ -61,6 +61,7 @@ func scaleAgentFixture(t *testing.T) (runtimeclient.WithWatch, runtimeclient.Wit
 	require.Len(t, installations, 1)
 	// Model completed scale-in. Only this host becomes unclaimed, available and offline.
 	delete(server.Labels, allocationLabel)
+	delete(server.Labels, scaleInfraEnvLabel)
 	server.Spec.Online = false
 	server.Status.Provisioning.State = metal3.StateAvailable
 	key := runtimeclient.ObjectKeyFromObject(server)
@@ -109,7 +110,7 @@ func TestScaleStaleAgentRecovery(t *testing.T) {
 	server := &metal3.BareMetalHost{}
 	require.NoError(t, hub.Get(ctx, runtimeclient.ObjectKeyFromObject(installations["worker"].hardware), server))
 	server.Spec.Online = true
-	server.Labels[allocationLabel] = "replacement"
+	server.Labels = map[string]string{allocationLabel: "replacement"}
 	require.NoError(t, hub.Update(ctx, server))
 	require.NoError(t, installations.retireReleased(ctx, hub, spoke, request))
 
@@ -152,6 +153,15 @@ func TestScaleAgentRecoveryGuards(t *testing.T) {
 			require.NoError(t, hub.Get(ctx, runtimeclient.ObjectKeyFromObject(i["worker"].hardware), b))
 			b.Spec.Online = true
 			require.NoError(t, hub.Update(ctx, b))
+		},
+		"infraenv rebound": func(
+			t *testing.T, ctx context.Context, hub, spoke runtimeclient.Client, i scaleInstallations) {
+			t.Helper()
+
+			server := &metal3.BareMetalHost{}
+			require.NoError(t, hub.Get(ctx, runtimeclient.ObjectKeyFromObject(i["worker"].hardware), server))
+			server.Labels = map[string]string{scaleInfraEnvLabel: "other-infraenv"}
+			require.NoError(t, hub.Update(ctx, server))
 		},
 		"infraenv replaced": func(
 			t *testing.T, ctx context.Context, hub, spoke runtimeclient.Client, i scaleInstallations) {
@@ -252,4 +262,14 @@ func TestScaleAgentDeleteConflict(t *testing.T) {
 	err := installations.retireReleased(ctx, guarded, spoke, request)
 	require.True(t, apierrors.IsConflict(err))
 	require.ErrorContains(t, installations.removed(ctx, hub), "still exists")
+}
+
+func TestScaleRecoveryWithRetainedInfraEnvLabel(t *testing.T) {
+	t.Parallel()
+	hub, spoke, installations, request := scaleAgentFixture(t)
+	server := &metal3.BareMetalHost{}
+	require.NoError(t, hub.Get(t.Context(), runtimeclient.ObjectKeyFromObject(installations["worker"].hardware), server))
+	server.Labels = map[string]string{scaleInfraEnvLabel: "iso"}
+	require.NoError(t, hub.Update(t.Context(), server))
+	require.NoError(t, installations.retireReleased(t.Context(), hub, spoke, request))
 }

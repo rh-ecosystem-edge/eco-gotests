@@ -224,9 +224,10 @@ func (installation scaleInstallation) checkReleased(ctx context.Context, hub, sp
 		return err
 	}
 
+	infraenvLabel := hardware.Labels[scaleInfraEnvLabel]
 	if hardware.UID != installation.hardware.UID || hardware.DeletionTimestamp != nil ||
 		hardware.Spec.BootMACAddress != installation.hardware.Spec.BootMACAddress ||
-		hardware.Labels[scaleInfraEnvLabel] != installation.infraenv.Name {
+		(infraenvLabel != "" && infraenvLabel != installation.infraenv.Name) {
 		return fmt.Errorf("released hardware identity changed for %s", host)
 	}
 

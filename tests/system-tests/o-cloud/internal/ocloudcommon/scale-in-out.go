@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -13,6 +14,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	provisioningv1alpha1 "github.com/openshift-kni/oran-o2ims/api/provisioning/v1alpha1"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/nodes"
@@ -86,27 +89,37 @@ func verifyScaleWorkers(ctx SpecContext, workersToRemove int) {
 
 	// Submit the resourceVersion read during preflight. Refreshing it here could overwrite a concurrent edit.
 	updatedAfter := time.Now().Add(-5 * time.Second).Truncate(time.Second)
-	err = HubAPIClient.Update(ctx, scaled)
-	Expect(err).NotTo(HaveOccurred(), "scale-in update failed")
+	intended := scaled.DeepCopy()
+
+	var updateErr error
+
 	DeferCleanup(func(cleanupCtx SpecContext) {
 		By("Restoring the original request only if this test still owns the change")
 
-		waitForScaleRelease(cleanupCtx, scaled, inventory, selectedSet, updatedAfter, timeout)
+		ownedChange := waitForScaleChange(cleanupCtx, baseline, intended, updateErr, timeout)
+		if ownedChange == nil {
+			return
+		}
+
+		waitForScaleRelease(cleanupCtx, ownedChange, inventory, selectedSet, updatedAfter, timeout)
 
 		// Do not let a stale completed Agent cause adoption of a cleaned disk during restoration.
 		// A failed scale-in assertion remains failed even when this recovery succeeds.
 		if len(installations) > 0 {
 			By("Checking installation Agent cleanup before restoring the original request")
 			Eventually(func() error {
-				return installations.retireReleased(cleanupCtx, HubAPIClient, ScaleSpokeAPIClient, scaled)
+				return installations.retireReleased(cleanupCtx, HubAPIClient, ScaleSpokeAPIClient, ownedChange)
 			}).WithContext(cleanupCtx).WithTimeout(timeout).WithPolling(scaleSpokePollInterval).Should(Succeed())
 		}
 
-		restored := restoreScaleProvisioningRequest(cleanupCtx, baseline, scaled, timeout)
+		restored := restoreScaleProvisioningRequest(cleanupCtx, baseline, ownedChange, timeout)
 		expectScalePRHostnames(restored, originalHostnames)
 		waitForScaleSpokeNodes(cleanupCtx, originalHostnames, nil, timeout)
 		inventory.verify(cleanupCtx, restored.Object, originalHostnames, selectedSet, spokeNodes, true, timeout)
-	}, NodeTimeout(5*timeout+time.Minute))
+	}, NodeTimeout(6*timeout+time.Minute))
+
+	updateErr = HubAPIClient.Update(ctx, scaled)
+	Expect(updateErr).NotTo(HaveOccurred(), "scale-in update failed")
 
 	if len(drain) > 0 {
 		drain.observe(ctx, timeout)
@@ -778,4 +791,63 @@ func waitForScaleRelease(ctx SpecContext, expected *provisioningv1alpha1.Provisi
 
 		return inventory.verifyRelease(selected)
 	}).WithContext(ctx).WithTimeout(timeout).WithPolling(scaleSpokePollInterval).Should(Succeed())
+}
+
+// Resolve a lost update response from authoritative state, without trusting the mutated client object.
+func scaleChangeNeedsCleanup(baseline, intended, live *provisioningv1alpha1.ProvisioningRequest, updateErr error,
+) (bool, error) {
+	if scaleUpdateRejected(updateErr) {
+		return false, nil
+	}
+
+	if checkScaleOwnership(baseline, live) == nil {
+		return false, nil
+	}
+
+	expected := intended.DeepCopy()
+
+	expected.Generation = baseline.Generation + 1
+	if err := checkScaleOwnership(expected, live); err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
+// A rejected write cannot own a concurrent edit, even if another actor submitted the same desired spec.
+func scaleUpdateRejected(err error) bool {
+	return slices.Contains([]metav1.StatusReason{
+		metav1.StatusReasonBadRequest, metav1.StatusReasonUnauthorized, metav1.StatusReasonForbidden,
+		metav1.StatusReasonNotFound, metav1.StatusReasonAlreadyExists, metav1.StatusReasonConflict,
+		metav1.StatusReasonInvalid, metav1.StatusReasonMethodNotAllowed, metav1.StatusReasonRequestEntityTooLarge,
+	}, apierrors.ReasonForError(err))
+}
+
+func waitForScaleChange(ctx SpecContext, baseline, intended *provisioningv1alpha1.ProvisioningRequest,
+	updateErr error, timeout time.Duration) *provisioningv1alpha1.ProvisioningRequest {
+	if scaleUpdateRejected(updateErr) {
+		return nil
+	}
+
+	var owned *provisioningv1alpha1.ProvisioningRequest
+
+	Eventually(func() error {
+		current, err := oran.PullPR(HubAPIClient, baseline.Name)
+		if err != nil {
+			return err
+		}
+
+		needed, err := scaleChangeNeedsCleanup(baseline, intended, current.Object, updateErr)
+		if err != nil {
+			return StopTrying("request changed").Wrap(err)
+		}
+
+		if needed {
+			owned = current.Object.DeepCopy()
+		}
+
+		return nil
+	}).WithContext(ctx).WithTimeout(timeout).WithPolling(scalePRPollInterval).Should(Succeed())
+
+	return owned
 }

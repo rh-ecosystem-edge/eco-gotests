@@ -147,3 +147,19 @@ func TestScaleGroupReservation(t *testing.T) {
 	assert.Equal(t, []string{"c"}, removableScaleWorkers(requested, []string{"a", "b", "c", "d"}))
 	assert.Equal(t, []string{"b", "c"}, removableScaleWorkers(nil, []string{"a", "b", "c"}))
 }
+
+func TestScaleNodeNamesMembership(t *testing.T) {
+	t.Parallel()
+
+	allocations := map[string]string{"new-a": "worker-a", "keep-b": "worker-b"}
+	require.NoError(t, checkScaleNodeNames([]string{"keep-b", "new-a"}, allocations))
+
+	for name, names := range map[string][]string{
+		"stale identity": {"old-a", "keep-b"},
+		"duplicate":      {"new-a", "new-a"},
+		"missing":        {"new-a"},
+		"extra":          {"new-a", "keep-b", "extra"},
+	} {
+		t.Run(name, func(t *testing.T) { require.ErrorContains(t, checkScaleNodeNames(names, allocations), "nodeNames") })
+	}
+}

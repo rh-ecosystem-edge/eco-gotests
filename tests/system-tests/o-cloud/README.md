@@ -82,11 +82,11 @@ Agent blocks restoration and requires inspection. A recovery does not clear an e
 therefore needs get/list access to Agents and InfraEnvs and delete access to Agents. No hardware spec, status or
 finalizer is edited by this recovery.
 
-Replacement workers must have fresh node and allocation UIDs in the same groups. Retained nodes and allocations must keep their identities. The update uses the original resource version. Cleanup refuses to overwrite a concurrent edit or replacement. If that guard trips, inspect the live request before restoring capacity manually.
+Replacement workers must have fresh node and allocation UIDs in the same groups. Retained nodes and allocations must keep their identities. The update uses the original resource version. Recovery is registered before submitting scale-in. If the response is lost, cleanup rereads the request and accepts only the same UID, intended specification and next generation. An unchanged request needs no restoration; a rejected write cannot claim another actor's edit. Cleanup refuses to overwrite a concurrent edit or replacement. If that guard trips, inspect the live request before restoring capacity manually.
 
 Role detection uses the existing `ECO_KUBERNETES_ROLE_PREFIX`, `ECO_WORKER_LABEL`, and `ECO_CONTROL_PLANE_LABEL` settings documented in the [general configuration](../../README.md). Standard master/control-plane labels remain protected when custom labels are configured.
 
-Each scale update must reach an observed generation and a Fulfilled status updated after the operation began, using the same timestamp allowance as the MNO upgrade tests. Restoration cleanup has a separate deadline of five times `ECO_OCLOUD_SCALE_TIMEOUT` plus one minute, covering completion of scale-in, Agent cleanup, the controller, node readiness and hardware checks when cleanup starts after a suite timeout or interruption.
+Each scale update must reach an observed generation and a Fulfilled status updated after the operation began, using the same timestamp allowance as the MNO upgrade tests. Restoration cleanup has a separate deadline of six times `ECO_OCLOUD_SCALE_TIMEOUT` plus one minute, covering resolution of the submitted update, completion of scale-in, Agent cleanup, the controller, node readiness and hardware checks when cleanup starts after a suite timeout or interruption.
 
 ```bash
 export KUBECONFIG=/path/to/hub-kubeconfig
