@@ -240,6 +240,22 @@ var _ = Describe(
 				Label("nmstate", "validate-policies"), reportxml.ID("71846"),
 				rdscorecommon.VerifyAllNNCPsAreOK)
 
+			It("Should create route-rule successfully",
+				Label("nmstate", "route-rule", "route-rule-add"), reportxml.ID("91234"),
+				rdscorecommon.VerifyRouteRuleAdd)
+
+			It("Should modify route-rule using remove-then-add pattern",
+				Label("nmstate", "route-rule", "route-rule-modify"), reportxml.ID("91235"),
+				rdscorecommon.VerifyRouteRuleModify)
+
+			It("Should demonstrate in-place modification creates duplicates (NGC-52 limitation)",
+				Label("nmstate", "route-rule", "route-rule-negative"), reportxml.ID("91236"),
+				rdscorecommon.VerifyRouteRuleNegative)
+
+			It("Should delete route-rule successfully",
+				Label("nmstate", "route-rule", "route-rule-delete"), reportxml.ID("91237"),
+				rdscorecommon.VerifyRouteRuleDelete)
+
 			It("Verifies CephFS",
 				Label("persistent-storage", "odf-cephfs-pvc"), reportxml.ID("71850"), MustPassRepeatedly(3),
 				rdscorecommon.VerifyCephFSPVC)
