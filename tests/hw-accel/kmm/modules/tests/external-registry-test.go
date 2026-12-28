@@ -183,7 +183,6 @@ var _ = Describe("KMM", Label(kmmparams.LabelSuite, kmmparams.LabelSanity), func
 			// the other tests in this context (labels, pods, NMC status).
 			err = await.ModuleLifecycleEvents(APIClient, kmmparams.DefaultNodesNamespace,
 				localNsName, moduleName, totalNodes, await.ModuleLifecycleEventsDefaultTimeout)
-
 			if err != nil {
 				GinkgoWriter.Printf("WARNING: module lifecycle events not confirmed (informational, not failing): %v\n", err)
 			} else {
