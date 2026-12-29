@@ -78,6 +78,14 @@ const (
 	PRKubePrefixDetailsSubstring = `targets a reserved namespace (prefix "kube-")`
 	// PRDNS1123DetailsSubstring is a substring of API error detail when clusterName is not DNS-1123 compliant.
 	PRDNS1123DetailsSubstring = "not a valid DNS-1123 label"
+	// PRNonexistentHWProfileErrorSubstring is the admission webhook error substring when a
+	// ProvisioningRequest references a ClusterTemplate whose hardware profile does not exist. Operator
+	// releases before OCPBUGS-156492 reported this as the referenced ClusterTemplate not existing.
+	PRNonexistentHWProfileErrorSubstring = "does not exist"
+	// PRClusterTemplateNotValidatedErrorSubstring is the admission webhook error substring returned by
+	// operator releases with OCPBUGS-156492 and later when the referenced ClusterTemplate exists but has
+	// not passed validation, for example because its hardware profile does not exist.
+	PRClusterTemplateNotValidatedErrorSubstring = "has not passed validation"
 )
 
 const (
