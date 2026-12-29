@@ -27,7 +27,7 @@ Container images used for network test cases:
 | Name                                      | Description                                                       |
 |-------------------------------------------|-------------------------------------------------------------------|
 | [cni](cni/cni_suite_test.go)              | Tests that are run on corresponding operators                     |
-| [day1day2](day1day2/day1day2_suite_test.go) | Tests are run on the sriov operator and existing sriov interfaces |
+| [day1day2](day1day2/day1day2_suite_test.go) | SR-IOV bond checks, and br-ex migration from configure-ovs to nmstate on one worker |
 | [dpdk](dpdk/dpdk_suite_test.go)           | Tests are run on the sriov operator and existing sriov interfaces |
 | [metallb](metallb/metallb_suite_test.go)  | Tests are run with metallb operator and frr container image       |
 | [policy](policy/policy_suite_test.go)     | Tests that are run on corresponding operators                     |
