@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	runtimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	provisioningv1alpha1 "github.com/openshift-kni/oran-o2ims/api/provisioning/v1alpha1"
 	"github.com/rh-ecosystem-edge/eco-goinfra/pkg/nodes"
@@ -39,6 +41,11 @@ type scaleRequestedNode struct {
 	role     string
 	group    string
 }
+
+var (
+	errScaleUpdatePending   = errors.New("scale-in update may still commit")
+	errScaleUpdateUnchanged = errors.New("scale-in update did not commit")
+)
 
 // VerifyScaleOneWorker removes one discovered worker and verifies it is restored.
 func VerifyScaleOneWorker(ctx SpecContext) {
@@ -801,6 +808,15 @@ func scaleChangeNeedsCleanup(baseline, intended, live *provisioningv1alpha1.Prov
 	}
 
 	if checkScaleOwnership(baseline, live) == nil {
+		if baseline.ResourceVersion == "" || live.ResourceVersion == "" {
+			return false, fmt.Errorf("cannot settle scale-in without request resource versions")
+		}
+
+		// A later resource version fences the original conditional write, even after a status-only change.
+		if live.ResourceVersion == baseline.ResourceVersion {
+			return false, errScaleUpdatePending
+		}
+
 		return false, nil
 	}
 
@@ -825,29 +841,56 @@ func scaleUpdateRejected(err error) bool {
 
 func waitForScaleChange(ctx SpecContext, baseline, intended *provisioningv1alpha1.ProvisioningRequest,
 	updateErr error, timeout time.Duration) *provisioningv1alpha1.ProvisioningRequest {
-	if scaleUpdateRejected(updateErr) {
-		return nil
-	}
-
 	var owned *provisioningv1alpha1.ProvisioningRequest
 
 	Eventually(func() error {
-		current, err := oran.PullPR(HubAPIClient, baseline.Name)
-		if err != nil {
-			return err
+		current, err := settleScaleChange(ctx, HubAPIClient, baseline, intended, updateErr)
+		owned = current
+
+		if errors.Is(err, errScaleUpdateUnchanged) {
+			return nil
 		}
 
-		needed, err := scaleChangeNeedsCleanup(baseline, intended, current.Object, updateErr)
-		if err != nil {
-			return StopTrying("request changed").Wrap(err)
-		}
-
-		if needed {
-			owned = current.Object.DeepCopy()
-		}
-
-		return nil
+		return err
 	}).WithContext(ctx).WithTimeout(timeout).WithPolling(scalePRPollInterval).Should(Succeed())
 
 	return owned
+}
+
+// Replaying the original conditional write settles an in-flight update without permitting a second scale-in.
+func settleScaleChange(ctx context.Context, hub runtimeclient.Client,
+	baseline, intended *provisioningv1alpha1.ProvisioningRequest, updateErr error,
+) (*provisioningv1alpha1.ProvisioningRequest, error) {
+	if scaleUpdateRejected(updateErr) {
+		return nil, errScaleUpdateUnchanged
+	}
+
+	live := &provisioningv1alpha1.ProvisioningRequest{}
+	if err := hub.Get(ctx, runtimeclient.ObjectKeyFromObject(baseline), live); err != nil {
+		return nil, err
+	}
+
+	needed, err := scaleChangeNeedsCleanup(baseline, intended, live, updateErr)
+	if errors.Is(err, errScaleUpdatePending) {
+		// Never refresh this version. Whichever copy commits first invalidates every other in-flight copy.
+		replay := intended.DeepCopy()
+		replay.ResourceVersion = baseline.ResourceVersion
+
+		if err := hub.Update(ctx, replay); err != nil {
+			return nil, fmt.Errorf("settle scale-in update: %w", err)
+		}
+
+		// Verify authoritative identity, spec and generation on the next read, even after a successful replay.
+		return nil, errScaleUpdatePending
+	}
+
+	if err != nil {
+		return nil, StopTrying("request changed").Wrap(err)
+	}
+
+	if needed {
+		return live, nil
+	}
+
+	return nil, errScaleUpdateUnchanged
 }

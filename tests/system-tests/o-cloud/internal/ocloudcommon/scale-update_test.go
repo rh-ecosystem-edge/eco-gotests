@@ -28,13 +28,20 @@ func scaleChangeFixture() (*provisioning.ProvisioningRequest, *provisioning.Prov
 	return baseline, intended
 }
 
+func scaleChangeHub(t *testing.T, baseline *provisioning.ProvisioningRequest) runtimeclient.WithWatch {
+	t.Helper()
+
+	scheme := runtime.NewScheme()
+	require.NoError(t, provisioning.AddToScheme(scheme))
+
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(baseline).Build()
+}
+
 func TestScaleLostUpdateResponse(t *testing.T) {
 	t.Parallel()
 
 	baseline, intended := scaleChangeFixture()
-	scheme := runtime.NewScheme()
-	require.NoError(t, provisioning.AddToScheme(scheme))
-	hub := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baseline).Build()
+	hub := scaleChangeHub(t, baseline)
 	lost := errors.New("simulated lost update response")
 	committing := interceptor.NewClient(hub, interceptor.Funcs{Update: func(
 		ctx context.Context, client runtimeclient.WithWatch,
@@ -71,6 +78,157 @@ func TestScaleUnchangedUpdate(t *testing.T) {
 	needed, err := scaleChangeNeedsCleanup(baseline, intended, live, errors.New("connection failed"))
 	require.NoError(t, err)
 	require.False(t, needed, "an unchanged request needs no restoration")
+}
+
+func TestScalePendingUpdate(t *testing.T) {
+	t.Parallel()
+
+	for name, updateErr := range map[string]error{"lost response": errors.New("response lost"), "success": nil} {
+		t.Run(name, func(t *testing.T) {
+			baseline, intended := scaleChangeFixture()
+			needed, err := scaleChangeNeedsCleanup(baseline, intended, baseline.DeepCopy(), updateErr)
+			require.ErrorIs(t, err, errScaleUpdatePending)
+			require.False(t, needed, "the original version does not prove an in-flight write cannot commit")
+		})
+	}
+}
+
+func TestScaleMissingUpdateResourceVersion(t *testing.T) {
+	t.Parallel()
+
+	for _, missing := range []string{"baseline", "live", "both"} {
+		t.Run(missing, func(t *testing.T) {
+			baseline, intended := scaleChangeFixture()
+			live := baseline.DeepCopy()
+
+			if missing != "live" {
+				baseline.ResourceVersion = ""
+			}
+
+			if missing != "baseline" {
+				live.ResourceVersion = ""
+			}
+
+			needed, err := scaleChangeNeedsCleanup(baseline, intended, live, errors.New("response lost"))
+			require.ErrorContains(t, err, "resource versions")
+			require.False(t, needed)
+		})
+	}
+}
+
+func TestScaleDelayedUpdateSettlement(t *testing.T) {
+	t.Parallel()
+
+	for _, outcome := range []string{"original commits first", "replay commits first", "replay response lost",
+		"replay rejected before original commits", "metadata change wins", "foreign spec wins"} {
+		t.Run(outcome, func(t *testing.T) {
+			baseline, intended := scaleChangeFixture()
+			hub := scaleChangeHub(t, baseline)
+			lost := errors.New("update response lost before commit")
+			attempts := 0
+			readBeforeCommit := false
+
+			client := interceptor.NewClient(hub, interceptor.Funcs{
+				Get: func(ctx context.Context, client runtimeclient.WithWatch, key runtimeclient.ObjectKey,
+					object runtimeclient.Object, opts ...runtimeclient.GetOption) error {
+					if err := client.Get(ctx, key, object, opts...); err != nil {
+						return err
+					}
+
+					if attempts == 1 {
+						require.Equal(t, baseline.ResourceVersion, object.GetResourceVersion())
+
+						readBeforeCommit = true
+					}
+
+					return nil
+				},
+				Update: func(ctx context.Context, client runtimeclient.WithWatch,
+					object runtimeclient.Object, opts ...runtimeclient.UpdateOption) error {
+					attempts++
+					if attempts == 1 {
+						return lost // The server is still processing this first request.
+					}
+
+					require.Equal(t, 2, attempts)
+					require.True(t, readBeforeCommit, "cleanup must first observe the unchanged original version")
+					require.Equal(t, baseline.ResourceVersion, object.GetResourceVersion())
+					request, ok := object.(*provisioning.ProvisioningRequest)
+					require.True(t, ok)
+					require.Equal(t, intended.Spec, request.Spec)
+
+					accepted := intended.DeepCopy()
+					accepted.Generation = baseline.Generation + 1
+
+					switch outcome {
+					case "original commits first":
+						require.NoError(t, client.Update(ctx, accepted))
+					case "replay commits first", "replay response lost":
+						// The fake client does not implement the API server's generation increment.
+						object.SetGeneration(baseline.Generation + 1)
+						require.NoError(t, client.Update(ctx, object, opts...))
+
+						if outcome == "replay response lost" {
+							return lost
+						}
+
+						return nil
+					case "replay rejected before original commits":
+						return &apierrors.StatusError{ErrStatus: metav1.Status{Reason: metav1.StatusReasonForbidden}}
+					case "metadata change wins":
+						unchanged := baseline.DeepCopy()
+						unchanged.Annotations = map[string]string{"controller-progress": "observed"}
+						require.NoError(t, client.Update(ctx, unchanged))
+					case "foreign spec wins":
+						accepted.Spec.TemplateVersion = "foreign"
+						require.NoError(t, client.Update(ctx, accepted))
+					}
+
+					return client.Update(ctx, object, opts...) // The original version must now conflict.
+				},
+			})
+			updateErr := client.Update(t.Context(), intended.DeepCopy())
+			require.ErrorIs(t, updateErr, lost)
+
+			owned, err := settleScaleChange(t.Context(), client, baseline, intended, updateErr)
+			require.Error(t, err, "the first unchanged read must not silently skip restoration")
+			require.Nil(t, owned)
+
+			if outcome == "replay rejected before original commits" {
+				accepted := intended.DeepCopy()
+				accepted.Generation = baseline.Generation + 1
+				require.NoError(t, hub.Update(t.Context(), accepted))
+			}
+
+			owned, err = settleScaleChange(t.Context(), client, baseline, intended, updateErr)
+			requireScaleSettlement(t, outcome, intended, owned, err)
+
+			require.Equal(t, 2, attempts, "settlement must not submit another scale-in with a refreshed version")
+			require.True(t, apierrors.IsConflict(hub.Update(t.Context(), intended.DeepCopy())),
+				"a late copy of the original request must no longer be able to commit")
+			require.Equal(t, baseline.ResourceVersion, intended.ResourceVersion, "keep the original conditional write")
+		})
+	}
+}
+
+func requireScaleSettlement(t *testing.T, outcome string,
+	intended, owned *provisioning.ProvisioningRequest, err error) {
+	t.Helper()
+
+	switch outcome {
+	case "foreign spec wins":
+		require.ErrorContains(t, err, "changed outside the test")
+		require.Nil(t, owned)
+	case "metadata change wins":
+		require.ErrorIs(t, err, errScaleUpdateUnchanged)
+		require.Nil(t, owned, "the newer version prevents the pending original write from committing")
+	default:
+		require.NoError(t, err)
+		require.NotNil(t, owned)
+		require.Equal(t, intended.Spec, owned.Spec)
+		require.Equal(t, intended.Generation+1, owned.Generation)
+		require.Equal(t, intended.UID, owned.UID)
+	}
 }
 
 func TestScaleAmbiguousUpdateOwnership(t *testing.T) {
