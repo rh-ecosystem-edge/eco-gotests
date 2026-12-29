@@ -218,13 +218,26 @@ k8sreporter is a Go library that dumps Kubernetes cluster state to the filesyste
 ```go
 // In rds_suite_test.go
 var _ = JustAfterEach(func() {
-    reporter.ReportIfFailed(
-        CurrentSpecReport(),
-        currentFile,
-        rdscoreparams.ReporterNamespacesToDump,  // ← Our enhanced config
-        rdscoreparams.ReporterCRDsToDump)        // ← Our enhanced config
+	specReport := CurrentSpecReport()
+	namespacesToDump := rdscoreparams.ReporterNamespacesToDump
+	crdsToDump := rdscoreparams.ReporterCRDsToDump
+
+	if slices.Contains(specReport.Labels(), rdscoreparams.LabelLokiLogStorage) {
+		namespacesToDump = maps.Clone(namespacesToDump)
+		maps.Copy(namespacesToDump, rdscoreparams.LokiReporterNamespacesToDump)
+		crdsToDump = slices.Concat(crdsToDump, rdscoreparams.LokiReporterCRDsToDump)
+	}
+
+	reporter.ReportIfFailed(specReport, currentFile, namespacesToDump, crdsToDump)
 })
 ```
+
+Every failed spec uses the base RDS Core namespace and resource collections. A spec carrying the
+`loki-log-storage` label additionally collects resources from `openshift-logging` and
+`openshift-operators-redhat`, plus `LokiStackList` objects. This conditional collection is limited to
+Loki-labeled failures; it does not change reporting for other RDS Core suites. The extra configuration is
+defined by `LokiReporterNamespacesToDump` and `LokiReporterCRDsToDump` in
+`tests/system-tests/rdscore/internal/rdscoreparams/rdscorevars.go`.
 
 ### Dump Trigger Flow
 

@@ -1,6 +1,7 @@
 package rdscoreparams
 
 import (
+	lokiv1 "github.com/grafana/loki/operator/apis/loki/v1"
 	"github.com/openshift-kni/k8sreporter"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -80,5 +81,24 @@ var (
 		{Cr: &corev1.PersistentVolumeList{}},
 		{Cr: &corev1.PersistentVolumeClaimList{}},
 		{Cr: &policiesv1.PolicyList{}},
+	}
+
+	// LokiReporterNamespacesToDump are added only when a Loki-labeled test fails.
+	LokiReporterNamespacesToDump = map[string]string{
+		LoggingNamespace:      LoggingNamespace,
+		LokiOperatorNamespace: LokiOperatorNamespace,
+	}
+
+	// LokiReporterCRDsToDump are added only when a Loki-labeled test fails.
+	LokiReporterCRDsToDump = []k8sreporter.CRData{
+		{Cr: &lokiv1.LokiStackList{}},
+	}
+
+	// LokiStackDeploymentNames lists LokiStack component Deployments to validate.
+	LokiStackDeploymentNames = []string{
+		"logging-loki-distributor",
+		"logging-loki-gateway",
+		"logging-loki-querier",
+		"logging-loki-query-frontend",
 	}
 )
