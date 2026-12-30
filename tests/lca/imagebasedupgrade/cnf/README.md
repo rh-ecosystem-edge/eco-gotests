@@ -18,4 +18,6 @@
 | `ECO_LCA_IBGU_SEED_IMAGE_VERSION` | `4.17.0` | Seed image version for IBGU |
 | `ECO_LCA_IBGU_ODAP_CM_NAME` | `oadp-cm` | OADP ConfigMap name for IBGU |
 | `ECO_LCA_IBGU_ODAP_CM_NAMESPACE` | `openshift-adp` | OADP ConfigMap namespace for IBGU |
+| `ECO_LCA_IBGU_USE_BACKUP_CONTENT` | `false` | Set to `true` to use BackupContent references instead of the OADP ConfigMap. |
+| `ECO_LCA_IBGU_BACKUP_CONTENT_NAMES` | `[]` | Comma-separated list of BackupContent names in the hub IBGU namespace. Required when BackupContent is enabled. |
 | `ECO_LCA_IBU_CNF_ACM_OPERATOR_NAMESPACE` | `rhacm` | Namespace of the ACM operator |

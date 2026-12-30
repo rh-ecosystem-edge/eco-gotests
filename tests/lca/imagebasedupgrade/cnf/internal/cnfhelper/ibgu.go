@@ -14,6 +14,8 @@ import (
 	"github.com/rh-ecosystem-edge/eco-gotests/tests/lca/imagebasedupgrade/cnf/internal/cnfparams"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
 	goclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -51,13 +53,20 @@ const (
 	IbguFailed IbguState = "Failed"
 )
 
-// NewIbgu returns a hub IBGU builder with the CNF seed image, OADP content,
-// and cluster selector. The caller must set the plan and Create it.
+// NewIbgu returns a hub IBGU builder with the configured seed image,
+// cluster selector, and either BackupContent or OADPContent references.
+// The caller must set the plan and create the IBGU.
 func NewIbgu(name string) *ibgu.IbguBuilder {
-	return ibgu.NewIbguBuilder(cnfinittools.TargetHubAPIClient, name, IbguNamespace).
+	builder := ibgu.NewIbguBuilder(cnfinittools.TargetHubAPIClient, name, IbguNamespace).
 		WithClusterLabelSelectors(ClusterLabelSelector).
-		WithSeedImageRef(cnfinittools.CNFConfig.IbguSeedImage, cnfinittools.CNFConfig.IbguSeedImageVersion).
-		WithOadpContent(cnfinittools.CNFConfig.IbguOadpCmName, cnfinittools.CNFConfig.IbguOadpCmNamespace)
+		WithSeedImageRef(cnfinittools.CNFConfig.IbguSeedImage, cnfinittools.CNFConfig.IbguSeedImageVersion)
+	if cnfinittools.CNFConfig.IbguUseBackupContent {
+		builder.WithBackupContent(cnfinittools.CNFConfig.IbguBackupContentNames)
+	} else {
+		builder.WithOadpContent(cnfinittools.CNFConfig.IbguOadpCmName, cnfinittools.CNFConfig.IbguOadpCmNamespace)
+	}
+
+	return builder
 }
 
 // DeleteIbgus deletes the named hub IBGUs if they exist. It does not recover spoke health.
@@ -110,6 +119,58 @@ func createPlanIbgu(name string, actions []string) (*ibgu.IbguBuilder, error) {
 	}
 
 	return created, nil
+}
+
+// WaitForPrepManifestWorksDeleted waits for automatic cleanup of the first Prep
+// step's ManifestWorks. It leaves the IBGU and the copied spoke resources intact.
+func WaitForPrepManifestWorksDeleted(builder *ibgu.IbguBuilder, timeout time.Duration) error {
+	if builder == nil || builder.Definition == nil {
+		return fmt.Errorf("ibgu builder or definition is nil")
+	}
+
+	return WaitForCguManifestWorksDeleted(
+		builder.Definition.Name+"-prep-0", builder.Definition.Namespace, timeout)
+}
+
+// WaitForCguManifestWorksDeleted waits until no ManifestWorks remain for the named CGU.
+func WaitForCguManifestWorksDeleted(cguName, namespace string, timeout time.Duration) error {
+	if cnfinittools.TargetHubAPIClient == nil || cnfinittools.TargetHubAPIClient.Interface == nil {
+		return fmt.Errorf("target hub dynamic client is nil")
+	}
+
+	selector := labels.Set{
+		"openshift-cluster-group-upgrades/clusterGroupUpgrade":          cguName,
+		"openshift-cluster-group-upgrades/clusterGroupUpgradeNamespace": namespace,
+	}.String()
+	manifestWorks := cnfinittools.TargetHubAPIClient.Interface.Resource(schema.GroupVersionResource{
+		Group: "work.open-cluster-management.io", Version: "v1", Resource: "manifestworks",
+	})
+
+	pollErr := wait.PollUntilContextTimeout(
+		context.TODO(), ibguPollInterval, timeout, true,
+		func(ctx context.Context) (bool, error) {
+			remaining, err := manifestWorks.List(ctx, metav1.ListOptions{LabelSelector: selector})
+			if err != nil {
+				klog.V(cnfparams.CNFLogLevel).Infof(
+					"waiting for CGU %s/%s ManifestWorks cleanup: list failed: %v",
+					namespace, cguName, err)
+
+				return false, nil
+			}
+
+			if len(remaining.Items) > 0 {
+				klog.V(cnfparams.CNFLogLevel).Infof("waiting for CGU %s/%s ManifestWorks cleanup: %d remain",
+					namespace, cguName, len(remaining.Items))
+			}
+
+			return len(remaining.Items) == 0, nil
+		})
+	if pollErr != nil {
+		return fmt.Errorf("ManifestWorks for CGU %s/%s were not removed within %s: %w",
+			namespace, cguName, timeout, pollErr)
+	}
+
+	return nil
 }
 
 // WaitForIbgu waits until the hub IBGU reaches expected, failing immediately

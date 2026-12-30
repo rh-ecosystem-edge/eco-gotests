@@ -34,6 +34,9 @@ type CNFConfig struct {
 	IbguSeedImageVersion  string `yaml:"ibgu_seed_image_version" envconfig:"ECO_LCA_IBGU_SEED_IMAGE_VERSION"`
 	IbguOadpCmName        string `yaml:"ibgu_oadp_cm_name" envconfig:"ECO_LCA_IBGU_ODAP_CM_NAME"`
 	IbguOadpCmNamespace   string `yaml:"ibgu_oadp_cm_namespace" envconfig:"ECO_LCA_IBGU_ODAP_CM_NAMESPACE"`
+
+	IbguUseBackupContent   bool     `yaml:"ibgu_use_backup_content" envconfig:"ECO_LCA_IBGU_USE_BACKUP_CONTENT"`
+	IbguBackupContentNames []string `yaml:"ibgu_backup_content_names" envconfig:"ECO_LCA_IBGU_BACKUP_CONTENT_NAMES"`
 	//nolint:lll
 	AcmOperatorNamespace string `yaml:"acm_operator_namespace" envconfig:"ECO_LCA_IBU_CNF_ACM_OPERATOR_NAMESPACE" default:"rhacm"`
 }
