@@ -269,6 +269,30 @@ func (query ProcessStatusQuery) ToMetricQuery() MetricQuery[PtpProcessStatus] {
 	}
 }
 
+// ProcessRestartCountQuery is a query for the openshift_ptp_process_restart_count metric. Since the metric is a
+// monotonic counter rather than a state, callers should read it with [ExecuteQuery] before and after the event under
+// test and compare the two values, rather than asserting it against a fixed value with [AssertQuery].
+type ProcessRestartCountQuery struct {
+	Process MetricLabel[PtpProcess]
+	Node    MetricLabel[string]
+	Config  MetricLabel[string]
+}
+
+// This asserts at compile time that ProcessRestartCountQuery implements the Query interface.
+var _ Query[int64] = ProcessRestartCountQuery{}
+
+// ToMetricQuery converts the ProcessRestartCountQuery to a MetricQuery to fulfill the Query interface.
+func (query ProcessRestartCountQuery) ToMetricQuery() MetricQuery[int64] {
+	return MetricQuery[int64]{
+		Metric: MetricProcessRestartCount,
+		Labels: map[PtpMetricKey]MetricLabel[any]{
+			KeyProcess: query.Process.ToAny(),
+			KeyNode:    query.Node.ToAny(),
+			KeyConfig:  query.Config.ToAny(),
+		},
+	}
+}
+
 // InterfaceRoleQuery is a query for the openshift_ptp_interface_role metric. Unlike other queries, this query does not
 // aggregate interfaces by NIC and instead uses the interface name directly.
 type InterfaceRoleQuery struct {

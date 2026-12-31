@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/redhat-cne/sdk-go/pkg/event"
 	eventptp "github.com/redhat-cne/sdk-go/pkg/event/ptp"
@@ -84,6 +85,24 @@ func IsType(t eventptp.EventType) EventFilter {
 // Filter implements the EventFilter interface. It checks if the event type matches the specified type.
 func (f eventFilterIsType) Filter(e event.Event) bool {
 	return e.Type == string(f)
+}
+
+// eventFilterBefore is a filter that matches if the event happened before the specified time.
+type eventFilterBefore time.Time
+
+// Assert at compile time that eventFilterBefore implements EventFilter.
+var _ EventFilter = eventFilterBefore{}
+
+// Before returns a filter that matches if the event's time is before t. The event time is set on the node, so
+// comparing it with a time taken on the test host is subject to clock skew between the two. Events without a time do
+// not match.
+func Before(t time.Time) EventFilter {
+	return eventFilterBefore(t)
+}
+
+// Filter implements the EventFilter interface. It checks if the event time is before the specified time.
+func (f eventFilterBefore) Filter(e event.Event) bool {
+	return e.Time != nil && e.Time.Before(time.Time(f))
 }
 
 // eventFilterHasValue is a filter that matches if the event has a value that matches all of the provided filters. It

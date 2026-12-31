@@ -72,21 +72,22 @@ func WaitForEvent(
 
 	return wait.PollUntilContextTimeout(
 		context.TODO(), 5*time.Second, timeout, true, func(ctx context.Context) (bool, error) {
-			// Each loop we save the previous start time and set the new start time to the current time.
-			// Because the new start time is before the logs are fetched, we can guarantee that no logs are
-			// missed. The potential duplicates will not affect the result.
-			previousStartTime := startTime
-			startTime = time.Now()
+			// The next start time is taken before the logs are fetched, so no logs are missed, and it only
+			// replaces the current one once the read succeeds, so a failed read is retried from the same
+			// point. The potential duplicates will not affect the result.
+			nextStartTime := time.Now()
 
 			logs, err := eventPod.GetLogsWithOptions(&corev1.PodLogOptions{
-				SinceTime: &metav1.Time{Time: previousStartTime},
+				SinceTime: &metav1.Time{Time: startTime},
 				Container: combinedOptions.container,
 			})
 			if err != nil {
-				klog.V(tsparams.LogLevel).Infof("Failed to get logs starting at %s for pod: %v", previousStartTime, err)
+				klog.V(tsparams.LogLevel).Infof("Failed to get logs starting at %s for pod: %v", startTime, err)
 
 				return false, nil
 			}
+
+			startTime = nextStartTime
 
 			klog.V(tsparams.LogLevel).Infof("Logs: %s", string(logs))
 
