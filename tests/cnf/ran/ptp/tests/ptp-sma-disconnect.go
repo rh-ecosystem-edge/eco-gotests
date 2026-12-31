@@ -3,6 +3,7 @@ package tests
 import (
 	"context"
 	"fmt"
+	"math"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -172,22 +173,38 @@ var _ = Describe("PTP T-GM SMA Disconnect", Label(tsparams.LabelSMADisconnect), 
 						"Node %s interface %s %s connected: %v, expected: false",
 						nodeName, rxIface, pinName, connected)
 
+					// The DPLL may report either HOLDOVER or FREERUN once the SMA input is lost. The e810
+					// LocalHoldoverTimeout keeps a recently locked DPLL in HOLDOVER for hours, so only
+					// require that it is no longer LOCKED.
 					By(fmt.Sprintf(
-						"waiting for FREERUN clock state for dpll process on RX interface %s", rxIface))
+						"waiting for non-LOCKED clock state for dpll process on RX interface %s", rxIface))
 
-					err = metrics.AssertQuery(
-						context.TODO(),
-						prometheusAPI,
-						metrics.ClockStateQuery{
-							Interface: metrics.Equals(rxIface.GetAlias()),
-							Process:   metrics.DoesNotEqual(metrics.ProcessTS2PHC),
-						},
-						metrics.ClockStateFreerun,
-						metrics.AssertWithTimeout(1*time.Minute),
-						metrics.AssertWithPollInterval(5*time.Second),
-					)
-					Expect(err).ToNot(HaveOccurred(),
-						"Failed to wait for FREERUN clock state on RX interface %s for node %s", rxIface, nodeName)
+					rxClockStateQuery := metrics.ClockStateQuery{
+						Interface: metrics.Equals(rxIface.GetAlias()),
+						Process:   metrics.DoesNotEqual(metrics.ProcessTS2PHC),
+						Node:      metrics.Equals(nodeName),
+					}
+
+					Eventually(func() error {
+						result, err := metrics.ExecuteQuery(context.TODO(), prometheusAPI, rxClockStateQuery)
+						if err != nil {
+							return err
+						}
+
+						if len(result) == 0 {
+							return fmt.Errorf("no samples returned for query %s",
+								rxClockStateQuery.ToMetricQuery().String())
+						}
+
+						for _, sample := range result {
+							if metrics.PtpClockState(math.Round(float64(sample.Value))) == metrics.ClockStateLocked {
+								return fmt.Errorf("clock state is still LOCKED: %s", sample)
+							}
+						}
+
+						return nil
+					}).WithTimeout(1*time.Minute).WithPolling(5*time.Second).Should(Succeed(),
+						"Failed to wait for non-LOCKED clock state on RX interface %s for node %s", rxIface, nodeName)
 
 					By(fmt.Sprintf(
 						"waiting for FREERUN clock state for GM process on TX interface %s", txInterface))
@@ -199,6 +216,7 @@ var _ = Describe("PTP T-GM SMA Disconnect", Label(tsparams.LabelSMADisconnect), 
 							Interface: metrics.Equals(txInterface.GetAlias()),
 							Process: metrics.Excludes(
 								metrics.ProcessDPLL, metrics.ProcessGNSS, metrics.ProcessTS2PHC),
+							Node: metrics.Equals(nodeName),
 						},
 						metrics.ClockStateFreerun,
 						metrics.AssertWithTimeout(1*time.Minute),
@@ -237,6 +255,13 @@ var _ = Describe("PTP T-GM SMA Disconnect", Label(tsparams.LabelSMADisconnect), 
 					)
 					Expect(err).ToNot(HaveOccurred(),
 						"Failed to wait for PPS status to return to available on node %s", nodeName)
+
+					By("waiting for all clocks (dpll, GM, ptp4l, phc2sys) to return to LOCKED")
+
+					err = metrics.EnsureClocksAreLocked(prometheusAPI)
+					Expect(err).ToNot(HaveOccurred(),
+						"Failed to wait for clocks to return to LOCKED after reconnecting %s on node %s",
+						pinName, nodeName)
 				}
 			}
 
