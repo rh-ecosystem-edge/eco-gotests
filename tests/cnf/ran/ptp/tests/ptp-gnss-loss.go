@@ -102,6 +102,14 @@ var _ = Describe("PTP T-GM GNSS Loss", Label(tsparams.LabelGNSSLoss), func() {
 				gmProfile, err := gmProfileInfo.PullProfile(RANConfig.Spoke1APIClient)
 				Expect(err).ToNot(HaveOccurred(), "Failed to pull GM profile for node %s", nodeName)
 
+				By("getting the T-GM interface to GPS for node " + nodeName)
+
+				gmIface, err := profiles.GetGmInterfaceToGPS(gmProfile, gmProfileInfo.HardwareConfig)
+				Expect(err).ToNot(HaveOccurred(), "Failed to get T-GM interface to GPS for node %s", nodeName)
+
+				gmAlias := gmIface.GetAlias()
+				Expect(gmAlias).ToNot(BeEmpty(), "Failed to get alias for T-GM interface %s on node %s", gmIface, nodeName)
+
 				By("getting the ublox protocol version for node " + nodeName)
 
 				protocolVersion, err := gnss.GetUbloxProtocolVersion(gmProfile, gmProfileInfo.HardwareConfig)
@@ -145,6 +153,7 @@ var _ = Describe("PTP T-GM GNSS Loss", Label(tsparams.LabelGNSSLoss), func() {
 					events.IsType(eventptp.PtpStateChange),
 					events.HasValue(
 						events.WithSyncState(eventptp.HOLDOVER),
+						events.OnInterface(gmAlias),
 						events.ContainingResource(string(iface.Master)),
 					),
 				))
@@ -160,6 +169,8 @@ var _ = Describe("PTP T-GM GNSS Loss", Label(tsparams.LabelGNSSLoss), func() {
 
 				By("restoring GNSS sync on node " + nodeName)
 
+				recoveryTime := time.Now()
+
 				err = gnss.SimulateSyncRecovery(RANConfig.Spoke1APIClient, nodeName, protocolVersion)
 				Expect(err).ToNot(HaveOccurred(), "Failed to restore GNSS sync on node %s", nodeName)
 
@@ -173,14 +184,20 @@ var _ = Describe("PTP T-GM GNSS Loss", Label(tsparams.LabelGNSSLoss), func() {
 
 				By("waiting for LOCKED state event")
 
-				err = events.WaitForEvent(eventPod, gpsLossTime, eventTimeout, events.All(
+				// Start from the recovery so the matched event is the recovery LOCKED event and not one logged
+				// before the T-GM left LOCKED. Its time is the end of the window checked for FREERUN below.
+				lockedEvent, err := events.WaitForMatchingEvent(eventPod, recoveryTime, eventTimeout, events.All(
 					events.IsType(eventptp.PtpStateChange),
 					events.HasValue(
 						events.WithSyncState(eventptp.LOCKED),
+						events.OnInterface(gmAlias),
 						events.ContainingResource(string(iface.Master)),
 					),
 				))
 				Expect(err).ToNot(HaveOccurred(), "Failed to receive LOCKED state event on node %s", nodeName)
+				Expect(lockedEvent.Time).ToNot(BeNil(), "LOCKED state event on node %s has no time", nodeName)
+
+				lockedTime := lockedEvent.Time.Time
 
 				By("waiting for clock class 6 event")
 
@@ -209,17 +226,23 @@ var _ = Describe("PTP T-GM GNSS Loss", Label(tsparams.LabelGNSSLoss), func() {
 				Expect(err).ToNot(HaveOccurred(),
 					"Failed to assert clock state is LOCKED in metrics on node %s", nodeName)
 
-				By("validating no FREERUN events were received")
+				By("validating no FREERUN events were received on the T-GM interface before it was LOCKED")
 
-				err = events.WaitForEvent(eventPod, gpsLossTime, 30*time.Second, events.All(
+				// The window is closed at the LOCKED event time, so the first log fetch already covers it; the
+				// timeout only bounds how long the check polls. Other interfaces and events after LOCKED are not
+				// checked.
+				err = events.WaitForEvent(eventPod, gpsLossTime, 10*time.Second, events.All(
 					events.IsType(eventptp.PtpStateChange),
 					events.HasValue(
 						events.WithSyncState(eventptp.FREERUN),
+						events.OnInterface(gmAlias),
 						events.ContainingResource(string(iface.Master)),
 					),
+					events.Before(lockedTime),
 				))
 				Expect(err).To(HaveOccurred(),
-					"Expected no FREERUN event on node %s, but one was received", nodeName)
+					"Expected no FREERUN event on T-GM interface %s of node %s between GNSS loss and LOCKED, "+
+						"but one was received", gmAlias, nodeName)
 			}
 
 			if !testActuallyRan {
