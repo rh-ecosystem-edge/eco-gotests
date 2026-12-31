@@ -36,10 +36,12 @@ const (
 
 // retrieveKafkaEndpoint returns the broker host and topic configured for the
 // Kafka output used by a pipeline that forwards both audit and infrastructure
-// logs. The scenario requires a cluster that forwards logs to Kafka; when that
-// prerequisite is not met the spec is skipped with a clear reason rather than
-// failed, because the absence of a Kafka-forwarding setup is an environment
-// property, not a defect this test is meant to catch.
+// logs. The scenario requires a cluster that forwards logs to Kafka; when the
+// forwarding stack is not deployed or not configured for Kafka the spec is
+// skipped with a clear reason rather than failed, because its absence is an
+// environment property, not a defect this test is meant to catch. A
+// ClusterLogForwarder that exists but never reaches Ready is a real defect,
+// so that case fails the spec.
 func retrieveKafkaEndpoint() (host, topic string) {
 	By("Ensuring the Cluster Logging Operator is deployed")
 
@@ -60,8 +62,15 @@ func retrieveKafkaEndpoint() (host, topic string) {
 	clusterLogForwarder, err := clusterlogging.PullClusterLogForwarder(
 		APIClient, rdscoreparams.CLOInstanceName, rdscoreparams.CLONamespace)
 	if err != nil {
-		Skip(fmt.Sprintf("No ClusterLogForwarder %s in namespace %q; "+
-			"the cluster does not forward logs to Kafka: %v",
+		// A missing ClusterLogForwarder means the cluster does not forward
+		// logs to Kafka - skip. Any other lookup failure is a real problem.
+		if apierrors.IsNotFound(err) {
+			Skip(fmt.Sprintf("No ClusterLogForwarder %s in namespace %q; "+
+				"the cluster does not forward logs to Kafka",
+				rdscoreparams.CLOInstanceName, rdscoreparams.CLONamespace))
+		}
+
+		Fail(fmt.Sprintf("Failed to retrieve ClusterLogForwarder %s from namespace %q: %v",
 			rdscoreparams.CLOInstanceName, rdscoreparams.CLONamespace, err))
 	}
 
@@ -77,9 +86,12 @@ func retrieveKafkaEndpoint() (host, topic string) {
 		}
 	}
 
+	// A deployed forwarder that never reaches Ready is a real defect - a
+	// broken forwarding pipeline can silently lose logs. Fail rather than
+	// skip, so a misconfigured cluster cannot pass unnoticed.
 	if !readyConditionFound || !ready {
-		Skip(fmt.Sprintf("ClusterLogForwarder %s is not Ready; "+
-			"the cluster is not forwarding logs", rdscoreparams.CLOInstanceName))
+		Fail(fmt.Sprintf("ClusterLogForwarder %s in namespace %q exists but is not Ready; "+
+			"the cluster is not forwarding logs", rdscoreparams.CLOInstanceName, rdscoreparams.CLONamespace))
 	}
 
 	kafkaOutputName, host, topic := selectKafkaOutputForAuditInfra(clusterLogForwarder)
